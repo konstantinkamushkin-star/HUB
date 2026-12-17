@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { FeedModerationClient } from "./FeedModerationClient";
 
 export default function FeedPage() {
   return (
-    <JsonPanel
-      title="Лента"
-      description="Параметры: limit, offset, moderationStatus, userId, includeDeleted. Модерация: PATCH /admin/moderation/posts/:id/hide|restore."
-      apiPath="/admin/registry/feed-posts?limit=50"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/feed" />
+      <FeedModerationClient />
+    </div>
   );
 }

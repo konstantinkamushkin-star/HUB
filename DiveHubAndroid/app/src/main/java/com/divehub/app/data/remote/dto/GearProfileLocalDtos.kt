@@ -2,7 +2,7 @@ package com.divehub.app.data.remote.dto
 
 import com.google.gson.annotations.SerializedName
 
-/** Local-only gear profiles (same idea as iOS `UserDefaults` / `gear_profiles`). */
+/** Gear size kits — local cache + `diverProfile.savedGearProfiles` (shared with iOS). */
 data class GearProfileStored(
     @SerializedName("id") val id: String,
     @SerializedName("name") val name: String,

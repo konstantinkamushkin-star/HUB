@@ -13,11 +13,10 @@ struct FilterView: View {
     @Environment(\.dismiss) var dismiss
     @StateObject private var localizationService = LocalizationService.shared
     @StateObject private var countryHelper = CountryLocalizationHelper.shared
+    @StateObject private var siteTypeHelper = DiveSiteFilterOptionsHelper.shared
     
-    // Extract available options from dive sites
     private var availableSiteTypes: [DiveSiteType] {
-        Array(Set(diveSites.map { $0.siteType }))
-            .sorted { $0.rawValue < $1.rawValue }
+        siteTypeHelper.siteTypesForFilter(fallbackFrom: diveSites.map(\.siteType))
     }
     
     private var availableDifficultyLevels: [DifficultyLevel] {
@@ -26,17 +25,19 @@ struct FilterView: View {
     }
     
     private var availableCountries: [String] {
-        let sitesCountries = Set(diveSites.map { $0.country }.filter { !$0.isEmpty })
-        if countryHelper.countryNames.isEmpty {
-            return sitesCountries.sorted()
-        }
-        // Show only countries that exist in loaded sites, ordered by backend list
-        return countryHelper.countryNames.filter { sitesCountries.contains($0) }
+        countryHelper.countriesForFilter(fallbackFrom: diveSites.map(\.country))
     }
     
     var body: some View {
         NavigationView {
             Form {
+                if let err = siteTypeHelper.loadError ?? countryHelper.catalogLoadError, !err.isEmpty {
+                    Section {
+                        Text(err)
+                            .foregroundColor(.red)
+                            .font(.footnote)
+                    }
+                }
                 Section(localizationService.localizedString("siteType", table: "explore")) {
                     if availableSiteTypes.isEmpty {
                         Text(localizationService.localizedString("noOptionsAvailable", table: "common"))
@@ -120,6 +121,7 @@ struct FilterView: View {
             }
             .onAppear {
                 countryHelper.ensureLoaded()
+                siteTypeHelper.ensureLoaded()
             }
             .navigationTitle(localizationService.localizedString("filters", table: "explore"))
             .navigationBarTitleDisplayMode(.inline)

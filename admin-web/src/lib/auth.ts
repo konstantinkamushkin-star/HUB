@@ -1,6 +1,4 @@
-const TOKEN_KEY = "divehub_admin_token";
-const REFRESH_KEY = "divehub_admin_refresh";
-const USER_KEY = "divehub_admin_user";
+import { canAccessAdminPanel } from "@/lib/admin-roles";
 
 export type StoredAdminUser = {
   id: string;
@@ -10,28 +8,36 @@ export type StoredAdminUser = {
   lastName?: string;
 };
 
-const PANEL_ROLES = new Set([
-  "SUPER_ADMIN",
-  "ADMIN",
-  "MODERATOR",
-  "SUPPORT",
-  "CONTENT_MANAGER",
-  "FINANCE_MANAGER",
-]);
+const USER_KEY = "divehub_admin_user";
+/** Legacy keys — wiped on set/clear so JWTs leave localStorage. */
+const LEGACY_TOKEN_KEY = "divehub_admin_token";
+const LEGACY_REFRESH_KEY = "divehub_admin_refresh";
 
-export function canAccessAdminPanel(role?: string): boolean {
-  if (!role) return false;
-  return PANEL_ROLES.has(role);
+export { canAccessAdminPanel };
+
+function wipeLegacyTokens(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+  localStorage.removeItem(LEGACY_REFRESH_KEY);
 }
 
+/**
+ * True when a session cookie likely exists (user profile cached) or legacy token remains.
+ * Prefer `probeSession()` for authoritative checks.
+ */
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(TOKEN_KEY);
+  const legacy = localStorage.getItem(LEGACY_TOKEN_KEY);
+  if (legacy) return legacy;
+  // Sentinel: httpOnly cookie holds the real JWT; non-empty means "treat as signed-in".
+  if (getStoredUser()) return "cookie";
+  return null;
 }
 
+/** @deprecated Refresh lives in httpOnly cookie — always null for new sessions. */
 export function getRefreshToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(REFRESH_KEY);
+  return localStorage.getItem(LEGACY_REFRESH_KEY);
 }
 
 export function getStoredUser(): StoredAdminUser | null {
@@ -45,33 +51,125 @@ export function getStoredUser(): StoredAdminUser | null {
   }
 }
 
-export function setSession(
+export async function probeSession(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  // One-time migrate: move legacy localStorage JWTs into httpOnly cookies.
+  const legacyAccess = localStorage.getItem(LEGACY_TOKEN_KEY);
+  if (legacyAccess) {
+    const legacyRefresh = localStorage.getItem(LEGACY_REFRESH_KEY);
+    const user = getStoredUser();
+    if (user) {
+      await setSession(legacyAccess, user, legacyRefresh);
+    } else {
+      wipeLegacyTokens();
+      await fetch("/api/auth/session", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "x-divehub-session": "1",
+        },
+        body: JSON.stringify({
+          accessToken: legacyAccess,
+          refreshToken: legacyRefresh,
+        }),
+      });
+      wipeLegacyTokens();
+    }
+  }
+  try {
+    const res = await fetch("/api/auth/session", {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as {
+      authenticated?: boolean;
+      hasAccess?: boolean;
+      hasRefresh?: boolean;
+      role?: string | null;
+    };
+    if (!body.authenticated) return false;
+    // Access expired but refresh present — rotate before unlocking the panel.
+    if (!body.hasAccess && body.hasRefresh) {
+      const refreshed = await fetch("/api/auth/refresh", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "x-divehub-session": "1" },
+      });
+      if (!refreshed.ok) {
+        await clearSession();
+        return false;
+      }
+    }
+    if (body.role && !canAccessAdminPanel(body.role)) {
+      await clearSession();
+      return false;
+    }
+    return true;
+  } catch {
+    // Network error probing session — do not trust localStorage profile alone.
+    return false;
+  }
+}
+
+export async function setSession(
   accessToken: string,
   user: StoredAdminUser,
   refreshToken?: string | null,
-): void {
-  localStorage.setItem(TOKEN_KEY, accessToken);
+): Promise<void> {
+  wipeLegacyTokens();
   localStorage.setItem(USER_KEY, JSON.stringify(user));
-  if (refreshToken) {
-    localStorage.setItem(REFRESH_KEY, refreshToken);
-  } else {
-    localStorage.removeItem(REFRESH_KEY);
-  }
+  await fetch("/api/auth/session", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      "x-divehub-session": "1",
+    },
+    body: JSON.stringify({
+      accessToken,
+      refreshToken: refreshToken ?? null,
+    }),
+  });
 }
 
-/** После POST /auth/refresh — обновить access (и refresh, если сервер прислал новый). */
-export function applyRefreshedTokens(payload: {
+/** Kept for older call sites — tokens already in cookies; no-op on localStorage JWTs. */
+export function applyRefreshedTokens(_payload: {
   accessToken: string;
   refreshToken?: string;
 }): void {
-  localStorage.setItem(TOKEN_KEY, payload.accessToken);
-  if (payload.refreshToken) {
-    localStorage.setItem(REFRESH_KEY, payload.refreshToken);
-  }
+  wipeLegacyTokens();
 }
 
-export function clearSession(): void {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
-  localStorage.removeItem(USER_KEY);
+export async function clearSession(): Promise<void> {
+  wipeLegacyTokens();
+  if (typeof window !== "undefined") {
+    localStorage.removeItem(USER_KEY);
+  }
+  try {
+    // Revoke Nest refresh tip, then drop cookies.
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "x-divehub-session": "1",
+      },
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // ignore
+  }
+  try {
+    await fetch("/api/auth/session", {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "x-divehub-session": "1" },
+    });
+  } catch {
+    // ignore
+  }
 }

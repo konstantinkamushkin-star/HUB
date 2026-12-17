@@ -11,6 +11,9 @@ struct DiveEditorAppGallerySheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var localizationService = LocalizationService.shared
     @StateObject private var logbook = LogbookViewModel()
+    @State private var errorMessage: String?
+    @State private var showError = false
+    @State private var loadingURL: URL?
     var onPick: (UIImage) -> Void
 
     private var remotePhotoURLs: [URL] {
@@ -47,8 +50,13 @@ struct DiveEditorAppGallerySheet: View {
                                     Text(url.lastPathComponent)
                                         .lineLimit(1)
                                         .foregroundColor(.primary)
+                                    if loadingURL == url {
+                                        Spacer()
+                                        ProgressView()
+                                    }
                                 }
                             }
+                            .disabled(loadingURL != nil)
                         }
                     }
                 }
@@ -60,6 +68,13 @@ struct DiveEditorAppGallerySheet: View {
                     Button(localizationService.localizedString("cancel", table: "common")) { dismiss() }
                 }
             }
+            .alert(localizationService.localizedString("error", table: "common"), isPresented: $showError) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    showError = false
+                }
+            } message: {
+                Text(errorMessage ?? "")
+            }
             .task {
                 await logbook.loadLogs()
             }
@@ -67,16 +82,29 @@ struct DiveEditorAppGallerySheet: View {
     }
 
     private func loadRemote(_ url: URL) async {
+        await MainActor.run { loadingURL = url }
+        defer {
+            Task { @MainActor in loadingURL = nil }
+        }
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
-            guard let img = UIImage(data: data) else { return }
+            guard let img = UIImage(data: data) else {
+                await MainActor.run {
+                    errorMessage = localizationService.localizedString("errorPhotoProcessing", table: "imageEditing")
+                    showError = true
+                }
+                return
+            }
             await MainActor.run {
                 DiveEditorAnalyticsService.shared.track(.photoSelected, fileType: "app_gallery_url")
                 onPick(img)
                 dismiss()
             }
         } catch {
-            await MainActor.run { dismiss() }
+            await MainActor.run {
+                errorMessage = NetworkError.userFacingMessage(error)
+                showError = true
+            }
         }
     }
 }

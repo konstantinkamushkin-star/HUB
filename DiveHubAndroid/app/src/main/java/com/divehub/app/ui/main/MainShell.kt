@@ -3,30 +3,34 @@ package com.divehub.app.ui.main
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material.icons.Icons
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavType
@@ -39,6 +43,9 @@ import androidx.compose.ui.Modifier
 import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.push.PushTokenRegistrar
+import com.divehub.app.services.AchievementRefresh
+import kotlinx.coroutines.launch
+import com.divehub.app.ui.achievements.AchievementUnlockOverlay
 import com.divehub.app.ui.admin.CenterInstructorsRoute
 import com.divehub.app.ui.admin.AdminGearManagementRoute
 import com.divehub.app.ui.admin.AdminShopsManagementRoute
@@ -54,11 +61,14 @@ import com.divehub.app.ui.logbook.DiveLogDetailRoute
 import com.divehub.app.ui.auth.PostRegistrationProWelcomeHost
 import com.divehub.app.ui.achievements.AchievementsRoute
 import com.divehub.app.ui.notifications.NotificationsRoute
+import com.divehub.app.ui.profile.AppearanceSettingsRoute
 import com.divehub.app.ui.profile.CertificationsRoute
+import com.divehub.app.ui.profile.CertificationDetailRoute
 import com.divehub.app.ui.profile.DiveCenterAdminProfileRoute
 import com.divehub.app.ui.profile.EditProfileRoute
 import com.divehub.app.ui.profile.GearProfilesRoute
 import com.divehub.app.ui.profile.HelpRoute
+import com.divehub.app.ui.profile.LanguageSettingsRoute
 import com.divehub.app.ui.profile.MeasurementUnitsRoute
 import com.divehub.app.ui.profile.MyBookingsRoute
 import com.divehub.app.ui.profile.MyDiveSiteContributionsRoute
@@ -76,16 +86,20 @@ import com.divehub.app.ui.navigation.resolveShellKind
 import com.divehub.app.ui.partner.PartnerCourseEditorRoute
 import com.divehub.app.ui.booking.BookingConfirmationRoute
 import com.divehub.app.ui.booking.BookingWizardRoute
+import com.divehub.app.ui.booking.CourseBookingRoute
 import com.divehub.app.ui.centers.DiveCenterPublicRoute
 import com.divehub.app.ui.shops.ShopPublicRoute
 import com.divehub.app.ui.chat.BusinessChatOpenRoute
+import com.divehub.app.ui.chat.SupportThreadsListRoute
 import com.divehub.app.ui.chat.TripGroupChatOpenRoute
 import com.divehub.app.ui.help.AppSupportTopicRoute
 import com.divehub.app.ui.help.SupportTicketFormRoute
 import com.divehub.app.ui.diveeditor.DiveEditorRoute
+import com.divehub.app.ui.explore.ExploreDiveSiteDetailRoute
 import com.divehub.app.ui.explore.MapFullscreenRoute
 import com.divehub.app.ui.trips.CenterManagedTripsRoute
 import com.divehub.app.ui.trips.CreateTripRoute
+import com.divehub.app.ui.trips.TripBookingRoute
 import com.divehub.app.ui.trips.TripDetailRoute
 import com.divehub.app.ui.trips.TripsRoute
 
@@ -114,8 +128,73 @@ fun MainShell(
         }
     }
 
+    // Connectivity-aware offline dive-log flush while session is live.
+    DisposableEffect(user?.id) {
+        val flusher = graph.offlineDiveLogConnectivityFlusher
+        if (user?.id != null) {
+            flusher.start()
+        } else {
+            flusher.stop()
+        }
+        onDispose {
+            // Keep listening across shell recompositions; stop only when leaving shell entirely.
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { graph.offlineDiveLogConnectivityFlusher.stop() }
+    }
+    val signInLabel = stringResource(R.string.auth_sign_in)
+    val ownerlessDive = stringResource(R.string.logbook_offline_ownerless)
+    val wrongOwnerDive = stringResource(R.string.logbook_offline_wrong_owner)
+    val syncSnack = remember { SnackbarHostState() }
     LaunchedEffect(user?.id) {
-        if (user == null) return@LaunchedEffect
+        if (user?.id == null) return@LaunchedEffect
+        graph.offlineDiveLogConnectivityFlusher.syncErrors.collect { msg ->
+            val needsSignIn = msg == ownerlessDive || msg == wrongOwnerDive ||
+                msg.startsWith(ownerlessDive) || msg.startsWith(wrongOwnerDive)
+            if (needsSignIn) {
+                val result = syncSnack.showSnackbar(msg, actionLabel = signInLabel)
+                if (result == SnackbarResult.ActionPerformed) onLoggedOut()
+            } else {
+                Toast.makeText(context.applicationContext, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    LaunchedEffect(user?.id) {
+        if (user?.id == null) return@LaunchedEffect
+        graph.locationSharingSync.uploadErrors.collect { msg ->
+            Toast.makeText(context.applicationContext, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, user?.id) {
+        if (user?.id == null) return@DisposableEffect onDispose { }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                graph.offlineDiveLogConnectivityFlusher.scheduleFlush()
+                // Retry FCM registration if a prior POST failed (persisted pending token).
+                (context.applicationContext as? com.divehub.app.DiveHubApp)
+                    ?.applicationWorkScope
+                    ?.launch {
+                        PushTokenRegistrar.syncCurrentTokenIfNeeded(graph)
+                        val scope = AchievementRefresh.lastScopeKey()
+                        if (com.divehub.app.services.AchievementPersistence
+                                .isServerSyncPending(context.applicationContext, scope)
+                        ) {
+                            AchievementRefresh.retryServerSync(context.applicationContext, graph)
+                        }
+                    }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(user?.id, user?.shareLocation) {
+        val current = user ?: return@LaunchedEffect
+        runCatching {
+            com.divehub.app.data.ProfilePreferencesRepository(graph).applyPrivacyFromServerUser(current)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedPostNotifications) {
             askedPostNotifications = true
             val granted = ContextCompat.checkSelfPermission(
@@ -127,6 +206,16 @@ fun MainShell(
             }
         }
         PushTokenRegistrar.syncCurrentTokenIfNeeded(graph)
+        runCatching { graph.locationSharingSync.syncIfEnabled() }
+        // Debounced flush via connectivity flusher — failures surface as Toast (syncErrors).
+        graph.offlineDiveLogConnectivityFlusher.scheduleFlush()
+        runCatching {
+            AchievementRefresh.reevaluate(
+                context = context.applicationContext,
+                graph = graph,
+                showPopups = true,
+            )
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -192,7 +281,12 @@ fun MainShell(
         ) { entry ->
             val centerId = entry.arguments?.getString("centerId").orEmpty()
             if (centerId.isNotEmpty()) {
-                DiveCenterPublicRoute(graph = graph, centerId = centerId, innerNav = innerNav)
+                DiveCenterPublicRoute(
+                    graph = graph,
+                    centerId = centerId,
+                    innerNav = innerNav,
+                    onSignIn = onLoggedOut,
+                )
             } else {
                 LaunchedEffect(Unit) { innerNav.popBackStack() }
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {}
@@ -204,7 +298,12 @@ fun MainShell(
         ) { entry ->
             val shopId = entry.arguments?.getString("shopId").orEmpty()
             if (shopId.isNotEmpty()) {
-                ShopPublicRoute(graph = graph, shopId = shopId, innerNav = innerNav)
+                ShopPublicRoute(
+                    graph = graph,
+                    shopId = shopId,
+                    innerNav = innerNav,
+                    onSignIn = onLoggedOut,
+                )
             } else {
                 LaunchedEffect(Unit) { innerNav.popBackStack() }
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {}
@@ -216,7 +315,24 @@ fun MainShell(
         ) { entry ->
             val tripId = entry.arguments?.getString("tripId").orEmpty()
             if (tripId.isNotEmpty()) {
-                TripDetailRoute(graph = graph, tripId = tripId, innerNav = innerNav)
+                TripDetailRoute(
+                    graph = graph,
+                    tripId = tripId,
+                    innerNav = innerNav,
+                    onSignIn = onLoggedOut,
+                )
+            } else {
+                LaunchedEffect(Unit) { innerNav.popBackStack() }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {}
+            }
+        }
+        composable(
+            route = InnerRoutes.TripBook,
+            arguments = listOf(navArgument("tripId") { type = NavType.StringType }),
+        ) { entry ->
+            val tripId = entry.arguments?.getString("tripId").orEmpty()
+            if (tripId.isNotEmpty()) {
+                TripBookingRoute(graph = graph, tripId = tripId, innerNav = innerNav)
             } else {
                 LaunchedEffect(Unit) { innerNav.popBackStack() }
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {}
@@ -255,6 +371,7 @@ fun MainShell(
                     userId = uid,
                     centerId = cid,
                     innerNav = innerNav,
+                    onSignIn = onLoggedOut,
                 )
             } else {
                 LaunchedEffect(Unit) { innerNav.popBackStack() }
@@ -270,6 +387,18 @@ fun MainShell(
         composable(InnerRoutes.GearProfiles) {
             GearProfilesRoute(graph = graph, innerNav = innerNav)
         }
+        composable(
+            route = InnerRoutes.CertificationDetail,
+            arguments = listOf(navArgument("certificationId") { type = NavType.StringType }),
+        ) { entry ->
+            val certificationId = entry.arguments?.getString("certificationId").orEmpty()
+            CertificationDetailRoute(
+                graph = graph,
+                sessionVm = vm,
+                innerNav = innerNav,
+                certificationId = certificationId,
+            )
+        }
         composable(InnerRoutes.PrivacySettings) {
             PrivacySettingsRoute(graph = graph, innerNav = innerNav)
         }
@@ -278,6 +407,12 @@ fun MainShell(
         }
         composable(InnerRoutes.MeasurementUnits) {
             MeasurementUnitsRoute(graph = graph, innerNav = innerNav)
+        }
+        composable(InnerRoutes.LanguageSettings) {
+            LanguageSettingsRoute(graph = graph, sessionVm = vm, innerNav = innerNav)
+        }
+        composable(InnerRoutes.AppearanceSettings) {
+            AppearanceSettingsRoute(graph = graph, innerNav = innerNav)
         }
         composable(InnerRoutes.MyDiveSiteContributions) {
             MyDiveSiteContributionsRoute(graph = graph, innerNav = innerNav)
@@ -296,6 +431,9 @@ fun MainShell(
         }
         composable(InnerRoutes.AppSupportNewTopic) {
             AppSupportTopicRoute(graph = graph, innerNav = innerNav)
+        }
+        composable(InnerRoutes.SupportThreads) {
+            SupportThreadsListRoute(graph = graph, innerNav = innerNav)
         }
         composable(
             route = InnerRoutes.SupportTicketForm,
@@ -332,7 +470,12 @@ fun MainShell(
             AdminAffiliatedSitesRoute(graph = graph, innerNav = innerNav)
         }
         composable(InnerRoutes.AdminWebPanel) {
-            AdminWebPanelRoute(graph = graph, innerNav = innerNav, user = user)
+            AdminWebPanelRoute(
+                graph = graph,
+                innerNav = innerNav,
+                user = user,
+                onSignIn = onLoggedOut,
+            )
         }
         composable(InnerRoutes.Inventory) {
             InventoryRoute(graph = graph, innerNav = innerNav)
@@ -353,6 +496,22 @@ fun MainShell(
         }
         composable(InnerRoutes.MapFullscreen) {
             MapFullscreenRoute(graph = graph, innerNav = innerNav)
+        }
+        composable(
+            route = InnerRoutes.ExploreDiveSiteDetail,
+            arguments = listOf(navArgument("siteId") { type = NavType.StringType }),
+        ) { entry ->
+            val siteId = entry.arguments?.getString("siteId").orEmpty()
+            if (siteId.isNotEmpty()) {
+                ExploreDiveSiteDetailRoute(
+                    graph = graph,
+                    innerNav = innerNav,
+                    siteId = siteId,
+                    onSignIn = onLoggedOut,
+                )
+            } else {
+                LaunchedEffect(Unit) { innerNav.popBackStack() }
+            }
         }
         composable(
             route = InnerRoutes.BusinessChatOpen,
@@ -392,6 +551,23 @@ fun MainShell(
             }
         }
         composable(
+            route = InnerRoutes.ConversationDeepLinkOpen,
+            arguments = listOf(navArgument("conversationId") { type = NavType.StringType }),
+        ) { entry ->
+            val conversationId = entry.arguments?.getString("conversationId").orEmpty()
+            if (conversationId.isNotBlank()) {
+                // Same open-by-id host as trip group; Shop/Instructor deep-link sheet parity.
+                TripGroupChatOpenRoute(
+                    graph = graph,
+                    innerNav = innerNav,
+                    conversationId = conversationId,
+                )
+            } else {
+                LaunchedEffect(Unit) { innerNav.popBackStack() }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {}
+            }
+        }
+        composable(
             route = InnerRoutes.BookingWizard,
             arguments = listOf(
                 navArgument("centerId") { type = NavType.StringType },
@@ -409,7 +585,29 @@ fun MainShell(
                 siteIdArg = pathSeg("siteId"),
                 instructorIdArg = pathSeg("instructorId"),
                 courseIdArg = pathSeg("courseId"),
+                onSignIn = onLoggedOut,
             )
+        }
+        composable(
+            route = InnerRoutes.CourseBooking,
+            arguments = listOf(
+                navArgument("centerId") { type = NavType.StringType },
+                navArgument("courseId") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            val cId = entry.arguments?.getString("centerId").orEmpty()
+            val courseId = entry.arguments?.getString("courseId").orEmpty()
+            if (cId.isNotEmpty() && courseId.isNotEmpty()) {
+                CourseBookingRoute(
+                    graph = graph,
+                    innerNav = innerNav,
+                    centerId = cId,
+                    courseId = courseId,
+                    onSignIn = onLoggedOut,
+                )
+            } else {
+                LaunchedEffect(Unit) { innerNav.popBackStack() }
+            }
         }
         composable(InnerRoutes.BookingConfirmation) {
             BookingConfirmationRoute(graph = graph, innerNav = innerNav)
@@ -446,30 +644,25 @@ fun MainShell(
         }
         composable(InnerRoutes.DiveEditor) {
             Scaffold(
-                topBar = {
-                    TopAppBar(
-                        title = { Text(stringResource(R.string.dive_editor_title)) },
-                        navigationIcon = {
-                            IconButton(onClick = { innerNav.popBackStack() }) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = stringResource(R.string.common_back),
-                                )
-                            }
-                        },
-                    )
-                },
+                containerColor = com.divehub.app.ui.theme.iosChromePageBackground(),
             ) { padding ->
                 Column(
                     Modifier
                         .fillMaxSize()
                         .padding(padding),
                 ) {
+                    com.divehub.app.ui.components.IosPushRouteHeader(
+                        title = stringResource(R.string.dive_editor_title),
+                        onBack = { innerNav.popBackStack() },
+                        backContentDescription = stringResource(R.string.common_back),
+                    )
                     DiveEditorRoute()
                 }
             }
         }
     }
         PostRegistrationProWelcomeHost(graph = graph, sessionUser = user)
+        AchievementUnlockOverlay()
+        SnackbarHost(syncSnack, Modifier.align(Alignment.BottomCenter))
     }
 }

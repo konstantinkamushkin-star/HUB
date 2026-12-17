@@ -2,7 +2,7 @@ import { IsIn, IsObject, IsOptional, IsString, MaxLength, MinLength } from 'clas
 
 export class CreateNotificationCampaignDto {
   @IsString()
-  @IsIn(['push', 'email', 'in_app', 'sms'])
+  @IsIn(['push'])
   channel: string;
 
   @IsString()
@@ -15,6 +15,11 @@ export class CreateNotificationCampaignDto {
   @MaxLength(5000)
   body: string;
 
+  /**
+   * Push: required — must include userIds and/or role and/or countryCode.
+   * Broadcast-all (`all: true`) is rejected server-side. Optional `take`
+   * caps recipients (default 500, max 2000).
+   */
   @IsOptional()
   @IsObject()
   audience?: Record<string, unknown>;

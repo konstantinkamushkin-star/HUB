@@ -11,12 +11,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.divehub.app.ui.components.IosBorderedButton
+import com.divehub.app.ui.components.IosProminentButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -61,7 +61,7 @@ fun InstructorPhotoTab(innerNav: NavController) {
         Spacer(Modifier.height(16.dp))
         Card(
             modifier = Modifier.fillMaxWidth(),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
         ) {
             Column(
@@ -91,14 +91,12 @@ fun InstructorPhotoTab(innerNav: NavController) {
             }
         }
         Spacer(Modifier.height(20.dp))
-        Button(
+        IosProminentButton(
+            text = stringResource(R.string.partner_photo_open_editor),
             onClick = { innerNav.navigate(InnerRoutes.DiveEditor) },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.partner_photo_open_editor))
-        }
+        )
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(
+        IosBorderedButton(
             onClick = { innerNav.navigate(InnerRoutes.Notifications) },
             modifier = Modifier.fillMaxWidth(),
         ) {

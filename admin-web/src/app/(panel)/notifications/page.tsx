@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { NotificationsClient } from "./NotificationsClient";
 
 export default function NotificationsPage() {
   return (
-    <JsonPanel
-      title="Уведомления"
-      description="Кампании push/уведомлений. Требуется manage:settings."
-      apiPath="/admin/notifications/campaigns"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/notifications" />
+      <NotificationsClient />
+    </div>
   );
 }

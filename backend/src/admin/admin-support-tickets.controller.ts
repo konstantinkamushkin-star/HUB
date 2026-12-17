@@ -35,6 +35,23 @@ export class AdminSupportTicketsController {
     });
   }
 
+  @Get(':id/support-chat')
+  @ApiOperation({
+    summary: 'Open or create in-app chat for a support ticket (admin replies here)',
+  })
+  @RequirePermissions(Permission.MANAGE_SUPPORT)
+  async getSupportChat(
+    @Param('id') id: string,
+    @Req() req: { user?: { sub?: string } },
+  ) {
+    const adminId = req.user?.sub;
+    if (!adminId) {
+      return { success: false, message: 'Unauthorized' };
+    }
+    const data = await this.service.getSupportChatForAdmin(id, adminId);
+    return { success: true, data };
+  }
+
   @Get(':id')
   @RequirePermissions(Permission.MANAGE_SUPPORT)
   getOne(@Param('id') id: string) {

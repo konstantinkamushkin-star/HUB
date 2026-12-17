@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { SettingsClient } from "./SettingsClient";
 
 export default function SettingsPage() {
   return (
-    <JsonPanel
-      title="Системные настройки"
-      description="Ключ-значение настроек. Требуется manage:settings."
-      apiPath="/admin/system-settings"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/settings" />
+      <SettingsClient />
+    </div>
   );
 }

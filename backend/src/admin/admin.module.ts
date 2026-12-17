@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PushModule } from '../push/push.module';
@@ -74,6 +74,10 @@ import { AnalyticsEventEntity } from './entities/analytics-event.entity';
 import { ProcessedMediaEntity } from '../processed-media/entities/processed-media.entity';
 import { MailModule } from '../mail/mail.module';
 import { BuddySearchModule } from '../buddy-search/buddy-search.module';
+import { AuthModule } from '../auth/auth.module';
+import { RuAccountsModule } from '../ru-accounts/ru-accounts.module';
+import { ChatModule } from '../chat/chat.module';
+import { UsersModule } from '../users/users.module';
 import { PartnerAccountService } from './partner-account.service';
 import { AdminOrSuperAdminGuard } from './admin-or-super-admin.guard';
 
@@ -82,6 +86,10 @@ import { AdminOrSuperAdminGuard } from './admin-or-super-admin.guard';
     PushModule,
     MailModule,
     BuddySearchModule,
+    AuthModule,
+    RuAccountsModule,
+    forwardRef(() => ChatModule),
+    forwardRef(() => UsersModule),
     TypeOrmModule.forFeature([
       AdminAuditLogEntity,
       AdminReportEntity,
@@ -164,6 +172,11 @@ import { AdminOrSuperAdminGuard } from './admin-or-super-admin.guard';
       useClass: ErrorTrackingFilter,
     },
   ],
-  exports: [ErrorStatsService, AuditLogService, AdminSupportTicketsService],
+  exports: [
+    ErrorStatsService,
+    AuditLogService,
+    AdminSupportTicketsService,
+    AdminOrSuperAdminGuard,
+  ],
 })
 export class AdminModule {}

@@ -9,6 +9,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Request,
@@ -21,12 +22,16 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { TripImportService } from '../trip-import/trip-import.service';
 import { ImportTripUrlDto } from './dto/import-trip-url.dto';
 import { CreateTripDto } from './dto/create-trip.dto';
 import { UpdateTripDto } from './dto/update-trip.dto';
 import { TripsService } from './trips.service';
 import { TripsWriteService } from './trips-write.service';
+import { BookTripDto } from './dto/book-trip.dto';
+import { BuddySearchService } from '../buddy-search/buddy-search.service';
+import { UpsertBuddySearchDto } from '../buddy-search/dto/upsert-buddy-search.dto';
 
 @ApiTags('trips')
 @Controller('trips')
@@ -35,6 +40,7 @@ export class TripsController {
     private readonly tripsService: TripsService,
     private readonly tripImportService: TripImportService,
     private readonly tripsWrite: TripsWriteService,
+    private readonly buddySearch: BuddySearchService,
   ) {}
 
   @Post()
@@ -54,6 +60,7 @@ export class TripsController {
     const diveCenterId = dto.diveCenterId?.trim() || '';
     const tripPayload = {
       tripType: dto.tripType,
+      name: dto.name.trim(),
       hotelId: dto.tripType === 'daily' ? dto.hotelId ?? null : null,
       yachtId: dto.tripType === 'safari' ? dto.yachtId ?? null : null,
       hotelLabel: dto.tripType === 'daily' ? dto.hotelLabel?.trim() || null : null,
@@ -139,6 +146,15 @@ export class TripsController {
     }
   }
 
+  @Get('mine')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Trips booked by the current user' })
+  async getMyBookedTrips(@Request() req: { user: { sub: string } }) {
+    return this.tripsService.getTripsBookedByUser(req.user.sub);
+  }
+
   @Patch(':id')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
@@ -167,11 +183,74 @@ export class TripsController {
     await this.tripsWrite.deleteTripById(id, req.user.sub, req.user.role);
   }
 
-  @Get(':id')
+  @Get(':id/chat')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  async getTrip(@Param('id') id: string) {
+  @ApiOperation({ summary: 'Get trip group chat conversation id (organizer or participant)' })
+  @ApiResponse({ status: 200, description: '{ conversationId }' })
+  @ApiResponse({ status: 403, description: 'No access' })
+  @ApiResponse({ status: 404, description: 'Trip or chat not found' })
+  async getTripChat(
+    @Request() req: { user: { sub: string } },
+    @Param('id') id: string,
+  ) {
+    return this.tripsService.getTripChat(req.user.sub, id);
+  }
+
+  @Get(':id/buddies')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Alias of GET /buddy-search (questionnaires are not tied to a trip)',
+  })
+  async listTripBuddies(@Request() req: { user: { sub: string } }) {
+    return this.buddySearch.list(req.user.sub);
+  }
+
+  @Put(':id/buddy')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Alias of PUT /buddy-search (questionnaires are not tied to a trip)',
+  })
+  async upsertTripBuddy(
+    @Request() req: { user: { sub: string } },
+    @Body() dto: UpsertBuddySearchDto,
+  ) {
+    return this.buddySearch.upsert(req.user.sub, dto);
+  }
+
+  @Delete(':id/buddy')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Alias of DELETE /buddy-search (questionnaires are not tied to a trip)',
+  })
+  async deleteTripBuddy(@Request() req: { user: { sub: string } }) {
+    return this.buddySearch.remove(req.user.sub);
+  }
+
+  @Get(':id')
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Trip detail — anonymous roster has no identities; JWT keeps viewer seat for isParticipant',
+  })
+  async getTrip(
+    @Param('id') id: string,
+    @Request() req: { user?: { sub?: string } },
+  ) {
     try {
-      const trip = await this.tripsService.getTrip(id);
+      const trip = await this.tripsService.getTrip(id, req.user?.sub);
       return trip;
     } catch (error) {
       console.error('Error in getTrip endpoint:', error);
@@ -191,6 +270,30 @@ export class TripsController {
     @Param('id') id: string,
   ) {
     return this.tripsService.joinTrip(req.user.sub, id);
+  }
+
+  @Post(':id/book')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Book trip with participant details (iOS TripBookingView)',
+  })
+  @ApiResponse({ status: 200, description: 'Booked trip' })
+  @ApiResponse({ status: 409, description: 'Already booked or could not claim spots' })
+  async bookTrip(
+    @Request() req: { user: { sub: string } },
+    @Param('id') id: string,
+    @Body() dto: BookTripDto,
+  ) {
+    return this.tripsService.bookTrip(req.user.sub, id, dto.participants, {
+      payment: dto.payment,
+      notes: dto.notes,
+      requestedCourses: dto.requestedCourses,
+      clientRequestId: dto.clientRequestId,
+      priceOptionId: dto.priceOptionId,
+      gearRental: dto.gearRental,
+    });
   }
 
   @Post('import/url')

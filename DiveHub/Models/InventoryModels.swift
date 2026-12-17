@@ -60,6 +60,10 @@ struct Inspection: Identifiable, Codable {
         case passed = "passed"
         case failed = "failed"
         case conditional = "conditional" // Passed with conditions
+
+        var displayName: String {
+            LocalizationService.shared.localizedString(rawValue, table: "inventory")
+        }
     }
     
     struct ChecklistItem: Identifiable, Codable {
@@ -151,13 +155,7 @@ struct Checkout: Identifiable, Codable {
         case cancelled = "cancelled"
         
         var displayName: String {
-            switch self {
-            case .open: return "Open"
-            case .returned: return "Returned"
-            case .overdue: return "Overdue"
-            case .lost: return "Lost"
-            case .cancelled: return "Cancelled"
-            }
+            LocalizationService.shared.localizedString("checkout_\(rawValue)", table: "inventory")
         }
     }
     
@@ -215,12 +213,7 @@ struct MaintenanceTicket: Identifiable, Codable {
         case urgent = "urgent"
         
         var displayName: String {
-            switch self {
-            case .low: return "Low"
-            case .medium: return "Medium"
-            case .high: return "High"
-            case .urgent: return "Urgent"
-            }
+            LocalizationService.shared.localizedString("priority_\(rawValue)", table: "inventory")
         }
     }
     
@@ -233,14 +226,7 @@ struct MaintenanceTicket: Identifiable, Codable {
         case cancelled = "cancelled"
         
         var displayName: String {
-            switch self {
-            case .open: return "Open"
-            case .inProgress: return "In Progress"
-            case .awaitingParts: return "Awaiting Parts"
-            case .completed: return "Completed"
-            case .closed: return "Closed"
-            case .cancelled: return "Cancelled"
-            }
+            LocalizationService.shared.localizedString("ticket_\(rawValue)", table: "inventory")
         }
     }
     

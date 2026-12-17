@@ -1,0 +1,15 @@
+-- Pending email change + OAuth account-link step-up OTPs (HMAC stored, never plaintext).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "pendingEmail" VARCHAR(255) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "emailChangeCode" VARCHAR(128) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "emailChangeExpires" TIMESTAMP NULL;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "oauthLinkCode" VARCHAR(128) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "oauthLinkExpires" TIMESTAMP NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "oauthLinkProvider" VARCHAR(16) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "oauthLinkSub" VARCHAR(255) NULL;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "accountDeleteCode" VARCHAR(128) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "accountDeleteExpires" TIMESTAMP NULL;
+
+CREATE INDEX IF NOT EXISTS "IDX_users_pendingEmail"
+  ON users ("pendingEmail") WHERE "pendingEmail" IS NOT NULL;

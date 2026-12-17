@@ -77,7 +77,7 @@ struct BookingCalendarView: View {
             Section {
                 Picker(localizationService.localizedString("filterByStatus", table: "admin"), selection: $selectedStatus) {
                     Text(localizationService.localizedString("all", table: "common")).tag("all")
-                    ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled], id: \.self) { status in
+                    ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled, .refunded, .needsReview], id: \.self) { status in
                         Text(localizedStatus(status)).tag(status.rawValue)
                     }
                 }
@@ -111,7 +111,7 @@ struct BookingCalendarView: View {
             Section {
                 Picker(localizationService.localizedString("filterByStatus", table: "admin"), selection: $selectedStatus) {
                     Text(localizationService.localizedString("all", table: "common")).tag("all")
-                    ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled], id: \.self) { status in
+                    ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled, .refunded, .needsReview], id: \.self) { status in
                         Text(localizedStatus(status)).tag(status.rawValue)
                     }
                 }
@@ -145,6 +145,8 @@ struct BookingCalendarView: View {
             return localizationService.localizedString("bookingStatusCancelled", table: "admin")
         case .refunded:
             return localizationService.localizedString("bookingStatusRefunded", table: "admin")
+        case .needsReview:
+            return localizationService.localizedString("bookingStatusNeedsReview", table: "admin")
         }
     }
 }

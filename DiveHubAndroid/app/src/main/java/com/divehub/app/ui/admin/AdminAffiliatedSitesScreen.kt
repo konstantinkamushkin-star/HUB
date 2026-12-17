@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,7 +30,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +51,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.data.AdminAffiliatedSitesRepository
 import com.divehub.app.data.ExploreRepository
@@ -65,12 +64,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.divehub.app.util.userFacingErrorMessage
 
 data class AdminAffiliatedSitesUiState(
     val loading: Boolean = true,
     val centers: List<DiveCenterBriefDto> = emptyList(),
     val sites: List<ExploreDiveSite> = emptyList(),
     val error: String? = null,
+    /** True when last affiliated-sites GET failed — block PATCH so stale/empty UI cannot wipe server. */
+    val remoteStale: Boolean = false,
 )
 
 class AdminAffiliatedSitesViewModel(
@@ -100,20 +102,34 @@ class AdminAffiliatedSitesViewModel(
                     _state.value = _state.value.copy(loading = false, error = null, centers = centers, sites = sites)
                 }
                 .onFailure { e ->
-                    _state.value = prev.copy(loading = false, error = e.message ?: "Error")
+                    _state.value = prev.copy(loading = false, error = graph.application.userFacingErrorMessage(e))
                 }
         }
     }
 
-    suspend fun loadCenterSites(centerId: String): Set<String> =
-        repo.loadRemoteOrCache(centerId).toSet()
+    suspend fun loadCenterSites(centerId: String): Set<String> {
+        val (ids, err) = repo.loadRemoteWithFallback(centerId)
+        _state.update {
+            it.copy(
+                error = err,
+                remoteStale = err != null,
+            )
+        }
+        return ids.toSet()
+    }
 
     fun saveCenterSites(centerId: String, siteIds: Set<String>) {
+        if (_state.value.remoteStale) {
+            _state.update {
+                it.copy(error = graph.application.getString(R.string.admin_affiliated_sites_stale_banner))
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching { repo.saveCenterSites(centerId, siteIds.toList()) }
-                .onSuccess { _state.update { it.copy(error = null) } }
+                .onSuccess { _state.update { it.copy(error = null, remoteStale = false) } }
                 .onFailure { e ->
-                    _state.update { it.copy(error = e.message ?: e::class.java.simpleName) }
+                    _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) }
                 }
         }
     }
@@ -170,31 +186,25 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
         vm.loadCenterSites(centerId).forEach { selectedSiteIds[it] = true }
     }
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.admin_affiliated_sites_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.admin_affiliated_sites_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(onClick = { vm.refresh() }, enabled = !state.loading) {
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
+            when {
             state.loading && state.sites.isEmpty() -> Box(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
             state.error != null && state.sites.isEmpty() -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -205,7 +215,7 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
             else -> PullToRefreshBox(
                 isRefreshing = state.loading && state.sites.isNotEmpty(),
                 onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -257,7 +267,17 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
                             }
                         }
                     }
-                    if (state.error != null) {
+                    if (state.remoteStale) {
+                        item {
+                            Text(
+                                stringResource(R.string.admin_affiliated_sites_stale_banner),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    if (state.error != null && !state.remoteStale) {
                         item {
                             Text(
                                 state.error ?: "",
@@ -266,7 +286,9 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
                             )
                         }
                     }
-                    if (selectedCenterId == null) {
+                    val affiliatedCenterId = selectedCenterId
+                    val mutationsEnabled = !state.remoteStale
+                    if (affiliatedCenterId == null) {
                         item { Text(stringResource(R.string.admin_affiliated_sites_no_centers)) }
                     } else {
                         item {
@@ -293,18 +315,18 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
                                 TextButton(
                                     onClick = {
                                         filteredSites.forEach { selectedSiteIds[it.id] = true }
-                                        vm.saveCenterSites(selectedCenterId!!, selectedSiteIds.keys.toSet())
+                                        vm.saveCenterSites(affiliatedCenterId, selectedSiteIds.keys.toSet())
                                     },
-                                    enabled = filteredSites.isNotEmpty(),
+                                    enabled = mutationsEnabled && filteredSites.isNotEmpty(),
                                 ) {
                                     Text(stringResource(R.string.admin_affiliated_sites_select_shown))
                                 }
                                 TextButton(
                                     onClick = {
                                         filteredSites.forEach { selectedSiteIds.remove(it.id) }
-                                        vm.saveCenterSites(selectedCenterId!!, selectedSiteIds.keys.toSet())
+                                        vm.saveCenterSites(affiliatedCenterId, selectedSiteIds.keys.toSet())
                                     },
-                                    enabled = filteredSites.isNotEmpty(),
+                                    enabled = mutationsEnabled && filteredSites.isNotEmpty(),
                                 ) {
                                     Text(stringResource(R.string.admin_affiliated_sites_clear_shown))
                                 }
@@ -317,9 +339,10 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
                             ) {
                                 Checkbox(
                                     checked = selectedSiteIds[site.id] == true,
+                                    enabled = mutationsEnabled,
                                     onCheckedChange = { checked ->
                                         if (checked) selectedSiteIds[site.id] = true else selectedSiteIds.remove(site.id)
-                                        vm.saveCenterSites(selectedCenterId!!, selectedSiteIds.keys.toSet())
+                                        vm.saveCenterSites(affiliatedCenterId, selectedSiteIds.keys.toSet())
                                     },
                                 )
                                 Column(Modifier.weight(1f)) {
@@ -336,6 +359,7 @@ fun AdminAffiliatedSitesRoute(graph: AppGraph, innerNav: NavController) {
                         }
                     }
                 }
+            }
             }
         }
     }

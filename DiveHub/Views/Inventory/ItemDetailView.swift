@@ -15,6 +15,9 @@ struct ItemDetailView: View {
     @State private var showEdit = false
     @State private var showCheckout = false
     @State private var showInspection = false
+    @State private var showCreateTicket = false
+    @State private var actionError: String?
+    @State private var isDeleting = false
     @Environment(\.dismiss) var dismiss
     
     enum DetailTab: String, CaseIterable {
@@ -22,9 +25,7 @@ struct ItemDetailView: View {
         case history = "History"
         case maintenance = "Maintenance"
         case rentals = "Rentals"
-        case documents = "Documents"
         case inspections = "Inspections"
-        case related = "Related"
     }
 
     private func inv(_ key: String) -> String {
@@ -36,23 +37,30 @@ struct ItemDetailView: View {
         case .overview:
             return inv("details")
         case .history:
-            return tab.rawValue
+            return inv("tabHistory")
         case .maintenance:
             return "ui_inventory_maintenance".localized
         case .rentals:
             return inv("rentalDetails")
-        case .documents:
-            return tab.rawValue
         case .inspections:
             return "ui_inventory_inspection".localized
-        case .related:
-            return tab.rawValue
         }
     }
     
+    private var mutationsEnabled: Bool { !viewModel.remoteStale }
+
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
+                if viewModel.remoteStale {
+                    Text(inv("staleBanner"))
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.12))
+                }
                 // Header with photo carousel
                 headerSection
                 
@@ -63,36 +71,58 @@ struct ItemDetailView: View {
                 tabContent
             }
             .navigationTitle(item.displayName)
+            .task { await viewModel.loadInspections() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
-                        Button(action: { showCheckout = true }) {
-                            Label("ui_inventory_check_out".localized, systemImage: "arrow.up.circle")
+                        if currentItem.status == .issued {
+                            Button(action: { Task { await checkInItem() } }) {
+                                Label(inv("checkIn"), systemImage: "arrow.down.circle")
+                            }
+                            .disabled(!mutationsEnabled)
+                        } else if currentItem.status == .available {
+                            Button(action: { showCheckout = true }) {
+                                Label("ui_inventory_check_out".localized, systemImage: "arrow.up.circle")
+                            }
+                            .disabled(!mutationsEnabled)
                         }
                         
                         Button(action: { showInspection = true }) {
                             Label("ui_inventory_inspection".localized, systemImage: "checkmark.shield")
                         }
+                        .disabled(!mutationsEnabled)
                         
                         Button(action: { showEdit = true }) {
                             Label("ui_feed_edit".localized, systemImage: "pencil")
                         }
+                        .disabled(!mutationsEnabled)
                         
                         Divider()
                         
                         Button(role: .destructive, action: {
-                            Task {
-                                try? await viewModel.deleteGearItem(item.id)
-                                dismiss()
-                            }
+                            Task { await deleteItem() }
                         }) {
                             Label("ui_inventory_delete".localized, systemImage: "trash")
                         }
+                        .disabled(isDeleting || !mutationsEnabled)
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
                 }
+            }
+            .alert(
+                localizationService.localizedString("error", table: "common"),
+                isPresented: Binding(
+                    get: { actionError != nil },
+                    set: { if !$0 { actionError = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    actionError = nil
+                }
+            } message: {
+                Text(actionError ?? "")
             }
             .sheet(isPresented: $showEdit) {
                 AddEditItemView(item: item, viewModel: viewModel)
@@ -103,6 +133,34 @@ struct ItemDetailView: View {
             .sheet(isPresented: $showInspection) {
                 InspectionView(item: item, viewModel: viewModel)
             }
+            .sheet(isPresented: $showCreateTicket) {
+                CreateMaintenanceTicketView(viewModel: viewModel, preselectedGearItemId: item.id)
+            }
+        }
+    }
+
+    /// Prefer live VM row so check-in updates status without a stale `let item` snapshot.
+    private var currentItem: GearItem {
+        viewModel.gearItems.first(where: { $0.id == item.id }) ?? item
+    }
+
+    private func checkInItem() async {
+        do {
+            try await viewModel.checkInItem(item.id)
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
+        }
+    }
+
+    private func deleteItem() async {
+        guard !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        do {
+            try await viewModel.deleteGearItem(item.id)
+            dismiss()
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
         }
     }
     
@@ -136,8 +194,8 @@ struct ItemDetailView: View {
             
             // Status and condition badges
             HStack {
-                StatusBadge(status: item.status)
-                ConditionBadge(condition: item.condition)
+                StatusBadge(status: currentItem.status)
+                ConditionBadge(condition: currentItem.condition)
                 
                 if item.isInspectionOverdue {
                     Label("ui_inventory_inspection_overdue".localized, systemImage: "exclamationmark.triangle.fill")
@@ -194,33 +252,36 @@ struct ItemDetailView: View {
                 maintenanceTab
             case .rentals:
                 rentalsTab
-            case .documents:
-                documentsTab
             case .inspections:
                 inspectionsTab
-            case .related:
-                relatedTab
             }
         }
     }
     
     // MARK: - Overview Tab
     private var overviewTab: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        let item = currentItem
+        return VStack(alignment: .leading, spacing: 20) {
             // Basic Information
             SectionView(title: inv("basicInformation")) {
                 ItemInfoRow(label: inv("category"), value: item.category.displayName)
-                ItemInfoRow(label: inv("manufacturer"), value: item.manufacturer ?? inv("na"))
-                ItemInfoRow(label: inv("model"), value: item.model ?? inv("na"))
-                if let size = item.size {
+                if let manufacturer = item.manufacturer, !manufacturer.isEmpty {
+                    ItemInfoRow(label: inv("manufacturer"), value: manufacturer)
+                }
+                if let model = item.model, !model.isEmpty {
+                    ItemInfoRow(label: inv("model"), value: model)
+                }
+                if let size = item.size, !size.isEmpty {
                     ItemInfoRow(label: inv("size"), value: size)
                 }
-                ItemInfoRow(label: inv("serialNumber"), value: item.serialNumber ?? inv("na"))
+                if let serialNumber = item.serialNumber, !serialNumber.isEmpty {
+                    ItemInfoRow(label: inv("serialNumber"), value: serialNumber)
+                }
                 if let barcode = item.barcode {
                     ItemInfoRow(label: inv("barcode"), value: barcode)
                 }
                 if let qrCode = item.qrCode {
-                    ItemInfoRow(label: "QR Code", value: qrCode)
+                    ItemInfoRow(label: inv("qrCode"), value: qrCode)
                 }
             }
             
@@ -236,7 +297,9 @@ struct ItemDetailView: View {
                     if let purchaseDate = item.purchaseDate {
                         ItemInfoRow(label: inv("purchaseDate"), value: formatDate(purchaseDate))
                     }
-                    ItemInfoRow(label: inv("supplier"), value: item.supplier ?? inv("na"))
+                    if let supplier = item.supplier, !supplier.isEmpty {
+                        ItemInfoRow(label: inv("supplier"), value: supplier)
+                    }
                     if let price = item.purchasePrice {
                         ItemInfoRow(label: inv("purchasePrice"), value: String(format: "%.2f", price))
                     }
@@ -255,16 +318,16 @@ struct ItemDetailView: View {
                     if let pressure = item.maxPressure {
                         ItemInfoRow(label: inv("maxPressureBar"), value: "\(pressure) bar")
                     }
-                    ItemInfoRow(label: inv("material"), value: item.material ?? inv("na"))
+                    if let material = item.material, !material.isEmpty {
+                        ItemInfoRow(label: inv("material"), value: material)
+                    }
                 }
             }
             
-            // Inspection Schedule
+            if item.lastInspectionDate != nil || item.nextInspectionDate != nil || item.inspectionIntervalDays != nil {
             SectionView(title: inv("inspectionSchedule")) {
                 if let lastInspection = item.lastInspectionDate {
                     ItemInfoRow(label: inv("inspection"), value: formatDate(lastInspection))
-                } else {
-                    ItemInfoRow(label: inv("inspection"), value: inv("notChecked"))
                 }
                 
                 if let nextInspection = item.nextInspectionDate {
@@ -286,13 +349,12 @@ struct ItemDetailView: View {
                             }
                         }
                     }
-                } else {
-                    ItemInfoRow(label: "ui_inventory_next_inspection".localized, value: inv("notAssigned"))
                 }
                 
                 if let interval = item.inspectionIntervalDays {
                     ItemInfoRow(label: inv("inspectionIntervalDays"), value: "\(interval) \(localizationService.localizedString("days", table: "common"))")
                 }
+            }
             }
             
             // Notes
@@ -322,18 +384,82 @@ struct ItemDetailView: View {
     }
     
     // MARK: - History Tab
+    private var historyEntries: [GearHistoryEntry] {
+        var rows: [GearHistoryEntry] = []
+        for inspection in viewModel.inspections where inspection.gearItemId == item.id {
+            rows.append(
+                GearHistoryEntry(
+                    id: "inspection-\(inspection.id)",
+                    title: inv("inspection"),
+                    detail: inspection.result.displayName,
+                    person: inspection.performedByName,
+                    date: inspection.date
+                )
+            )
+        }
+        for checkout in viewModel.checkouts where checkout.gearItemIds.contains(item.id) {
+            rows.append(
+                GearHistoryEntry(
+                    id: "checkout-\(checkout.id)",
+                    title: inv("checkout_open"),
+                    detail: checkout.issuedToName ?? checkout.issuedTo,
+                    person: checkout.issuedByName,
+                    date: checkout.createdAt
+                )
+            )
+            if let returnedAt = checkout.returnedAt {
+                rows.append(
+                    GearHistoryEntry(
+                        id: "return-\(checkout.id)",
+                        title: inv("checkout_returned"),
+                        detail: checkout.issuedToName ?? checkout.issuedTo,
+                        person: checkout.issuedByName,
+                        date: returnedAt
+                    )
+                )
+            }
+        }
+        for ticket in viewModel.maintenanceTickets where ticket.gearItemId == item.id {
+            rows.append(
+                GearHistoryEntry(
+                    id: "ticket-\(ticket.id)",
+                    title: ticket.title,
+                    detail: ticket.status.displayName,
+                    person: ticket.initiatedByName,
+                    date: ticket.openedAt
+                )
+            )
+        }
+        if let inspected = currentItem.lastInspectionDate,
+           !rows.contains(where: { $0.id.hasPrefix("inspection-") }) {
+            rows.append(
+                GearHistoryEntry(
+                    id: "last-inspection",
+                    title: inv("inspection"),
+                    detail: nil,
+                    person: nil,
+                    date: inspected
+                )
+            )
+        }
+        return rows.sorted { $0.date > $1.date }
+    }
+
     private var historyTab: some View {
         VStack(alignment: .leading, spacing: 16) {
-            let itemLogs = viewModel.eventLogs.filter { $0.gearItemId == item.id }
-            
-            if itemLogs.isEmpty {
+            if historyEntries.isEmpty {
                 Text("ui_inventory_no_history_available".localized)
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding()
             } else {
-                ForEach(itemLogs.sorted(by: { $0.createdAt > $1.createdAt })) { log in
-                    HistoryRow(log: log)
+                ForEach(historyEntries) { entry in
+                    HistoryRow(
+                        title: entry.title,
+                        detail: entry.detail,
+                        person: entry.person,
+                        date: entry.date
+                    )
                 }
             }
         }
@@ -350,7 +476,7 @@ struct ItemDetailView: View {
                     Text("ui_inventory_no_maintenance_tickets".localized)
                         .foregroundColor(.secondary)
                     
-                    Button(action: {}) {
+                    Button(action: { showCreateTicket = true }) {
                         Label("ui_inventory_create_maintenance_ticket".localized, systemImage: "wrench.and.screwdriver")
                             .padding()
                             .background(Color.blue)
@@ -363,6 +489,15 @@ struct ItemDetailView: View {
             } else {
                 ForEach(itemTickets) { ticket in
                     MaintenanceTicketRow(ticket: ticket)
+                }
+
+                Button(action: { showCreateTicket = true }) {
+                    Label("ui_inventory_create_maintenance_ticket".localized, systemImage: "wrench.and.screwdriver")
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(Color.blue.opacity(0.12))
+                        .foregroundColor(.blue)
+                        .cornerRadius(10)
                 }
             }
         }
@@ -382,23 +517,6 @@ struct ItemDetailView: View {
             } else {
                 ForEach(itemCheckouts.sorted(by: { $0.createdAt > $1.createdAt })) { checkout in
                     CheckoutRow(checkout: checkout)
-                }
-            }
-        }
-        .padding()
-    }
-    
-    // MARK: - Documents Tab
-    private var documentsTab: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if item.documents.isEmpty {
-                Text("ui_inventory_no_documents".localized)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding()
-            } else {
-                ForEach(item.documents) { document in
-                    DocumentRow(document: document)
                 }
             }
         }
@@ -428,32 +546,6 @@ struct ItemDetailView: View {
             } else {
                 ForEach(itemInspections.sorted(by: { $0.date > $1.date })) { inspection in
                     InspectionRow(inspection: inspection)
-                }
-            }
-        }
-        .padding()
-    }
-    
-    // MARK: - Related Tab
-    private var relatedTab: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            let relatedItems = viewModel.gearItems.filter { item.relatedItemIds.contains($0.id) }
-            
-            if relatedItems.isEmpty {
-                Text("ui_inventory_no_related_items".localized)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding()
-            } else {
-                ForEach(relatedItems) { relatedItem in
-                    NavigationLink(destination: ItemDetailView(item: relatedItem, viewModel: viewModel)) {
-                        InventoryListItemRow(
-                            item: relatedItem,
-                            isSelected: false,
-                            onSelect: {},
-                            onTap: {}
-                        )
-                    }
                 }
             }
         }
@@ -509,8 +601,19 @@ struct ItemInfoRow: View {
     }
 }
 
+private struct GearHistoryEntry: Identifiable {
+    let id: String
+    let title: String
+    let detail: String?
+    let person: String?
+    let date: Date
+}
+
 struct HistoryRow: View {
-    let log: EventLog
+    let title: String
+    let detail: String?
+    let person: String?
+    let date: Date
     
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -520,23 +623,23 @@ struct HistoryRow: View {
                 .padding(.top, 6)
             
             VStack(alignment: .leading, spacing: 4) {
-                Text(log.title)
+                Text(title)
                     .font(.headline)
                 
-                if let description = log.description {
-                    Text(description)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
                 
                 HStack {
-                    if let userName = log.userName {
-                        Text(userName)
+                    if let person, !person.isEmpty {
+                        Text(person)
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                     
-                    Text(formatDate(log.createdAt))
+                    Text(formatDate(date))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -617,7 +720,7 @@ struct CheckoutRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(checkout.issuedToName ?? "Unknown")
+                Text(checkout.issuedToName ?? "unknown".localized)
                     .font(.headline)
                 Spacer()
                 Text(checkout.status.displayName)
@@ -664,34 +767,6 @@ struct CheckoutRow: View {
     }
 }
 
-struct DocumentRow: View {
-    let document: GearItem.Document
-    
-    var body: some View {
-        HStack {
-            Image(systemName: "doc.fill")
-                .foregroundColor(.blue)
-            
-            VStack(alignment: .leading, spacing: 4) {
-                Text(document.name)
-                    .font(.headline)
-                
-                Text(document.type.rawValue.capitalized)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            
-            Spacer()
-            
-            Image(systemName: "chevron.right")
-                .foregroundColor(.secondary)
-        }
-        .padding()
-        .background(Color(.systemGray6))
-        .cornerRadius(10)
-    }
-}
-
 struct InspectionRow: View {
     let inspection: Inspection
     
@@ -701,7 +776,7 @@ struct InspectionRow: View {
                 Text(formatDate(inspection.date))
                     .font(.headline)
                 Spacer()
-                Text(inspection.result.rawValue.capitalized)
+                Text(inspection.result.displayName)
                     .font(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)

@@ -28,6 +28,7 @@ struct CreateTripView: View {
     }
     
     @State private var tripType: Trip.TripType = .daily
+    @State private var tripName: String = ""
     @State private var hotelName: String = ""
     @State private var hotelUrl: String = ""
     @State private var yachtName: String = ""
@@ -39,6 +40,7 @@ struct CreateTripView: View {
     @State private var region: String = ""
     @State private var regions: [Country.Region] = []
     @State private var isLoadingRegions = false
+    @State private var regionsLoadError: String? = nil
     @State private var countrySearchText: String = ""
     @State private var regionSearchText: String = ""
     @State private var showCountrySuggestions = false
@@ -57,7 +59,10 @@ struct CreateTripView: View {
     @State private var selectedCourses: Set<String> = []
     @State private var selectedGroupLeaderId: String?
     @State private var selectedPhotos: [PhotosPickerItem] = []
+    /// Newly picked images only — never re-upload existing remote URLs on edit.
     @State private var photoImages: [UIImage] = []
+    /// Remote photo URLs retained from the trip being edited (or prior save).
+    @State private var retainedPhotoUrls: [String] = []
     @State private var programDays: [TripProgramDay] = []
     @State private var additionalExpenses: [Trip.AdditionalExpense] = []
     @State private var priceDetails = Trip.PriceDetails(currency: "USD")
@@ -85,6 +90,9 @@ struct CreateTripView: View {
     
     @State private var isLoading = false
     @State private var errorMessage: String?
+    /// Edit mode: full trip fetch failed — do not load incomplete list stub (would wipe program/expenses on save).
+    @State private var tripLoadError: String?
+    @State private var isLoadingFullTrip = false
     @State private var managedCenters: [NetworkService.ManagedDiveCenterBrief] = []
     @State private var selectedCenterId: String?
     @State private var isLoadingCenters = true
@@ -199,7 +207,7 @@ struct CreateTripView: View {
                             await saveTrip()
                         }
                     }
-                    .disabled(!isFormValid || isLoading)
+                    .disabled(!isFormValid || isLoading || tripLoadError != nil || isLoadingFullTrip)
                 }
             }
             .onValueChange(of: localizationService.currentLanguage) { oldValue, newValue in
@@ -215,22 +223,7 @@ struct CreateTripView: View {
             }
             .task {
                 await loadData()
-                // Load trip data only if it hasn't been loaded yet (first time opening edit screen)
-                if let trip = trip {// Only load data if it hasn't been loaded yet (prevents overwriting user edits)
-                    if !getHasLoadedInitialData(for: trip.id) {
-                        // Fetch full trip data from API to get program, additionalExpenses, and participants
-                        // The list endpoint doesn't return these fields, so we need to fetch the full trip
-                        do {
-                            let fullTrip = try await NetworkService.shared.getTrip(id: trip.id)
-                            loadTripData(fullTrip)
-                        } catch {
-                            // Fallback to provided trip if API call fails
-                            loadTripData(trip)
-                        }
-                        // Set flag after loading to prevent overwriting during editing
-                        setHasLoadedInitialData(true, for: trip.id)
-                    }
-                }
+                await loadFullTripForEditIfNeeded()
             }
             .onDisappear {
                 // Clear the flag when view disappears to ensure data is loaded on next open
@@ -239,19 +232,42 @@ struct CreateTripView: View {
             }
     }
     
-    private var isSimpleCreateFlow: Bool { trip == nil }
-
+    @ViewBuilder
     private var mainForm: some View {
-        Form {
-            if let err = errorMessage, !err.isEmpty {
-                Section {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundColor(.red)
+        if let loadErr = tripLoadError, !loadErr.isEmpty {
+            VStack(spacing: 16) {
+                Text(loadErr)
+                    .font(.body)
+                    .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                Button(localizationService.localizedString("retry", table: "common")) {
+                    Task { await loadFullTripForEditIfNeeded(force: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                Button(localizationService.localizedString("cancel", table: "common")) {
+                    dismiss()
                 }
             }
-            basicInformationSection
-            if !isSimpleCreateFlow {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isLoadingFullTrip {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Form {
+                if let err = errorMessage, !err.isEmpty {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                        if err == localizationService.localizedString("pleaseSignIn", table: "errors") {
+                            Button(localizationService.localizedString("signIn", table: "auth")) {
+                                AuthenticationService.shared.signOut()
+                            }
+                        }
+                    }
+                }
+                basicInformationSection
                 requirementsSection
                 descriptionSection
                 photosSection
@@ -263,6 +279,23 @@ struct CreateTripView: View {
                 programSection
                 additionalExpensesSection
             }
+        }
+    }
+
+    /// List payload lacks program / expenses / participants — never fall back to it on fetch failure.
+    private func loadFullTripForEditIfNeeded(force: Bool = false) async {
+        guard let trip = trip else { return }
+        if !force && getHasLoadedInitialData(for: trip.id) { return }
+        isLoadingFullTrip = true
+        tripLoadError = nil
+        defer { isLoadingFullTrip = false }
+        do {
+            let fullTrip = try await NetworkService.shared.getTrip(id: trip.id)
+            loadTripData(fullTrip)
+            setHasLoadedInitialData(true, for: trip.id)
+        } catch {
+            tripLoadError = NetworkError.userFacingMessage(error)
+            setHasLoadedInitialData(false, for: trip.id)
         }
     }
 
@@ -307,6 +340,7 @@ struct CreateTripView: View {
             region = ""
             regionSearchText = ""
             regions = []
+            regionsLoadError = nil
             return
         }
         if let exact = sortedCountries.first(where: {
@@ -330,6 +364,7 @@ struct CreateTripView: View {
             region = ""
             regionSearchText = ""
             regions = []
+            regionsLoadError = nil
             return
         }
         country = resolved
@@ -408,6 +443,12 @@ struct CreateTripView: View {
                     }
                 }
             }
+            
+            TextField(
+                localizationService.localizedString("tripName", table: "trips"),
+                text: $tripName,
+                prompt: Text(localizationService.localizedString("tripNamePlaceholder", table: "trips"))
+            )
             
             if isLoadingCountries {
                 HStack {
@@ -503,6 +544,11 @@ struct CreateTripView: View {
                     if isLoadingRegions {
                         ProgressView()
                             .frame(maxWidth: .infinity)
+                    } else if let regionsLoadError, !regionsLoadError.isEmpty {
+                        Text(regionsLoadError)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     
                     if showRegionSuggestions && !filteredRegions.isEmpty {
@@ -547,25 +593,50 @@ struct CreateTripView: View {
             DatePicker(localizationService.localizedString("startDate", table: "trips"), selection: $startDate, displayedComponents: .date)
             DatePicker(localizationService.localizedString("endDate", table: "trips"), selection: $endDate, displayedComponents: .date)
             
-            if !isSimpleCreateFlow {
-                if tripType == .daily {
-                TextField("ui_trips_hotel_name_required".localized, text: $hotelName)
+            if tripType == .daily {
+                if let err = activeViewModel.hotelsLoadError, !err.isEmpty {
+                    Text(err)
+                        .foregroundColor(.red)
+                        .font(.footnote)
+                }
+                TextField(
+                    usesPersonalOrganizer ? localizationService.localizedString("hotel", table: "trips") : "ui_trips_hotel_name_required".localized,
+                    text: $hotelName
+                )
                 TextField("ui_trips_hotel_link_optional".localized, text: $hotelUrl)
                     .keyboardType(.URL)
                     .autocapitalization(.none)
             } else {
-                TextField("ui_trips_yacht_name_required".localized, text: $yachtName)
+                if let err = activeViewModel.yachtsLoadError, !err.isEmpty {
+                    Text(err)
+                        .foregroundColor(.red)
+                        .font(.footnote)
+                }
+                TextField(
+                    usesPersonalOrganizer ? localizationService.localizedString("yacht", table: "trips") : "ui_trips_yacht_name_required".localized,
+                    text: $yachtName
+                )
                 TextField("ui_trips_yacht_link_optional".localized, text: $yachtUrl)
                     .keyboardType(.URL)
                     .autocapitalization(.none)
             }
-            }
         }
     }
     
+    private var certificationChoices: [String] {
+        let known = ["Open Water", "Advanced Open Water", "Rescue Diver", "Divemaster"]
+        let current = minimumCertificationLevel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if current.isEmpty || known.contains(current) { return known }
+        return known + [current]
+    }
+
     private var requirementsSection: some View {
         Section(localizationService.localizedString("requirements", table: "trips")) {
-            TextField(localizationService.localizedString("minimumCertification", table: "trips"), text: $minimumCertificationLevel)
+            Picker(localizationService.localizedString("minimumCertification", table: "trips"), selection: $minimumCertificationLevel) {
+                ForEach(certificationChoices, id: \.self) { level in
+                    Text(DiverProfileCatalogLabels.certificationLevelLabel(for: level)).tag(level)
+                }
+            }
             Stepper("\(localizationService.localizedString("minimumDives", table: "trips")): \(minimumDives)", value: $minimumDives, in: 0...1000)
         }
     }
@@ -585,25 +656,59 @@ struct CreateTripView: View {
             .buttonStyle(.plain)
             .onValueChange(of: selectedPhotos) { oldValue, newItems in
                 Task {
-                    photoImages = []
+                    // Picker only contributes *new* uploads; keep retainedPhotoUrls intact.
+                    var loaded: [UIImage] = []
                     for item in newItems {
                         if let data = try? await item.loadTransferable(type: Data.self),
                            let image = UIImage(data: data) {
-                            photoImages.append(image)
+                            loaded.append(image)
                         }
                     }
+                    await MainActor.run { photoImages = loaded }
                 }
             }
-            
-            if !photoImages.isEmpty {
+
+            if !retainedPhotoUrls.isEmpty || !photoImages.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
-                        ForEach(Array(photoImages.enumerated()), id: \.offset) { index, image in
-                            Image(uiImage: image)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
+                        ForEach(Array(retainedPhotoUrls.enumerated()), id: \.offset) { index, urlString in
+                            ZStack(alignment: .topTrailing) {
+                                AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: urlString) ?? urlString)) { phase in
+                                    switch phase {
+                                    case .success(let image):
+                                        image.resizable().aspectRatio(contentMode: .fill)
+                                    default:
+                                        Color.gray.opacity(0.2)
+                                    }
+                                }
                                 .frame(width: 100, height: 100)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Button {
+                                    retainedPhotoUrls.remove(at: index)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.black.opacity(0.55))
+                                }
+                                .offset(x: 4, y: -4)
+                            }
+                        }
+                        ForEach(Array(photoImages.enumerated()), id: \.offset) { index, image in
+                            ZStack(alignment: .topTrailing) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: 100, height: 100)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Button {
+                                    photoImages.remove(at: index)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.black.opacity(0.55))
+                                }
+                                .offset(x: 4, y: -4)
+                            }
                         }
                     }
                 }
@@ -634,7 +739,11 @@ struct CreateTripView: View {
     
     private var coursesSection: some View {
         Section(localizationService.localizedString("courses", table: "trips")) {
-            if activeViewModel.courses.isEmpty {
+            if let err = activeViewModel.coursesLoadError, !err.isEmpty {
+                Text(err)
+                    .foregroundColor(.red)
+                    .font(.footnote)
+            } else if activeViewModel.courses.isEmpty {
                 Text(localizationService.localizedString("noCoursesAvailable", table: "trips"))
                     .foregroundColor(.secondary)
             } else {
@@ -665,7 +774,11 @@ struct CreateTripView: View {
     private var groupLeaderSection: some View {
         if let user = authService.currentUser, user.role == .diveCenterAdmin {
             Section(localizationService.localizedString("groupLeader", table: "trips")) {
-                if activeViewModel.instructors.isEmpty {
+                if let err = activeViewModel.instructorsLoadError, !err.isEmpty {
+                    Text(err)
+                        .foregroundColor(.red)
+                        .font(.footnote)
+                } else if activeViewModel.instructors.isEmpty {
                     Text(localizationService.localizedString("noInstructorsAvailable", table: "trips"))
                         .foregroundColor(.secondary)
                 } else {
@@ -680,8 +793,23 @@ struct CreateTripView: View {
         }
     }
     
+    private var currencyChoices: [String] {
+        let known = ["USD", "EUR", "RUB"]
+        let current = priceDetails.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if current.isEmpty || known.contains(current) { return known }
+        return known + [current]
+    }
+
     private var priceDetailsSection: some View {
         Section(localizationService.localizedString("priceDetails", table: "trips")) {
+            Picker(localizationService.localizedString("currency", table: "trips"), selection: Binding(
+                get: { priceDetails.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() },
+                set: { priceDetails.currency = $0 }
+            )) {
+                ForEach(currencyChoices, id: \.self) { code in
+                    Text(code).tag(code)
+                }
+            }
             if tripType == .daily {
                 // Room prices section
                 if let roomPrices = priceDetails.roomPrices, !roomPrices.isEmpty {
@@ -873,14 +1001,14 @@ struct CreateTripView: View {
             ForEach(additionalExpenses) { expense in
                 HStack {
                     VStack(alignment: .leading) {
-                        Text(expense.expenseType.rawValue.capitalized)
+                        Text(expense.expenseType.displayName)
                             .font(.headline)
                         Text(expense.description)
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Text("\(expense.cost, format: .currency(code: expense.currency))")
+                    Text("\(expense.cost, format: .currency(code: expense.currency)) / person")
                 }
                 .onTapGesture {
                     editingExpense = expense
@@ -903,7 +1031,9 @@ struct CreateTripView: View {
             ? countryHelper.resolveStoredCountryName(from: countrySearchText)
             : country
         let hasOrganizer = usesPersonalOrganizer || selectedCenterId != nil
+        let nameValue = tripName.trimmingCharacters(in: .whitespacesAndNewlines)
         return hasOrganizer
+            && nameValue.count >= 2
             && countryValue.count >= 2
             && regionValue.count >= 2
             && endDate >= startDate
@@ -974,7 +1104,7 @@ struct CreateTripView: View {
                 selectedCenterId = nil
             } else {
                 usesPersonalOrganizer = false
-                centersError = error.localizedDescription
+                centersError = NetworkError.userFacingMessage(error)
                 managedCenters = []
                 selectedCenterId = nil
             }
@@ -999,15 +1129,27 @@ struct CreateTripView: View {
     
     private func loadRegions(for countryName: String) async {
         isLoadingRegions = true
+        regionsLoadError = nil
         defer { isLoadingRegions = false }
         
-        if let apiNames = try? await NetworkService.shared.getRegionsFromDiveSites(country: countryName),
-           !apiNames.isEmpty {
-            regions = apiNames.map { Country.Region(name: $0, localizedNames: [:]) }
-            return
+        do {
+            let apiNames = try await NetworkService.shared.getRegionsFromDiveSites(country: countryName)
+            if !apiNames.isEmpty {
+                regions = apiNames.map { Country.Region(name: $0, localizedNames: [:]) }
+                return
+            }
+        } catch {
+            // Fall through to dive-sites list; surface only if that also fails.
+            regionsLoadError = NetworkError.userFacingMessage(error)
         }
         
-        regions = await loadRegionsFromDiveSitesList(countryName: countryName)
+        do {
+            regions = try await loadRegionsFromDiveSitesList(countryName: countryName)
+            regionsLoadError = nil
+        } catch {
+            regions = []
+            regionsLoadError = NetworkError.userFacingMessage(error)
+        }
     }
     
     private func regionName(from site: DiveSite) -> String? {
@@ -1021,7 +1163,7 @@ struct CreateTripView: View {
         return regionName.isEmpty ? nil : regionName
     }
     
-    private func loadRegionsFromDiveSitesList(countryName: String) async -> [Country.Region] {
+    private func loadRegionsFromDiveSitesList(countryName: String) async throws -> [Country.Region] {
         do {
             var filters = DiveSiteFilters()
             filters.country = countryName
@@ -1030,36 +1172,38 @@ struct CreateTripView: View {
             if !names.isEmpty {
                 return names.map { Country.Region(name: $0, localizedNames: [:]) }
             }
-        } catch {}
-        
-        do {
-            let sites = try await NetworkService.shared.getPopularDiveSites(country: countryName, limit: 400)
-            let names = Array(Set(sites.compactMap { regionName(from: $0) })).sorted()
-            return names.map { Country.Region(name: $0, localizedNames: [:]) }
         } catch {
-            return []
+            // Try popular sites next; rethrow only if that path also fails.
         }
+        
+        let sites = try await NetworkService.shared.getPopularDiveSites(country: countryName, limit: 400)
+        let names = Array(Set(sites.compactMap { regionName(from: $0) })).sorted()
+        return names.map { Country.Region(name: $0, localizedNames: [:]) }
     }
     
     private func loadTripData(_ trip: Trip) {
         tripType = trip.tripType
-        // Load hotel/yacht names - if hotelId/yachtId is a name (not an ID), use it directly
-        // Otherwise, try to find the hotel/yacht by ID and get its name
+        tripName = trip.name
+        // Prefer free-text labels (server source of truth); fall back to legacy ids.
         if tripType == .daily {
-            if let hotelId = trip.hotelId {
+            if let label = trip.hotelLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !label.isEmpty {
+                hotelName = label
+            } else if let hotelId = trip.hotelId {
                 if let hotel = activeViewModel.hotels.first(where: { $0.id == hotelId }) {
                     hotelName = hotel.name
                 } else {
-                    // If not found in list, assume it's a name (for backward compatibility)
                     hotelName = hotelId
                 }
             }
         } else {
-            if let yachtId = trip.yachtId {
+            if let label = trip.yachtLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !label.isEmpty {
+                yachtName = label
+            } else if let yachtId = trip.yachtId {
                 if let yacht = activeViewModel.yachts.first(where: { $0.id == yachtId }) {
                     yachtName = yacht.name
                 } else {
-                    // If not found in list, assume it's a name (for backward compatibility)
                     yachtName = yachtId
                 }
             }
@@ -1108,27 +1252,16 @@ struct CreateTripView: View {
                     description: day.description
                 )
             }
-            // Load photos from trip.photos URLs
+            // Keep existing remote URLs; only newly picked images go into photoImages.
+            retainedPhotoUrls = trip.photos
             photoImages = []
-            Task {
-                var loadedImages: [UIImage] = []
-                for photoURL in trip.photos {
-                    if let fullURL = NetworkService.shared.fullImageURL(from: photoURL),
-                       let url = URL(string: fullURL) {
-                        do {
-                            let (data, _) = try await URLSession.shared.data(from: url)
-                            if let image = UIImage(data: data) {
-                                loadedImages.append(image)
-                            }
-                        } catch {}
-                    }
-                }
-                await MainActor.run {
-                    photoImages = loadedImages}
-            }} else {}}
+            selectedPhotos = []
+        }
+    }
     
     private func saveTrip() async {
         guard let user = authService.currentUser else {
+            errorMessage = localizationService.localizedString("pleaseSignIn", table: "errors")
             return
         }
         
@@ -1158,8 +1291,6 @@ struct CreateTripView: View {
         isLoading = true
         errorMessage = nil
         
-        // TODO: Upload photos first to get URLs
-        
         // Determine hotelId/yachtId - will be resolved in updateTrip based on tripType
         // For editing, pass hotelName/yachtName as hotelId/yachtId, updateTrip will resolve to actual IDs
         // IMPORTANT: When tripType changes, we must clear the opposite type's ID
@@ -1186,31 +1317,34 @@ struct CreateTripView: View {
             finalBookedSpots = participants.count
         }
         
-        // Upload photos and get URLs
-        var finalPhotos: [String] = trip?.photos ?? []
+        // Retained remote URLs + uploads of newly picked images only (no re-upload/append of existing).
+        var finalPhotos: [String] = retainedPhotoUrls
         
         if !photoImages.isEmpty {
-            // Upload new photos
             var uploadedPhotoUrls: [String] = []
             for image in photoImages {
-                if let imageData = image.jpegData(compressionQuality: 0.8) {
-                    do {
-                        let photoUrl = try await NetworkService.shared.uploadImage(imageData: imageData)
-                        uploadedPhotoUrls.append(photoUrl)} catch {// Continue with other photos if one fails
-                        print("Failed to upload photo: \(error.localizedDescription)")
-                    }
-                } else {}
+                guard let imageData = image.jpegData(compressionQuality: 0.8), !imageData.isEmpty else {
+                    errorMessage = localizationService.localizedString("tripPhotoUploadFailed", table: "trips")
+                    isLoading = false
+                    return
+                }
+                do {
+                    let photoUrl = try await NetworkService.shared.uploadImage(imageData: imageData)
+                    uploadedPhotoUrls.append(photoUrl)
+                } catch {
+                    errorMessage = NetworkError.userFacingMessage(error)
+                    isLoading = false
+                    return
+                }
             }
-            
-            // Combine existing photos with newly uploaded ones
             finalPhotos = finalPhotos + uploadedPhotoUrls
-        } else {
         }
         let tripToSave = Trip(
             id: trip?.id ?? UUID().uuidString,
             organizerId: organizerId,
             organizerType: organizerType,
             tripType: tripType,
+            name: tripName.trimmingCharacters(in: .whitespacesAndNewlines),
             hotelId: finalHotelId,
             yachtId: finalYachtId,
             country: savedCountry,
@@ -1271,17 +1405,19 @@ struct CreateTripView: View {
             onTripSaved?(savedTrip)
             
             dismiss()
-        } catch {// Provide more user-friendly error messages
-            if error.localizedDescription.contains("hotelName is required") || error.localizedDescription.contains("hotelId is required") {
-                errorMessage = "Название отеля обязательно для поездок типа 'daily'."
-            } else if error.localizedDescription.contains("yachtName is required") || error.localizedDescription.contains("yachtId is required") {
-                errorMessage = "Название яхты обязательно для поездок типа 'safari'."
-            } else if error.localizedDescription.contains("Hotel not found") {
-                errorMessage = "Отель с таким названием не найден в базе данных. Пожалуйста, создайте отель сначала или используйте существующий."
-            } else if error.localizedDescription.contains("Yacht not found") {
-                errorMessage = "Яхта с таким названием не найдена в базе данных. Пожалуйста, создайте яхту сначала или используйте существующую."
+        } catch {
+            let detail = error.localizedDescription.lowercased()
+            let L = LocalizationService.shared
+            if detail.contains("hotelname is required") || detail.contains("hotelid is required") {
+                errorMessage = L.localizedString("tripHotelNameRequired", table: "trips")
+            } else if detail.contains("yachtname is required") || detail.contains("yachtid is required") {
+                errorMessage = L.localizedString("tripYachtNameRequired", table: "trips")
+            } else if detail.contains("hotel not found") {
+                errorMessage = L.localizedString("tripHotelNotFound", table: "trips")
+            } else if detail.contains("yacht not found") {
+                errorMessage = L.localizedString("tripYachtNotFound", table: "trips")
             } else {
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
             }
         }
         
@@ -1335,20 +1471,45 @@ struct TripProgramDayFormView: View {
             }
             
             Section(localizationService.localizedString("activities", table: "trips")) {
-                ForEach(editedDay.activities) { activity in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(activity.time)
-                                .font(.headline)
-                            Spacer()
+                ForEach(editedDay.activities.indices, id: \.self) { index in
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField(
+                            localizationService.localizedString("time", table: "trips"),
+                            text: Binding(
+                                get: { editedDay.activities[index].time },
+                                set: { newValue in
+                                    var next = editedDay
+                                    next.activities[index].time = newValue
+                                    editedDay = next
+                                }
+                            )
+                        )
+                        TextField(
+                            localizationService.localizedString("activity", table: "trips"),
+                            text: Binding(
+                                get: { editedDay.activities[index].activity },
+                                set: { newValue in
+                                    var next = editedDay
+                                    next.activities[index].activity = newValue
+                                    editedDay = next
+                                }
+                            )
+                        )
+                        TextField(
+                            localizationService.localizedString("notes", table: "trips"),
+                            text: Binding(
+                                get: { editedDay.activities[index].notes ?? "" },
+                                set: { newValue in
+                                    var next = editedDay
+                                    next.activities[index].notes = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : newValue
+                                    editedDay = next
+                                }
+                            )
+                        )
+                        Button(localizationService.localizedString("delete", table: "common"), role: .destructive) {
+                            editedDay.activities.remove(at: index)
                         }
-                        Text(activity.activity)
-                            .font(.subheadline)
-                        if let notes = activity.notes {
-                            Text(notes)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 
@@ -1375,6 +1536,10 @@ struct TripProgramDayFormView: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button(localizationService.localizedString("save", table: "common")) {
+                    editedDay.activities.removeAll { activity in
+                        activity.activity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && (activity.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }
                     day = editedDay
                     onSave(editedDay)
                 }
@@ -1404,20 +1569,45 @@ struct TripProgramDayView: View {
             }
             
             Section(localizationService.localizedString("activities", table: "trips")) {
-                ForEach(day.activities) { activity in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(activity.time)
-                                .font(.headline)
-                            Spacer()
+                ForEach(day.activities.indices, id: \.self) { index in
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField(
+                            localizationService.localizedString("time", table: "trips"),
+                            text: Binding(
+                                get: { day.activities[index].time },
+                                set: { newValue in
+                                    var next = day
+                                    next.activities[index].time = newValue
+                                    day = next
+                                }
+                            )
+                        )
+                        TextField(
+                            localizationService.localizedString("activity", table: "trips"),
+                            text: Binding(
+                                get: { day.activities[index].activity },
+                                set: { newValue in
+                                    var next = day
+                                    next.activities[index].activity = newValue
+                                    day = next
+                                }
+                            )
+                        )
+                        TextField(
+                            localizationService.localizedString("notes", table: "trips"),
+                            text: Binding(
+                                get: { day.activities[index].notes ?? "" },
+                                set: { newValue in
+                                    var next = day
+                                    next.activities[index].notes = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : newValue
+                                    day = next
+                                }
+                            )
+                        )
+                        Button(localizationService.localizedString("delete", table: "common"), role: .destructive) {
+                            day.activities.remove(at: index)
                         }
-                        Text(activity.activity)
-                            .font(.subheadline)
-                        if let notes = activity.notes {
-                            Text(notes)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 
@@ -1641,7 +1831,7 @@ struct ExpenseFormView: View {
                 Section(localizationService.localizedString("expenseType", table: "trips")) {
                     Picker(localizationService.localizedString("expenseType", table: "trips"), selection: $expenseType) {
                         ForEach([Trip.AdditionalExpense.ExpenseType.flight, .transfer, .nutrition, .reserve, .other], id: \.self) { type in
-                            Text(type.rawValue.capitalized).tag(type)
+                            Text(type.displayName).tag(type)
                         }
                     }
                 }
@@ -1700,25 +1890,57 @@ struct ParticipantPickerView: View {
     
     @Environment(\.dismiss) var dismiss
     @StateObject private var localizationService = LocalizationService.shared
-    @StateObject private var authService = AuthenticationService.shared
-    @StateObject private var adminViewModel = AdminViewModel()
+    @State private var mode: AddMode = .friend
+    @State private var friends: [User] = []
+    @State private var loadingFriends = false
     @State private var selectedParticipant: User?
+    @State private var guestName: String = ""
+    @State private var guestEmail: String = ""
     @State private var isDiving: Bool = true
+
+    private enum AddMode: String, CaseIterable, Identifiable {
+        case friend
+        case email
+        var id: String { rawValue }
+    }
     
     var body: some View {
         NavigationView {
             Form {
-                Section(localizationService.localizedString("selectParticipant", table: "trips")) {
-                    if adminViewModel.instructors.isEmpty {
-                        Text(localizationService.localizedString("noParticipantsAvailable", table: "trips"))
-                            .foregroundColor(.secondary)
-                    } else {
-                        Picker(localizationService.localizedString("participant", table: "trips"), selection: $selectedParticipant) {
-                            Text(localizationService.localizedString("select", table: "common")).tag(Optional<User>.none)
-                            ForEach(adminViewModel.instructors) { instructor in
-                                Text(instructor.displayName).tag(Optional<User>.some(instructor))
+                Section {
+                    Picker("", selection: $mode) {
+                        Text(localizationService.localizedString("addFriendParticipant", table: "trips")).tag(AddMode.friend)
+                        Text(localizationService.localizedString("addByEmail", table: "trips")).tag(AddMode.email)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                if mode == .friend {
+                    Section(localizationService.localizedString("selectParticipant", table: "trips")) {
+                        if loadingFriends {
+                            ProgressView()
+                        } else if friends.isEmpty {
+                            Text(localizationService.localizedString("noParticipantsAvailable", table: "trips"))
+                                .foregroundColor(.secondary)
+                        } else {
+                            Picker(localizationService.localizedString("participant", table: "trips"), selection: $selectedParticipant) {
+                                Text(localizationService.localizedString("select", table: "logbook")).tag(Optional<User>.none)
+                                ForEach(friends) { friend in
+                                    Text(friend.displayName).tag(Optional<User>.some(friend))
+                                }
                             }
                         }
+                    }
+                } else {
+                    Section(localizationService.localizedString("addByEmail", table: "trips")) {
+                        TextField(localizationService.localizedString("name", table: "trips"), text: $guestName)
+                        TextField(localizationService.localizedString("email", table: "common"), text: $guestEmail)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.emailAddress)
+                            .autocorrectionDisabled()
+                        Text(localizationService.localizedString("inviteEmailHint", table: "trips"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
                 
@@ -1726,13 +1948,13 @@ struct ParticipantPickerView: View {
                     Toggle(localizationService.localizedString("diving", table: "trips"), isOn: $isDiving)
                 }
             }
-            .navigationTitle(localizationService.localizedString("addKnownParticipant", table: "trips"))
+            .navigationTitle(localizationService.localizedString("addKnownParticipantShort", table: "trips"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 toolbarContent
             }
             .task {
-                await adminViewModel.loadInstructors()
+                await loadFriends()
             }
         }
     }
@@ -1746,22 +1968,71 @@ struct ParticipantPickerView: View {
         }
         ToolbarItem(placement: .navigationBarTrailing) {
             Button(localizationService.localizedString("add", table: "common")) {
-                if let user = selectedParticipant {
-                    let participant = Trip.TripParticipant(
-                        id: UUID().uuidString,
-                        userId: user.id,
-                        name: user.displayName,
-                        email: user.email,
-                        phoneNumber: user.phoneNumber,
-                        certificationLevel: user.certificationLevel,
-                        isDiving: isDiving,
-                        bookedAt: Date()
-                    )
-                    onSelect(participant)
-                    dismiss()
-                }
+                submit()
             }
-            .disabled(selectedParticipant == nil)
+            .disabled(!canSubmit)
+        }
+    }
+
+    private var canSubmit: Bool {
+        if mode == .friend {
+            return selectedParticipant != nil
+        }
+        let nameOk = !guestName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let emailOk = isValidEmail(guestEmail)
+        return nameOk && emailOk
+    }
+
+    private func submit() {
+        if mode == .friend, let user = selectedParticipant {
+            let participant = Trip.TripParticipant(
+                id: UUID().uuidString,
+                userId: user.id,
+                name: user.displayName,
+                email: user.email,
+                phoneNumber: user.phoneNumber,
+                certificationLevel: user.certificationLevel,
+                isDiving: isDiving,
+                bookedAt: Date()
+            )
+            onSelect(participant)
+            dismiss()
+            return
+        }
+        if mode == .email {
+            let name = guestName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let email = guestEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !name.isEmpty, isValidEmail(email) else { return }
+            // Guest: userId empty until book resolves / booker owns slot
+            let participant = Trip.TripParticipant(
+                id: UUID().uuidString,
+                userId: "",
+                name: name,
+                email: email,
+                phoneNumber: nil,
+                certificationLevel: nil,
+                isDiving: isDiving,
+                bookedAt: Date()
+            )
+            onSelect(participant)
+            dismiss()
+        }
+    }
+
+    private func isValidEmail(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.contains("@"), let at = s.firstIndex(of: "@") else { return false }
+        let domain = s[s.index(after: at)...]
+        return domain.contains(".")
+    }
+
+    private func loadFriends() async {
+        loadingFriends = true
+        defer { loadingFriends = false }
+        do {
+            friends = try await NetworkService.shared.getFriends()
+        } catch {
+            friends = []
         }
     }
 }

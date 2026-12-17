@@ -11,6 +11,7 @@ import { AuthModule } from '../auth/auth.module';
 import { ChatModule } from '../chat/chat.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PushModule } from '../push/push.module';
+import { MediaModule } from '../media/media.module';
 import { AdminDiveSiteContributionsController } from '../admin/admin-dive-site-contributions.controller';
 import { AdminOrSuperAdminGuard } from '../admin/admin-or-super-admin.guard';
 
@@ -21,6 +22,7 @@ import { AdminOrSuperAdminGuard } from '../admin/admin-or-super-admin.guard';
     ChatModule,
     NotificationsModule,
     PushModule,
+    MediaModule,
   ],
   controllers: [
     DiveSitesController,

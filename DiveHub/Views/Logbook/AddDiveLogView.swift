@@ -8,14 +8,18 @@
 import SwiftUI
 import Combine
 import PhotosUI
+import MapKit
+import CoreLocation
 
 struct AddDiveLogView: View {
     @Environment(\.dismiss) var dismiss
     @StateObject private var viewModel = AddDiveLogViewModel()
     @StateObject private var localizationService = LocalizationService.shared
+    @StateObject private var locationAutofill = AddDiveLogLocationAutofill()
     @State private var currentStep = 0
     @State private var showError = false
     @State private var errorMessage = ""
+    @State private var dismissAfterPublishWarning = false
     @State private var showDiveCenterPicker = false
     @State private var showDiveSitePicker = false
     @State private var diveCenters: [DiveCenter] = []
@@ -26,7 +30,25 @@ struct AddDiveLogView: View {
     @State private var selectedPhotoImages: [UIImage] = []
     @State private var showFishPicker = false
     @State private var isPublished = false
+    @State private var mapRegion = MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 25.0, longitude: 55.0),
+        span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)
+    )
+    @State private var pickedCoordinate: CLLocationCoordinate2D?
     private let currentOptions = ["None", "Mild", "Moderate", "Strong", "Very strong"]
+
+    private func currentLabel(_ option: String) -> String {
+        let key: String
+        switch option {
+        case "None": key = "currentNone"
+        case "Mild": key = "currentMild"
+        case "Moderate": key = "currentModerate"
+        case "Strong": key = "currentStrong"
+        case "Very strong": key = "currentVeryStrong"
+        default: return option
+        }
+        return localizationService.localizedString(key, table: "logbook")
+    }
     
     var body: some View {
         NavigationView {
@@ -43,7 +65,34 @@ struct AddDiveLogView: View {
                         formatter.dateFormat = "HH:mm"
                         viewModel.time = formatter.string(from: Date())
                     }
+                    TextField(
+                        localizationService.localizedString("diveTitleOptional", table: "logbook"),
+                        text: $viewModel.customTitle
+                    )
+                    Text(viewModel.titlePreview)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     TextField(localizationService.localizedString("location", table: "logbook"), text: $viewModel.locationName)
+
+                    Button {
+                        locationAutofill.autofillDivePlaceName { name in
+                            viewModel.locationName = name
+                        }
+                    } label: {
+                        HStack {
+                            if locationAutofill.isResolving {
+                                ProgressView()
+                            }
+                            Text(localizationService.localizedString("useCurrentLocation", table: "logbook"))
+                        }
+                    }
+                    .disabled(locationAutofill.isResolving)
+
+                    if let gpsKey = locationAutofill.lastErrorKey {
+                        Text(localizationService.localizedString(gpsKey, table: "logbook"))
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     
                     Button(action: {
                         showDiveCenterPicker = true
@@ -81,6 +130,28 @@ struct AddDiveLogView: View {
                                 .foregroundColor(.secondary)
                                 .font(.caption)
                         }
+                    }
+                }
+
+                Section(
+                    header: Text(localizationService.localizedString("mapPickSection", table: "logbook")),
+                    footer: Text(localizationService.localizedString("mapPickHint", table: "logbook"))
+                ) {
+                    CoordinatePickerMapView(
+                        region: $mapRegion,
+                        pickedCoordinate: $pickedCoordinate,
+                        height: 220,
+                        onPick: { coord in
+                            viewModel.manualLatitude = coord.latitude
+                            viewModel.manualLongitude = coord.longitude
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+
+                    if pickedCoordinate != nil || viewModel.selectedDiveSite != nil {
+                        Text(localizationService.localizedString("mapLocationSelected", table: "logbook"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 
@@ -133,9 +204,9 @@ struct AddDiveLogView: View {
                     }
 
                     Picker(localizationService.localizedString("current", table: "logbook"), selection: $viewModel.current) {
-                        Text("ui_auth_a".localized).tag("")
+                        Text(localizationService.localizedString("currentNone", table: "logbook")).tag("")
                         ForEach(currentOptions, id: \.self) { option in
-                            Text(option).tag(option)
+                            Text(currentLabel(option)).tag(option)
                         }
                     }
                 }
@@ -144,7 +215,7 @@ struct AddDiveLogView: View {
                     PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10, matching: .images) {
                         Label(localizationService.localizedString("addPhotos", table: "logbook"), systemImage: "photo.on.rectangle")
                     }
-                    .onChange(of: selectedPhotos) { oldValue, newItems in
+                    .onValueChange(of: selectedPhotos) { oldValue, newItems in
                         Task {
                             selectedPhotoImages = []
                             for item in newItems {
@@ -208,7 +279,7 @@ struct AddDiveLogView: View {
                             HStack(spacing: 8) {
                                 ForEach(viewModel.selectedFishSpecies, id: \.self) { fish in
                                     HStack(spacing: 4) {
-                                        Text(fish)
+                                        Text(localizedFishSpeciesName(fish))
                                             .font(.caption)
                                         Button(action: {
                                             viewModel.selectedFishSpecies.removeAll { $0 == fish }
@@ -255,8 +326,10 @@ struct AddDiveLogView: View {
                                 return
                             }
 
-                            // Upload photos first if any
-                            let photoURLs: [String]
+                            // Upload photos first if any; network failure → queue with local JPEG copies (not empty URLs).
+                            var photoURLs: [String] = []
+                            var photoUploadWentOffline = false
+                            var offlineJpegData: [Data] = []
                             do {
                                 viewModel.isLoading = true
                                 var urls: [String] = []
@@ -268,20 +341,41 @@ struct AddDiveLogView: View {
                                     )
                                     urls.append(url)
                                 }
-                                
                                 photoURLs = urls
                             } catch {
-                                viewModel.isLoading = false
-                                errorMessage = error.localizedDescription
-                                showError = true
-                                return
+                                let networkish = {
+                                    if case NetworkError.networkUnavailable = error { return true }
+                                    return NetworkError.isTransportLikelyNoInternet(error)
+                                }()
+                                if networkish {
+                                    photoUploadWentOffline = true
+                                    offlineJpegData = selectedPhotoImages.compactMap {
+                                        $0.jpegData(compressionQuality: 0.85)
+                                    }
+                                    photoURLs = []
+                                } else {
+                                    viewModel.isLoading = false
+                                    errorMessage = NetworkError.userFacingMessage(error)
+                                    showError = true
+                                    return
+                                }
                             }
                             
                             viewModel.photos = photoURLs
                             viewModel.isPublished = isPublished
-                            let success = await viewModel.save()
+                            let success = await viewModel.save(
+                                forceOffline: photoUploadWentOffline,
+                                offlineJpegData: offlineJpegData
+                            )
                             if success {
-                                dismiss()
+                                if let warning = viewModel.errorMessage, !warning.isEmpty {
+                                    // Dive saved (or saved offline) / publish warning — show then dismiss on OK.
+                                    errorMessage = warning
+                                    dismissAfterPublishWarning = true
+                                    showError = true
+                                } else {
+                                    dismiss()
+                                }
                             } else {
                                 errorMessage = viewModel.errorMessage ?? localizationService.localizedString("failedToSaveDiveLog", table: "logbook")
                                 showError = true
@@ -292,7 +386,18 @@ struct AddDiveLogView: View {
                 }
             }
             .alert(localizationService.localizedString("error"), isPresented: $showError) {
-                Button(localizationService.localizedString("ok"), role: .cancel) {}
+                let notLoggedIn = localizationService.localizedString("userNotLoggedIn", table: "logbook")
+                if errorMessage == notLoggedIn {
+                    Button(localizationService.localizedString("signIn", table: "auth")) {
+                        AuthenticationService.shared.signOut()
+                    }
+                }
+                Button(localizationService.localizedString("ok"), role: .cancel) {
+                    if dismissAfterPublishWarning {
+                        dismissAfterPublishWarning = false
+                        dismiss()
+                    }
+                }
             } message: {
                 Text(errorMessage)
             }
@@ -318,32 +423,54 @@ struct AddDiveLogView: View {
                 await loadDiveSites()
                 viewModel.restoreDraft()
                 isPublished = viewModel.isPublished
-                if !viewModel.hasDraft {
+                let draftImages = StorageService.shared.loadAddDiveLogDraftPhotoFileURLs().compactMap {
+                    UIImage(contentsOfFile: $0.path)
+                }
+                if !draftImages.isEmpty {
+                    selectedPhotoImages = draftImages
+                }
+                if !viewModel.hasDraft && selectedPhotoImages.isEmpty {
                     viewModel.applyAutofillDefaults()
                 }
             }
             .onDisappear {
-                if viewModel.hasMeaningfulInput {
-                    viewModel.saveDraft()
+                if viewModel.hasMeaningfulInput || !selectedPhotoImages.isEmpty {
+                    viewModel.saveDraft(photoImages: selectedPhotoImages)
                 } else {
                     viewModel.clearDraft()
                 }
             }
-            .onChange(of: isPublished) { _, newValue in
+            .onValueChange(of: isPublished) { _, newValue in
                 viewModel.isPublished = newValue
-                viewModel.saveDraft()
+                viewModel.saveDraft(photoImages: selectedPhotoImages)
             }
-            .onChange(of: viewModel.date) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.time) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.locationName) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.maxDepth) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.averageDepth) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.bottomTime) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.waterTemperature) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.visibility) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.current) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.notes) { _, _ in viewModel.saveDraft() }
-            .onChange(of: viewModel.selectedFishSpecies) { _, _ in viewModel.saveDraft() }
+            .onValueChange(of: selectedPhotoImages.count) { _, _ in
+                viewModel.saveDraft(photoImages: selectedPhotoImages)
+            }
+            .autosavesDiveLogDraft(viewModel) {
+                viewModel.saveDraft(photoImages: selectedPhotoImages)
+            }
+            .onValueChange(of: viewModel.selectedDiveSite) { _, site in
+                guard let site else { return }
+                let coord = CLLocationCoordinate2D(
+                    latitude: site.location.latitude,
+                    longitude: site.location.longitude
+                )
+                guard coord.latitude != 0 || coord.longitude != 0 else { return }
+                pickedCoordinate = coord
+                viewModel.manualLatitude = coord.latitude
+                viewModel.manualLongitude = coord.longitude
+                mapRegion = MKCoordinateRegion(
+                    center: coord,
+                    span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
+                )
+            }
+            .onValueChange(of: viewModel.draftPersistError) { _, newValue in
+                guard let newValue, !newValue.isEmpty else { return }
+                errorMessage = newValue
+                showError = true
+                viewModel.draftPersistError = nil
+            }
         }
     }
     
@@ -352,7 +479,7 @@ struct AddDiveLogView: View {
         do {
             diveCenters = try await NetworkService.shared.getDiveCenters()
         } catch {
-            errorMessage = "\(localizationService.localizedString("failedToLoadDiveCenters", table: "logbook")): \(error.localizedDescription)"
+            errorMessage = "\(localizationService.localizedString("failedToLoadDiveCenters", table: "logbook")): \(NetworkError.userFacingMessage(error))"
         }
         isLoadingCenters = false
     }
@@ -363,7 +490,7 @@ struct AddDiveLogView: View {
             // Picker search works on locally loaded items — legacy API is paged (500/response).
             diveSites = try await NetworkService.shared.getAllDiveSitesLegacy(filters: DiveSiteFilters())
         } catch {
-            errorMessage = "\(localizationService.localizedString("failedToLoadDiveSites", table: "logbook")): \(error.localizedDescription)"
+            errorMessage = "\(localizationService.localizedString("failedToLoadDiveSites", table: "logbook")): \(NetworkError.userFacingMessage(error))"
         }
         isLoadingSites = false
     }
@@ -508,6 +635,7 @@ class AddDiveLogViewModel: ObservableObject {
     private struct DiveLogDraft: Codable {
         var date: Date
         var time: String
+        var customTitle: String?
         var locationName: String
         var maxDepth: Double
         var averageDepth: Double
@@ -527,11 +655,12 @@ class AddDiveLogViewModel: ObservableObject {
         var current: String
     }
 
-    private let draftKey = "add_dive_log_draft_v1"
+    private let draftKey = "add_dive_log_draft_v2"
     private let autofillKey = "add_dive_log_autofill_v1"
 
     @Published var date = Date()
     @Published var time = ""
+    @Published var customTitle = ""
     @Published var locationName = ""
     @Published var maxDepth: Double = 0
     @Published var averageDepth: Double = 0
@@ -547,11 +676,46 @@ class AddDiveLogViewModel: ObservableObject {
     @Published var isPublished: Bool = false
     @Published var isLoading = false
     @Published var hasDraft = false
+    /// Surfaced when draft metadata/photos fail to persist (not silent).
+    @Published var draftPersistError: String?
+    /// Manual map pin when no dive site is selected (avoids saving 0,0).
+    var manualLatitude: Double?
+    var manualLongitude: Double?
     var errorMessage: String?
     
     private let authService = AuthenticationService.shared
+
+    var reefLabel: String {
+        let site = selectedDiveSite?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !site.isEmpty { return site }
+        return locationName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var titlePreview: String {
+        let resolved = DiveLogTitle.resolve(
+            customTitle: customTitle,
+            reefOrSite: reefLabel,
+            date: date
+        )
+        let prefix = LocalizationService.shared.localizedString("diveTitleWillBe", table: "logbook")
+        return "\(prefix) \(resolved)"
+    }
+
+    private var resolvedCoordinates: (lat: Double, lng: Double)? {
+        if let site = selectedDiveSite {
+            let lat = site.location.latitude
+            let lng = site.location.longitude
+            if lat != 0 || lng != 0 {
+                return (lat, lng)
+            }
+        }
+        if let lat = manualLatitude, let lng = manualLongitude {
+            return (lat, lng)
+        }
+        return nil
+    }
     
-    func save() async -> Bool {
+    func save(forceOffline: Bool = false, offlineJpegData: [Data] = []) async -> Bool {
         
         guard let userId = authService.currentUser?.id else {
             errorMessage = LocalizationService.shared.localizedString("userNotLoggedIn", table: "logbook")
@@ -561,16 +725,19 @@ class AddDiveLogViewModel: ObservableObject {
         
         isLoading = true
         
-        let log = DiveLog(
-            id: UUID().uuidString,
+        let reef = reefLabel
+        let coords = resolvedCoordinates
+        let localId = UUID().uuidString
+        var log = DiveLog(
+            id: localId,
             userId: userId,
             diveNumber: 0, // Will be calculated on backend
             date: date,
             time: time,
             location: DiveLog.Location(
-                latitude: selectedDiveSite?.location.latitude ?? 0,
-                longitude: selectedDiveSite?.location.longitude ?? 0,
-                name: selectedDiveSite?.name ?? locationName
+                latitude: coords?.lat ?? 0,
+                longitude: coords?.lng ?? 0,
+                name: reef
             ),
             diveSiteId: selectedDiveSite?.id,
             diveCenterId: selectedDiveCenter?.id,
@@ -591,15 +758,49 @@ class AddDiveLogViewModel: ObservableObject {
             fishSpecies: selectedFishSpecies,
             sensorData: nil,
             isPublished: isPublished,
+            title: {
+                let t = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }(),
+            locationName: reef.isEmpty ? nil : reef,
             createdAt: Date(),
             updatedAt: Date()
         )
         
         
+        func persistPendingOffline(jpegData: [Data] = []) -> Bool {
+            do {
+                // Persist local JPEGs when online upload never completed — avoid silent photo loss.
+                if !jpegData.isEmpty {
+                    let localURLs = try StorageService.shared.persistOfflineDiveLogPhotos(
+                        id: log.id,
+                        jpegDataList: jpegData
+                    )
+                    log.photos = localURLs
+                }
+                try StorageService.shared.upsertPendingOfflineDiveLog(log)
+                saveAutofillDefaults()
+                clearDraft()
+                errorMessage = LocalizationService.shared.localizedString("savedOffline", table: "logbook")
+                isLoading = false
+                return true
+            } catch {
+                StorageService.shared.removeOfflineDiveLogPhotoDir(id: log.id)
+                errorMessage = NetworkError.userFacingMessage(error)
+                isLoading = false
+                return false
+            }
+        }
+
+        if forceOffline {
+            return persistPendingOffline(jpegData: offlineJpegData)
+        }
+
         do {
             let savedLog = try await NetworkService.shared.createDiveLog(log)
             
-            // If dive is published, create a feed post
+            // If dive is published, create a feed post — surface failure (dive itself already saved).
+            var publishWarning: String?
             if isPublished {
                 do {
                     _ = try await NetworkService.shared.createFeedPost(
@@ -608,30 +809,49 @@ class AddDiveLogViewModel: ObservableObject {
                         diveLogId: savedLog.id,
                         photos: photos
                     )
+                    try? StorageService.shared.removePendingOfflineDiveLog(id: log.id)
                 } catch {
-                    // Log error but don't fail the dive save
-                    print("⚠️ Failed to create feed post: \(error.localizedDescription)")
+                    publishWarning = LocalizationService.shared.localizedString("feedPublishFailed", table: "logbook")
+                    // Keep a feed-only pending row so publish can retry on next flush.
+                    var feedRetry = log
+                    feedRetry.syncedServerDiveLogId = savedLog.id
+                    feedRetry.photos = savedLog.photos.isEmpty ? photos : savedLog.photos
+                    feedRetry.isPublished = true
+                    try? StorageService.shared.upsertPendingOfflineDiveLog(feedRetry)
                 }
+            } else {
+                try? StorageService.shared.removePendingOfflineDiveLog(id: log.id)
             }
+
+            Task { await AchievementRefreshService.shared.reevaluate(showPopups: true) }
             
-            // Also save offline
-            try? StorageService.shared.saveOfflineDiveLogs([log])
+            // Merge into offline cache — never wipe the queue with a single-element array.
+            try? StorageService.shared.upsertOfflineDiveLog(savedLog)
             saveAutofillDefaults()
             clearDraft()
-            errorMessage = nil
+            errorMessage = publishWarning
             isLoading = false
             return true
         } catch {
-            errorMessage = error.localizedDescription
-            // Save offline if network fails
-            try? StorageService.shared.saveOfflineDiveLogs([log])
+            let networkish = {
+                if case NetworkError.networkUnavailable = error { return true }
+                return NetworkError.isTransportLikelyNoInternet(error)
+            }()
+            // Network failed — pending offline persist must succeed or we report failure honestly.
+            // Photos already uploaded keep remote URLs; otherwise caller passed empty offlineJpegData.
+            if networkish {
+                return persistPendingOffline(jpegData: [])
+            }
+            errorMessage = NetworkError.userFacingMessage(error)
             isLoading = false
             return false
         }
     }
 
     var hasMeaningfulInput: Bool {
-        return !locationName.isEmpty ||
+        return !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !locationName.isEmpty ||
+        selectedDiveSite != nil ||
         maxDepth > 0 ||
         averageDepth > 0 ||
         bottomTime > 0 ||
@@ -639,36 +859,43 @@ class AddDiveLogViewModel: ObservableObject {
         visibility != nil ||
         !current.isEmpty ||
         !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-        !selectedFishSpecies.isEmpty
+        !selectedFishSpecies.isEmpty ||
+        !StorageService.shared.loadAddDiveLogDraftPhotoFileURLs().isEmpty
     }
 
     func validate(photoCount: Int) -> String? {
+        let L = LocalizationService.shared
         if bottomTime <= 0 {
-            return "Bottom time must be greater than 0"
+            return L.localizedString("errBottomTimeMin", table: "logbook")
         }
         if maxDepth <= 0 {
-            return "Max depth must be greater than 0"
+            return L.localizedString("errMaxDepthMin", table: "logbook")
         }
         if averageDepth > maxDepth {
-            return "Avg depth cannot be greater than max depth"
+            return L.localizedString("errAvgDepthOverMax", table: "logbook")
         }
         if photoCount > 10 {
-            return "Maximum 10 photos allowed"
+            return L.localizedString("errMaxPhotos", table: "logbook")
         }
         if !time.isEmpty {
             let regex = try? NSRegularExpression(pattern: #"^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$"#)
             let range = NSRange(location: 0, length: time.utf16.count)
             if regex?.firstMatch(in: time, range: range) == nil {
-                return "Time should be in HH:mm format"
+                return L.localizedString("errTimeFormat", table: "logbook")
             }
+        }
+        let hasPlaceName = !reefLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if resolvedCoordinates == nil && !hasPlaceName {
+            return L.localizedString("errLocationRequired", table: "logbook")
         }
         return nil
     }
 
-    func saveDraft() {
+    func saveDraft(photoImages: [UIImage] = []) {
         let draft = DiveLogDraft(
             date: date,
             time: time,
+            customTitle: customTitle,
             locationName: locationName,
             maxDepth: maxDepth,
             averageDepth: averageDepth,
@@ -680,20 +907,36 @@ class AddDiveLogViewModel: ObservableObject {
             selectedFishSpecies: selectedFishSpecies,
             isPublished: isPublished
         )
-        if let data = try? JSONEncoder().encode(draft) {
+        do {
+            let data = try JSONEncoder().encode(draft)
             UserDefaults.standard.set(data, forKey: draftKey)
             hasDraft = true
+        } catch {
+            draftPersistError = NetworkError.userFacingMessage(error)
+            return
+        }
+        let jpegs = photoImages.compactMap { $0.jpegData(compressionQuality: 0.85) }
+        if jpegs.isEmpty {
+            StorageService.shared.removeAddDiveLogDraftPhotos()
+        } else {
+            do {
+                _ = try StorageService.shared.persistAddDiveLogDraftPhotos(jpegDataList: jpegs)
+            } catch {
+                // Do not pretend draft photos survived process death.
+                draftPersistError = NetworkError.userFacingMessage(error)
+            }
         }
     }
 
     func restoreDraft() {
         guard let data = UserDefaults.standard.data(forKey: draftKey),
               let draft = try? JSONDecoder().decode(DiveLogDraft.self, from: data) else {
-            hasDraft = false
+            hasDraft = !StorageService.shared.loadAddDiveLogDraftPhotoFileURLs().isEmpty
             return
         }
         date = draft.date
         time = draft.time
+        customTitle = draft.customTitle ?? ""
         locationName = draft.locationName
         maxDepth = draft.maxDepth
         averageDepth = draft.averageDepth
@@ -709,6 +952,7 @@ class AddDiveLogViewModel: ObservableObject {
 
     func clearDraft() {
         UserDefaults.standard.removeObject(forKey: draftKey)
+        StorageService.shared.removeAddDiveLogDraftPhotos()
         hasDraft = false
     }
 
@@ -733,6 +977,25 @@ class AddDiveLogViewModel: ObservableObject {
         if let data = try? JSONEncoder().encode(payload) {
             UserDefaults.standard.set(data, forKey: autofillKey)
         }
+    }
+}
+
+private extension View {
+    /// Kept out of `AddDiveLogView.body` so the long modifier chain type-checks in reasonable time.
+    func autosavesDiveLogDraft(_ viewModel: AddDiveLogViewModel, save: @escaping () -> Void) -> some View {
+        self
+            .onValueChange(of: viewModel.date) { _ in save() }
+            .onValueChange(of: viewModel.time) { _ in save() }
+            .onValueChange(of: viewModel.customTitle) { _ in save() }
+            .onValueChange(of: viewModel.locationName) { _ in save() }
+            .onValueChange(of: viewModel.maxDepth) { _ in save() }
+            .onValueChange(of: viewModel.averageDepth) { _ in save() }
+            .onValueChange(of: viewModel.bottomTime) { _ in save() }
+            .onValueChange(of: viewModel.waterTemperature) { _ in save() }
+            .onValueChange(of: viewModel.visibility) { _ in save() }
+            .onValueChange(of: viewModel.current) { _ in save() }
+            .onValueChange(of: viewModel.notes) { _ in save() }
+            .onValueChange(of: viewModel.selectedFishSpecies) { _ in save() }
     }
 }
 

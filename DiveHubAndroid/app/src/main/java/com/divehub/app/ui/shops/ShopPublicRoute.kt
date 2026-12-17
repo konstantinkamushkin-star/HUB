@@ -16,10 +16,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,11 +50,30 @@ import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.ReviewsRepository
 import com.divehub.app.data.remote.dto.ReviewDto
+import com.divehub.app.data.remote.dto.displayDescriptionForUi
+import com.divehub.app.data.remote.dto.isCatalogListing
+import com.divehub.app.ui.centers.CatalogClaimPrefill
+import com.divehub.app.ui.centers.CatalogListingClaimFooter
+import com.divehub.app.ui.centers.CatalogListingLogoCard
+import com.divehub.app.ui.centers.CatalogPartnerContactSheet
+import com.divehub.app.ui.centers.DiveCenterContactLinkRow
+import com.divehub.app.ui.centers.rememberOpenUri
+import com.divehub.app.ui.centers.telUri
+import com.divehub.app.ui.components.DetailInfoRow
+import com.divehub.app.ui.components.DetailSection
+import com.divehub.app.ui.components.DetailSectionDivider
+import com.divehub.app.ui.components.IosGroupedDivider
+import com.divehub.app.ui.components.IosGroupedSection
 import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
+import androidx.compose.ui.unit.sp
 import com.divehub.app.ui.navigation.InnerRoutes
 import com.divehub.app.ui.reviews.AddReviewableDialog
 import com.divehub.app.ui.reviews.ReviewListRow
 import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.util.userFacingErrorMessage
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,6 +82,7 @@ fun ShopPublicRoute(
     graph: AppGraph,
     shopId: String,
     innerNav: NavController,
+    onSignIn: () -> Unit,
 ) {
     val vm: ShopPublicViewModel = viewModel(
         key = "shop_public_$shopId",
@@ -70,10 +93,13 @@ fun ShopPublicRoute(
     var currentUserId by remember { mutableStateOf<String?>(null) }
     var reviews by remember { mutableStateOf<List<ReviewDto>>(emptyList()) }
     var reviewsLoading by remember { mutableStateOf(false) }
+    var reviewsError by remember { mutableStateOf<String?>(null) }
     var showReviewDialog by remember { mutableStateOf(false) }
+    var claimPrefill by remember { mutableStateOf<CatalogClaimPrefill?>(null) }
     val myReview = reviews.firstOrNull { !it.userId.isNullOrBlank() && it.userId == currentUserId }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val openUri = rememberOpenUri()
 
     LaunchedEffect(graph.tokenStore) {
         loggedIn = !graph.tokenStore.getAccessToken().isNullOrBlank()
@@ -86,12 +112,21 @@ fun ShopPublicRoute(
 
     LaunchedEffect(shopId) {
         reviewsLoading = true
-        reviews = runCatching {
+        reviewsError = null
+        runCatching {
             ReviewsRepository(graph).listReviews("shop", shopId)
-        }.getOrElse { emptyList() }
+        }.onSuccess {
+            reviews = it
+            reviewsError = null
+        }.onFailure { e ->
+            reviews = emptyList()
+            reviewsError = context.userFacingErrorMessage(e)
+        }
         reviewsLoading = false
         vm.refresh()
     }
+
+    val isCatalog = state.shop?.isCatalogListing() == true
 
     Scaffold(
         containerColor = iosChromePageBackground(),
@@ -104,178 +139,301 @@ fun ShopPublicRoute(
                 backContentDescription = stringResource(R.string.common_back),
                 useLargeTitle = false,
                 toolbarTrailing = {
-                    if (loggedIn) {
+                    // Catalog shops have no partner inbox.
+                    if (loggedIn && !isCatalog) {
                         IconButton(
                             onClick = {
                                 innerNav.navigate(InnerRoutes.businessChatOpen("shop", shopId))
                             },
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = stringResource(R.string.explore_message_shop))
+                            Icon(
+                                Icons.AutoMirrored.Filled.Chat,
+                                contentDescription = stringResource(R.string.explore_message_shop),
+                            )
                         }
                     }
                 },
             )
-        when {
-            state.loading && state.shop == null && state.error == null -> Box(
-                Modifier.fillMaxSize().weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-            state.error != null && state.shop == null -> Column(
-                Modifier
-                    .fillMaxSize()
-                    .weight(1f)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(stringResource(R.string.shop_public_not_found))
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { vm.refresh() }) {
-                    Text(stringResource(R.string.common_retry))
+            when {
+                state.loading && state.shop == null && state.error == null -> Box(
+                    Modifier.fillMaxSize().weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
                 }
-            }
-            state.shop != null -> {
-                val s = state.shop!!
-                Column(
+                state.error != null && state.shop == null -> Column(
                     Modifier
                         .fillMaxSize()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top,
+                    Text(stringResource(R.string.shop_public_not_found))
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { vm.refresh() }) {
+                        Text(stringResource(R.string.common_retry))
+                    }
+                }
+                state.shop != null -> {
+                    val s = state.shop!!
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                        Text(
-                            s.name,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
+                        // Same full-bleed logo banner as dive-center catalog pages.
+                        CatalogListingLogoCard(
+                            name = s.name,
+                            photos = s.photoUrls.orEmpty(),
+                            website = s.website,
+                            imageApiRoot = state.imageApiRoot,
                         )
-                        val displayRating = when {
-                            !reviewsLoading && reviews.isNotEmpty() ->
-                                reviews.map { it.rating.toDouble() }.average()
-                            !reviewsLoading -> 0.0
-                            else -> s.averageRating ?: 0.0
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "%.1f".format(displayRating),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    s.type?.takeIf { it.isNotBlank() }?.let { t ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(t, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    val loc = listOfNotNull(s.city?.trim(), s.country?.trim()).filter { it.isNotEmpty() }.joinToString(", ")
-                    if (loc.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(loc, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    s.address?.takeIf { it.isNotBlank() }?.let { a ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(a, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    val phones = (s.phone ?: "")
-                        .split(',', ';', '\n', '/', '|')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                    if (phones.isNotEmpty() || !s.email.isNullOrBlank() || !s.website.isNullOrBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(12.dp))
-                        Text(stringResource(R.string.dive_center_admin_contact_section), fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        phones.forEach { phone ->
-                            Text(phone, color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        s.email?.takeIf { it.isNotBlank() }?.let {
-                            Text(it, color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        s.website?.takeIf { it.isNotBlank() }?.let {
-                            Text(it, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        s.description?.trim().orEmpty().ifBlank { stringResource(R.string.explore_no_description) },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.explore_reviews), fontWeight = FontWeight.SemiBold)
-                        TextButton(
-                            onClick = {
-                                if (!loggedIn) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.review_login_required),
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                } else {
-                                    showReviewDialog = true
-                                }
-                            },
+                        Column(Modifier.padding(IosDesign.ScreenPadding)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(4.dp))
                             Text(
-                                stringResource(
-                                    if (myReview != null) R.string.review_edit else R.string.explore_add_review,
-                                ),
+                                s.name,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = iosLabelPrimaryColor(),
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                    }
-                    when {
-                        reviewsLoading -> Row(
-                            Modifier.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.chat_loading), style = MaterialTheme.typography.bodySmall)
-                        }
-                        reviews.isEmpty() -> Text(
-                            stringResource(R.string.explore_no_reviews_yet),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        else -> {
-                            reviews.forEach { r ->
-                                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                                ReviewListRow(
-                                    r = r,
-                                    isMine = !r.userId.isNullOrBlank() && r.userId == currentUserId,
-                                    onEdit = { showReviewDialog = true },
+                            val displayRating = when {
+                                !reviewsLoading && reviews.isNotEmpty() ->
+                                    reviews.map { it.rating.toDouble() }.average()
+                                !reviewsLoading && reviewsError == null -> 0.0
+                                else -> s.averageRating ?: 0.0
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    null,
+                                    tint = androidx.compose.ui.graphics.Color(0xFFFFCC00),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "%.1f".format(displayRating),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = iosLabelPrimaryColor(),
                                 )
                             }
                         }
+                        s.type?.takeIf { it.isNotBlank() }?.let { t ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                t,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = iosSecondaryMutedTextColor(),
+                            )
+                        }
+                        val loc = listOfNotNull(s.city?.trim(), s.country?.trim())
+                            .filter { it.isNotEmpty() }
+                            .joinToString(", ")
+                        if (loc.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                loc,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = iosSecondaryMutedTextColor(),
+                            )
+                        }
+                        val displayReviewCount = when {
+                            !reviewsLoading && reviewsError == null -> reviews.size
+                            else -> s.reviewCount ?: 0
+                        }
+                        if (displayReviewCount > 0 || reviewsLoading || reviewsError != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                stringResource(
+                                    R.string.dive_center_public_reviews_count,
+                                    displayReviewCount,
+                                    when {
+                                        displayReviewCount % 10 == 1 && displayReviewCount % 100 != 11 ->
+                                            stringResource(R.string.dive_center_public_review_one)
+                                        displayReviewCount % 10 in 2..4 && displayReviewCount % 100 !in 12..14 ->
+                                            stringResource(R.string.dive_center_public_review_few)
+                                        else ->
+                                            stringResource(R.string.dive_center_public_review_many)
+                                    },
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = iosSecondaryMutedTextColor(),
+                            )
+                        }
+
+                        s.address?.takeIf { it.isNotBlank() }?.let { address ->
+                            Spacer(Modifier.height(12.dp))
+                            DetailSection(
+                                title = stringResource(R.string.dive_center_public_location),
+                                useGroupedCard = true,
+                            ) {
+                                DetailInfoRow(Icons.Default.LocationOn, address)
+                            }
+                        }
+
+                        val phones = (s.phone ?: "")
+                            .split(',', ';', '\n', '/', '|')
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        if (phones.isNotEmpty() || !s.email.isNullOrBlank() || !s.website.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            DetailSection(
+                                title = stringResource(R.string.dive_center_admin_contact_section),
+                                useGroupedCard = true,
+                            ) {
+                                var rowIndex = 0
+                                val totalRows = phones.size +
+                                    (if (!s.email.isNullOrBlank()) 1 else 0) +
+                                    (if (!s.website.isNullOrBlank()) 1 else 0)
+                                phones.forEach { phone ->
+                                    DiveCenterContactLinkRow(
+                                        icon = Icons.Default.Phone,
+                                        text = phone,
+                                        onClick = { openUri(telUri(phone)) },
+                                    )
+                                    rowIndex++
+                                    if (rowIndex < totalRows) IosGroupedDivider()
+                                }
+                                s.email?.takeIf { it.isNotBlank() }?.let { email ->
+                                    DiveCenterContactLinkRow(
+                                        icon = Icons.Default.Email,
+                                        text = email,
+                                        onClick = { openUri("mailto:$email") },
+                                    )
+                                    rowIndex++
+                                    if (rowIndex < totalRows) IosGroupedDivider()
+                                }
+                                s.website?.takeIf { it.isNotBlank() }?.let { website ->
+                                    DiveCenterContactLinkRow(
+                                        icon = Icons.Default.Language,
+                                        text = website,
+                                        onClick = { openUri(website) },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Partner shops only — never show dive-center "booking unavailable" copy.
+                        if (!isCatalog) {
+                            s.displayDescriptionForUi()?.let { desc ->
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    desc,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = iosLabelPrimaryColor(),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+                        DetailSectionDivider()
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.explore_reviews),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = iosLabelPrimaryColor(),
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (!loggedIn) {
+                                        onSignIn()
+                                    } else {
+                                        showReviewDialog = true
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    stringResource(
+                                        if (myReview != null) R.string.review_edit else R.string.explore_add_review,
+                                    ),
+                                )
+                            }
+                        }
+                        when {
+                            reviewsLoading -> Row(
+                                Modifier.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(R.string.chat_loading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = iosSecondaryMutedTextColor(),
+                                )
+                            }
+                            reviewsError != null -> Text(
+                                reviewsError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            reviews.isEmpty() -> Text(
+                                stringResource(R.string.explore_no_reviews_yet),
+                                color = iosSecondaryMutedTextColor(),
+                            )
+                            else -> {
+                                IosGroupedSection {
+                                    reviews.forEachIndexed { index, r ->
+                                        ReviewListRow(
+                                            r = r,
+                                            isMine = !r.userId.isNullOrBlank() && r.userId == currentUserId,
+                                            onEdit = { showReviewDialog = true },
+                                        )
+                                        if (index < reviews.lastIndex) IosGroupedDivider()
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isCatalog) {
+                            Spacer(Modifier.height(12.dp))
+                            CatalogListingClaimFooter(
+                                onContact = {
+                                    claimPrefill = CatalogClaimPrefill(
+                                        kind = "shop",
+                                        claimShopId = s.id,
+                                        name = s.name,
+                                        phone = phones.firstOrNull(),
+                                        email = s.email?.takeIf { it.isNotBlank() },
+                                        website = s.website?.takeIf { it.isNotBlank() },
+                                        address = s.address?.takeIf { it.isNotBlank() },
+                                        city = s.city?.takeIf { it.isNotBlank() },
+                                        country = s.country?.takeIf { it.isNotBlank() },
+                                    )
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(24.dp))
+                        } // padded content
                     }
                 }
-            }
-            else -> Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                else -> Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
             }
         }
-        }
+    }
+
+    claimPrefill?.let { prefill ->
+        CatalogPartnerContactSheet(
+            graph = graph,
+            prefill = prefill,
+            onDismiss = { claimPrefill = null },
+        )
     }
 
     if (showReviewDialog) {
@@ -285,13 +443,20 @@ fun ShopPublicRoute(
             graph = graph,
             existing = myReview,
             onDismiss = { showReviewDialog = false },
+            onSignIn = onSignIn,
             onSuccess = {
                 val editingMine = myReview != null
                 showReviewDialog = false
                 scope.launch {
-                    reviews = runCatching {
+                    runCatching {
                         ReviewsRepository(graph).listReviews("shop", shopId)
-                    }.getOrElse { emptyList() }
+                    }.onSuccess {
+                        reviews = it
+                        reviewsError = null
+                    }.onFailure { e ->
+                        // Keep prior list; do not look like "no reviews" after a successful submit.
+                        reviewsError = context.userFacingErrorMessage(e)
+                    }
                     val stillMine = reviews.any { it.userId == currentUserId }
                     Toast.makeText(
                         context,

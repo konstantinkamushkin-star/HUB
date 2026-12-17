@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import GoogleSignIn
 
 @main
 struct DiveHubApp: App {
@@ -32,6 +33,14 @@ struct DiveHubApp: App {
                     .frame(width: geo.size.width, height: geo.size.height)
             }
             .ignoresSafeArea()
+            .onOpenURL { url in
+                if GIDSignIn.sharedInstance.handle(url) { return }
+                // In-app `divehub://…` deep links (notifications / share / cold start).
+                // Bus buffers for cold start before shell observers mount.
+                if (url.scheme ?? "").lowercased() == "divehub" {
+                    DiveHubDeepLinkBus.open(url)
+                }
+            }
         }
     }
 }

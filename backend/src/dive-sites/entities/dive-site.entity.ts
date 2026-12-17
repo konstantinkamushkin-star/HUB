@@ -122,4 +122,22 @@ export class DiveSiteEntity {
 
   @Column({ type: 'uuid', array: true, default: '{}' })
   affiliated_centers: string[];
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  source?: string;
+
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  external_id?: string;
+
+  @Column({ type: 'text', nullable: true })
+  source_url?: string;
+
+  @Column({ type: 'text', nullable: true })
+  dive_map_url?: string;
+
+  @Column({ type: 'text', nullable: true })
+  dive_map_attribution?: string;
+
+  @Column({ type: 'text', nullable: true })
+  data_attribution?: string;
 }

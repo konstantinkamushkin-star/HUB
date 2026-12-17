@@ -1,0 +1,34 @@
+[
+  {
+    "name": "U-352",
+    "latitude": 34.227833,
+    "longitude": -76.564833,
+    "country": "United States",
+    "qid": "Q32804",
+    "source_url": "https://www.wikidata.org/wiki/Q32804"
+  },
+  {
+    "name": "SS Dunraven",
+    "latitude": 27.703331,
+    "longitude": 34.121669,
+    "country": "Egypt",
+    "qid": "Q1266243",
+    "source_url": "https://www.wikidata.org/wiki/Q1266243"
+  },
+  {
+    "name": "Laguna Reef",
+    "latitude": 27.99745,
+    "longitude": 34.483961,
+    "country": "Egypt",
+    "qid": "Q14213694",
+    "source_url": "https://www.wikidata.org/wiki/Q14213694"
+  },
+  {
+    "name": "Stonehenge Wreck",
+    "latitude": -34.048083,
+    "longitude": 18.305583,
+    "country": "South Africa",
+    "qid": "Q41792186",
+    "source_url": "https://www.wikidata.org/wiki/Q41792186"
+  }
+]

@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -34,6 +36,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -47,13 +51,23 @@ import com.divehub.app.data.ReviewsRepository
 import com.divehub.app.data.UsersRepository
 import com.divehub.app.data.remote.dto.ReviewDto
 import com.divehub.app.data.remote.dto.UserDto
+import com.divehub.app.ui.components.DetailAiSummaryCard
+import com.divehub.app.ui.components.DetailLanguageChip
+import com.divehub.app.ui.components.DetailSectionDivider
+import com.divehub.app.ui.components.DetailSectionTitle
+import com.divehub.app.ui.components.IosGroupedDivider
+import com.divehub.app.ui.components.IosGroupedSection
+import com.divehub.app.ui.components.IosProminentButton
 import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.navigation.InnerRoutes
 import com.divehub.app.ui.reviews.AddReviewableDialog
 import com.divehub.app.ui.reviews.ReviewListRow
-import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
 import com.divehub.app.util.absoluteMediaUrl
 import kotlinx.coroutines.launch
+import com.divehub.app.util.userFacingErrorMessage
 
 private fun UserDto.certificationsFromProfile(): List<String> {
     val dp = diverProfile ?: return emptyList()
@@ -75,6 +89,11 @@ private fun UserDto.languagesFromProfile(): List<String> {
     }
 }
 
+private fun UserDto.aiSummaryFromProfile(): String? {
+    val dp = diverProfile ?: return null
+    return (dp["aiSummary"] ?: dp["ai_summary"])?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+}
+
 private fun UserDto.fallbackCertifications(): List<String> {
     val c = certificationsFromProfile()
     if (c.isNotEmpty()) return c
@@ -89,6 +108,7 @@ fun InstructorPublicRoute(
     userId: String,
     centerId: String?,
     innerNav: NavController,
+    onSignIn: () -> Unit,
 ) {
     val repo = remember { UsersRepository(graph) }
     val scope = rememberCoroutineScope()
@@ -96,6 +116,8 @@ fun InstructorPublicRoute(
 
     var user by remember { mutableStateOf<UserDto?>(null) }
     var reviews by remember { mutableStateOf<List<ReviewDto>>(emptyList()) }
+    var reviewsLoading by remember { mutableStateOf(false) }
+    var reviewsError by remember { mutableStateOf<String?>(null) }
     var apiRoot by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -106,6 +128,8 @@ fun InstructorPublicRoute(
     LaunchedEffect(userId) {
         loading = true
         error = null
+        reviewsError = null
+        reviews = emptyList()
         apiRoot = graph.tokenStore.getRootBaseUrl()
         currentUserId = graph.tokenStore.getUserJson()?.let { raw ->
             runCatching {
@@ -113,17 +137,27 @@ fun InstructorPublicRoute(
             }.getOrNull()
         }
         runCatching {
-            val u = repo.getUser(userId)
-            user = u
-            reviews = ReviewsRepository(graph).listReviews("instructor", userId)
+            user = repo.getUser(userId)
         }.onFailure { e ->
-            error = e.message ?: context.getString(R.string.common_error)
+            error = context.userFacingErrorMessage(e)
         }
         loading = false
+        // Reviews are public and independent of profile load — never show load failure as "no reviews".
+        reviewsLoading = true
+        runCatching {
+            ReviewsRepository(graph).listReviews("instructor", userId)
+        }.onSuccess {
+            reviews = it
+            reviewsError = null
+        }.onFailure { e ->
+            reviews = emptyList()
+            reviewsError = context.userFacingErrorMessage(e)
+        }
+        reviewsLoading = false
     }
 
     Scaffold(
-        containerColor = iosChromePageBackground(),
+        containerColor = com.divehub.app.ui.theme.iosChromePageBackground(),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             IosPushRouteHeader(
@@ -177,132 +211,213 @@ fun InstructorPublicRoute(
                     }
                     val certs = u.fallbackCertifications()
                     val langs = u.languagesFromProfile()
+                    val aiSummary = u.aiSummaryFromProfile()
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val avatar = u.avatarUrl?.trim()
-                        if (!avatar.isNullOrEmpty()) {
-                            AsyncImage(
-                                model = absoluteMediaUrl(apiRoot, avatar),
-                                contentDescription = null,
-                                modifier = Modifier.size(100.dp),
-                                contentScale = ContentScale.Crop,
-                            )
-                        } else {
-                            Box(
-                                Modifier.size(100.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    (u.displayName().firstOrNull() ?: '?').toString(),
-                                    style = MaterialTheme.typography.headlineMedium,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(IosDesign.ScreenPadding),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val avatar = u.avatarUrl?.trim()
+                            if (!avatar.isNullOrEmpty()) {
+                                AsyncImage(
+                                    model = absoluteMediaUrl(apiRoot, avatar),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(100.dp)
+                                        .clip(CircleShape),
+                                    contentScale = ContentScale.Crop,
                                 )
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(u.displayName(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            if (avg != null) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Default.Star, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                                    Text(
-                                        String.format("%.1f", avg),
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                    Text(
-                                        stringResource(R.string.instructor_public_reviews_count, reviews.size),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            } else {
+                                Box(
+                                    Modifier
+                                        .size(100.dp)
+                                        .clip(CircleShape)
+                                        .padding(0.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Person,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(72.dp),
+                                        tint = iosSecondaryMutedTextColor(),
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    u.bio?.takeIf { it.isNotBlank() }?.let { bio ->
-                        Text(stringResource(R.string.instructor_public_about), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(bio, style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    if (certs.isNotEmpty()) {
-                        Text(stringResource(R.string.instructor_public_certifications), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        certs.forEach { line ->
-                            Text("• $line", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-
-                    if (langs.isNotEmpty()) {
-                        Text(stringResource(R.string.instructor_public_languages), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            langs.forEach { lang ->
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    lang,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    u.displayName(),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = iosLabelPrimaryColor(),
                                 )
+                                if (avg != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = Color(0xFFF2C94C),
+                                        )
+                                        Text(
+                                            String.format("%.1f", avg),
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = iosLabelPrimaryColor(),
+                                        )
+                                        Text(
+                                            stringResource(R.string.instructor_public_reviews_count, reviews.size),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = iosSecondaryMutedTextColor(),
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    Button(
-                        onClick = {
-                            val c = centerId?.takeIf { it.isNotBlank() }
-                            innerNav.navigate(
-                                InnerRoutes.bookingWizard(
-                                    centerId = c,
-                                    siteId = null,
-                                    instructorId = userId,
-                                    courseId = null,
+                        DetailSectionDivider()
+
+                        if (certs.isNotEmpty()) {
+                            DetailSectionTitle(stringResource(R.string.instructor_public_certifications))
+                            IosGroupedSection {
+                                certs.forEachIndexed { index, cert ->
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = Color(0xFF34C759),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Text(cert, style = MaterialTheme.typography.bodyMedium, color = iosLabelPrimaryColor())
+                                    }
+                                    if (index < certs.lastIndex) IosGroupedDivider()
+                                }
+                            }
+                            DetailSectionDivider()
+                        }
+
+                        if (langs.isNotEmpty()) {
+                            DetailSectionTitle(stringResource(R.string.instructor_public_languages))
+                            FlowRow(
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                langs.forEach { lang ->
+                                    DetailLanguageChip(text = lang)
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            DetailSectionDivider()
+                        }
+
+                        u.bio?.takeIf { it.isNotBlank() }?.let { bio ->
+                            DetailSectionTitle(stringResource(R.string.instructor_public_about))
+                            Text(
+                                bio,
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = iosLabelPrimaryColor(),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            DetailSectionDivider()
+                        }
+
+                        aiSummary?.let { summary ->
+                            DetailAiSummaryCard(
+                                title = stringResource(R.string.instructor_public_ai_summary),
+                                summary = summary,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            DetailSectionDivider()
+                        }
+
+                        IosProminentButton(
+                            text = stringResource(R.string.explore_book),
+                            onClick = {
+                                val c = centerId?.takeIf { it.isNotBlank() }
+                                innerNav.navigate(
+                                    InnerRoutes.bookingWizard(
+                                        centerId = c,
+                                        siteId = null,
+                                        instructorId = userId,
+                                        courseId = null,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                        )
+
+                        Spacer(Modifier.height(16.dp))
+                        DetailSectionTitle(stringResource(R.string.instructor_public_reviews_section))
+                        when {
+                            reviewsLoading -> Row(
+                                Modifier.padding(horizontal = IosDesign.ScreenPadding, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    stringResource(R.string.chat_loading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = iosSecondaryMutedTextColor(),
+                                )
+                            }
+                            reviewsError != null -> Text(
+                                reviewsError!!,
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            reviews.isEmpty() -> Text(
+                                stringResource(R.string.explore_no_reviews_yet),
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = iosSecondaryMutedTextColor(),
+                            )
+                            else -> {
+                                IosGroupedSection {
+                                    reviews.forEachIndexed { index, r ->
+                                        ReviewListRow(
+                                            r = r,
+                                            isMine = !r.userId.isNullOrBlank() && r.userId == currentUserId,
+                                            onEdit = { showReviewDialog = true },
+                                        )
+                                        if (index < reviews.lastIndex) IosGroupedDivider()
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                if (currentUserId.isNullOrBlank()) onSignIn() else showReviewDialog = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = IosDesign.ScreenPadding),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (myReview != null) R.string.review_edit else R.string.explore_add_review,
                                 ),
                             )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.explore_book))
-                    }
-
-                    Text(stringResource(R.string.instructor_public_reviews_section), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (reviews.isEmpty()) {
-                        Text(
-                            stringResource(R.string.explore_no_reviews_yet),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        reviews.forEach { r ->
-                            ReviewListRow(
-                                r = r,
-                                isMine = !r.userId.isNullOrBlank() && r.userId == currentUserId,
-                                onEdit = { showReviewDialog = true },
-                            )
                         }
-                    }
-                    TextButton(
-                        onClick = { showReviewDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            stringResource(
-                                if (myReview != null) R.string.review_edit else R.string.explore_add_review,
-                            ),
-                        )
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
             }
-        }
         }
     }
 
@@ -313,12 +428,18 @@ fun InstructorPublicRoute(
             graph = graph,
             existing = myReview,
             onDismiss = { showReviewDialog = false },
+            onSignIn = onSignIn,
             onSuccess = {
                 val editingMine = myReview != null
                 showReviewDialog = false
                 scope.launch {
                     runCatching {
-                        reviews = ReviewsRepository(graph).listReviews("instructor", userId)
+                        ReviewsRepository(graph).listReviews("instructor", userId)
+                    }.onSuccess {
+                        reviews = it
+                        reviewsError = null
+                    }.onFailure { e ->
+                        reviewsError = context.userFacingErrorMessage(e)
                     }
                     val stillMine = reviews.any { it.userId == currentUserId }
                     Toast.makeText(

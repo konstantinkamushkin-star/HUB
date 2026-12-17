@@ -79,6 +79,7 @@ private struct CalendarBookingRow: View {
     private func statusColor(for status: Booking.BookingStatus) -> Color {
         switch status {
         case .pending: return .orange
+        case .needsReview: return .orange
         case .quoted: return .purple
         case .confirmed: return .blue
         case .completed: return .green
@@ -101,6 +102,8 @@ private struct CalendarBookingRow: View {
             return localizationService.localizedString("bookingStatusCancelled", table: "admin")
         case .refunded:
             return localizationService.localizedString("bookingStatusRefunded", table: "admin")
+        case .needsReview:
+            return localizationService.localizedString("bookingStatusNeedsReview", table: "admin")
         }
     }
 }

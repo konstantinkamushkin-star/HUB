@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { UserNotificationEntity } from './entities/user-notification.entity';
+import { sanitizeNotificationActionUrl } from './sanitize-notification-action-url';
 
 export type CreateUserNotificationInput = {
   type: string;
@@ -52,7 +53,8 @@ export class NotificationsService {
         message,
         icon: payload.icon?.trim()?.slice(0, 64) || 'bell',
         isRead: false,
-        actionUrl: payload.actionUrl?.trim()?.slice(0, 2000) || null,
+        // divehub:// only — strip http(s)/custom schemes (inbox phishing).
+        actionUrl: sanitizeNotificationActionUrl(payload.actionUrl),
       });
       await this.repo.save(row);
     } catch (e) {
@@ -71,21 +73,42 @@ export class NotificationsService {
       icon: row.icon?.trim() || 'bell',
       isRead: row.isRead,
       createdAt: row.createdAt.toISOString(),
-      actionURL: row.actionUrl,
+      // Re-sanitize on read for legacy rows written before the allow-list.
+      actionURL: sanitizeNotificationActionUrl(row.actionUrl),
     };
   }
 
-  async listForUser(userId: string): Promise<{ notifications: NotificationApiItem[] }> {
-    const rows = await this.repo.find({
-      where: { userId },
-      order: { createdAt: 'DESC' },
-      take: 200,
-    });
-    return { notifications: rows.map((r) => this.toApiItem(r)) };
+  async listForUser(userId: string): Promise<{
+    notifications: NotificationApiItem[];
+    unreadTotal: number;
+  }> {
+    const [rows, unreadTotal] = await Promise.all([
+      this.repo.find({
+        where: { userId },
+        order: { createdAt: 'DESC' },
+        take: 200,
+      }),
+      this.unreadCount(userId),
+    ]);
+    return {
+      notifications: rows.map((r) => this.toApiItem(r)),
+      unreadTotal,
+    };
+  }
+
+  async unreadCount(userId: string): Promise<number> {
+    return this.repo.count({ where: { userId, isRead: false } });
   }
 
   async markAllRead(userId: string): Promise<void> {
     await this.repo.update({ userId }, { isRead: true });
+  }
+
+  async markOneRead(userId: string, id: string): Promise<void> {
+    const res = await this.repo.update({ id, userId }, { isRead: true });
+    if (!res.affected) {
+      throw new NotFoundException('Notification not found');
+    }
   }
 
   async deleteForUser(userId: string, id: string): Promise<void> {

@@ -6,12 +6,17 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { isAdminRole } from '../auth/rbac/admin-roles';
+import { Permission, ROLE_PERMISSIONS } from '../auth/rbac/permissions';
+import { filterPublicMediaUrls } from '../common/media-url.util';
 import { UpdateTripDto } from './dto/update-trip.dto';
+import { tripPricingFieldsChanged } from './trip-pricing-freeze.util';
 
 export type CreateTripRowInput = {
   organizerId: string;
   organizerType: 'dive_center' | 'user';
   tripType: 'daily' | 'safari';
+  name: string;
   hotelId: string | null;
   yachtId: string | null;
   hotelLabel: string | null;
@@ -50,6 +55,7 @@ export class TripsWriteService {
         organizer_id,
         organizer_type,
         trip_type,
+        name,
         hotel_id,
         yacht_id,
         hotel_label,
@@ -73,9 +79,9 @@ export class TripsWriteService {
         additional_expenses,
         price_details
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11::date,
-        $12, $13, $14, $15::text[], $16, 0, '[]'::jsonb, $17::uuid[],
-        $18, $19, $20, $21::jsonb, $22::jsonb, $23::jsonb
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12::date,
+        $13, $14, $15, $16::text[], $17, 0, '[]'::jsonb, $18::uuid[],
+        $19, $20, $21, $22::jsonb, $23::jsonb, $24::jsonb
       )
       RETURNING id
     `;
@@ -83,6 +89,7 @@ export class TripsWriteService {
       input.organizerId,
       input.organizerType,
       input.tripType,
+      input.name.trim(),
       input.hotelId,
       input.yachtId,
       input.hotelLabel,
@@ -94,7 +101,7 @@ export class TripsWriteService {
       input.minimumCertificationLevel,
       input.minimumDives,
       input.description,
-      input.photoUrls,
+      filterPublicMediaUrls(input.photoUrls),
       input.totalSpots,
       input.availableCourseIds?.length ? input.availableCourseIds : [],
       input.nitroxAvailable,
@@ -118,8 +125,9 @@ export class TripsWriteService {
   }
 
   /**
-   * Те же правила, что и AuthService.resolveDiveCenterIdForUser: владелец, инструктор в центре,
-   * или DIVE_CENTER_ADMIN с email центра = email пользователя.
+   * Priced center-trip writes: center owner, or global staff with MANAGE_BILLING.
+   * Roster `instructor_ids` alone must not create/update/delete priced trips
+   * (same rule as courses / center services). Catalog email is not ownership.
    */
   async assertUserCanImportTripsForDiveCenter(
     diveCenterId: string,
@@ -131,45 +139,35 @@ export class TripsWriteService {
       await this.assertDiveCenterExists(diveCenterId);
       return;
     }
+    if (isAdminRole(userRole)) {
+      const perms = ROLE_PERMISSIONS[roleUpper] ?? [];
+      if (!perms.includes(Permission.MANAGE_BILLING)) {
+        throw new ForbiddenException(
+          'MANAGE_BILLING permission required to manage center trips as staff',
+        );
+      }
+      await this.assertDiveCenterExists(diveCenterId);
+      return;
+    }
     const r = await this.ds.query(
-      `SELECT id, owner_id, email, instructor_ids FROM dive_centers WHERE id = $1 LIMIT 1`,
-      [diveCenterId],
+      `SELECT id FROM dive_centers
+       WHERE id = $1 AND deleted_at IS NULL AND owner_id = $2
+       LIMIT 1`,
+      [diveCenterId, userId],
     );
     if (!r?.length) {
-      throw new NotFoundException(`Dive center not found: ${diveCenterId}`);
-    }
-    const row = r[0] as {
-      owner_id?: string | null;
-      email?: string | null;
-      instructor_ids?: string[] | null;
-    };
-    if (row.owner_id === userId) {
-      return;
-    }
-    const instructors = Array.isArray(row.instructor_ids)
-      ? row.instructor_ids
-      : [];
-    if (instructors.includes(userId)) {
-      return;
-    }
-    const role = (userRole ?? '').toUpperCase();
-    if (role === 'DIVE_CENTER_ADMIN') {
-      const uRows = await this.ds.query(`SELECT email FROM users WHERE id = $1 LIMIT 1`, [
-        userId,
-      ]);
-      const uEmail = String(uRows[0]?.email ?? '')
-        .toLowerCase()
-        .trim();
-      const cEmail = String(row.email ?? '')
-        .toLowerCase()
-        .trim();
-      if (uEmail && cEmail && uEmail === cEmail) {
-        return;
+      // Distinguish missing center vs unauthorized instructor.
+      const exists = await this.ds.query(
+        `SELECT id FROM dive_centers WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [diveCenterId],
+      );
+      if (!exists?.length) {
+        throw new NotFoundException(`Dive center not found: ${diveCenterId}`);
       }
+      throw new ForbiddenException(
+        'No permission to manage trips for this dive center',
+      );
     }
-    throw new ForbiddenException(
-      'You can import trips only for a dive center you manage',
-    );
   }
 
   /** DIVER_PRO with active subscription — publish trips as organizerType=user (see TRIPS_BACKEND_REQUIREMENTS). */
@@ -209,8 +207,8 @@ export class TripsWriteService {
   }
 
   /**
-   * Organizer is either a dive center (managed by owner/instructor/admin-email match)
-   * or a user row (organizer_id === userId).
+   * Organizer is either a dive center (owner / MANAGE_BILLING staff) or a user
+   * row (organizer_id === userId). Roster instructors cannot mutate priced trips.
    */
   async assertUserCanManageTrip(
     tripId: string,
@@ -356,11 +354,31 @@ export class TripsWriteService {
     if (dto.priceDetails !== undefined && dto.priceDetails !== null) {
       priceDetails = dto.priceDetails as Record<string, unknown>;
     }
+
+    // Freeze catalog + expenses once guests hold seats / paid quotes —
+    // organizers must not silently re-quote under active bookings.
+    if (
+      tripPricingFieldsChanged({
+        dtoAdditionalExpenses: dto.additionalExpenses,
+        dtoPriceDetails: dto.priceDetails,
+        currentAdditionalExpenses: row.additional_expenses ?? [],
+        currentPriceDetails: row.price_details ?? { currency: 'USD' },
+      })
+    ) {
+      const hasActive = await this.tripHasActiveBookings(tripId, bookedSpots);
+      if (hasActive) {
+        throw new BadRequestException(
+          'Cannot change priceDetails or additionalExpenses while the trip has active bookings',
+        );
+      }
+    }
+
     let photoUrls: string[] = Array.isArray(row.photo_urls)
       ? (row.photo_urls as string[])
       : [];
     if (dto.photoUrls !== undefined) {
-      photoUrls = dto.photoUrls;
+      // Reject planted off-origin absolute URLs (Android Coil Bearer exfil fuel).
+      photoUrls = filterPublicMediaUrls(dto.photoUrls);
     }
     let availableCourseIds: string[] = Array.isArray(row.available_courses)
       ? (row.available_courses as string[])
@@ -373,32 +391,34 @@ export class TripsWriteService {
       `
       UPDATE trips SET
         trip_type = $2,
-        hotel_id = $3,
-        yacht_id = $4,
-        hotel_label = $5,
-        yacht_label = $6,
-        country = $7,
-        region = $8,
-        start_date = $9::date,
-        end_date = $10::date,
-        minimum_certification_level = $11,
-        minimum_dives = $12,
-        description = $13,
-        photo_urls = $14::text[],
-        total_spots = $15,
-        available_courses = $16::uuid[],
-        nitrox_available = $17,
-        equipment_rental_available = $18,
-        group_leader_id = $19,
-        program_days = $20::jsonb,
-        additional_expenses = $21::jsonb,
-        price_details = $22::jsonb,
+        name = $3,
+        hotel_id = $4,
+        yacht_id = $5,
+        hotel_label = $6,
+        yacht_label = $7,
+        country = $8,
+        region = $9,
+        start_date = $10::date,
+        end_date = $11::date,
+        minimum_certification_level = $12,
+        minimum_dives = $13,
+        description = $14,
+        photo_urls = $15::text[],
+        total_spots = $16,
+        available_courses = $17::uuid[],
+        nitrox_available = $18,
+        equipment_rental_available = $19,
+        group_leader_id = $20,
+        program_days = $21::jsonb,
+        additional_expenses = $22::jsonb,
+        price_details = $23::jsonb,
         updated_at = NOW()
       WHERE id = $1
       `,
       [
         tripId,
         tripType,
+        dto.name.trim(),
         hotelId,
         yachtId,
         hotelLabel,
@@ -427,6 +447,27 @@ export class TripsWriteService {
     return { id: tripId };
   }
 
+  /**
+   * Seats claimed on the trip row, or any non-cancelled booking for this trip
+   * (covers paid orphans that never incremented booked_spots).
+   */
+  async tripHasActiveBookings(
+    tripId: string,
+    bookedSpots: number,
+  ): Promise<boolean> {
+    if (bookedSpots > 0) return true;
+    const rows = await this.ds.query(
+      `
+      SELECT id FROM bookings
+      WHERE service_id = $1
+        AND status NOT IN ('cancelled', 'refunded')
+      LIMIT 1
+      `,
+      [`trip:${tripId}`],
+    );
+    return rows.length > 0;
+  }
+
   async deleteTripById(
     tripId: string,
     userId: string,
@@ -440,6 +481,23 @@ export class TripsWriteService {
     if (bookedSpots > 0) {
       throw new BadRequestException(
         'Cannot delete a trip that already has bookings',
+      );
+    }
+    // Orphan paid (or needs_review) trip bookings may exist without booked_spots
+    // if seats were never claimed — do not delete those trips.
+    const paidOrphans = await this.ds.query(
+      `
+      SELECT id FROM bookings
+      WHERE service_id = $1
+        AND LOWER(COALESCE(payment->>'status', '')) IN ('paid', 'needs_review')
+        AND status NOT IN ('cancelled', 'refunded')
+      LIMIT 1
+      `,
+      [`trip:${tripId}`],
+    );
+    if (paidOrphans?.length) {
+      throw new BadRequestException(
+        'Cannot delete a trip that has paid or unresolved payment bookings',
       );
     }
     const del = await this.ds.query(

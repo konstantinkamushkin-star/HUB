@@ -46,14 +46,22 @@ npm run start:prod
 
 **Docker (опционально):** из папки `backend` — `docker compose up --build` (см. `docker-compose.yml`). После первого старта БД выполните миграции с хоста или из контейнера API (те же `npm run migrate:*` при установленных зависимостях) — автоматический прогон миграций в compose не встроен.
 
-## 4. Медиа (`uploads/media`)
+## 4. Медиа (`uploads/media`) и Dive Editor
 
 | Сценарий | Рекомендация |
 |----------|----------------|
 | Один инстанс API | Достаточно каталога на диске + бэкап тома |
 | Несколько инстансов | Общий сетевой том **или** объектное хранилище (S3-совместимое) + доработка `MediaService` |
 
-Текущая реализация — **локальный диск** относительно рабочей директории процесса.
+Текущая реализация — **локальный диск** относительно рабочей директории процесса (`uploads/media`).
+
+**Public GET signature (feed/explore):**
+
+- New public uploads always land under `uploads/media/s/` and **require** `?exp=&sig=` on GET (even if the env flag is forced off).
+- `MEDIA_PUBLIC_REQUIRE_SIGNATURE` unset → **defaults to true** whenever `NODE_ENV` is not `development`/`local` (see `resolvePublicMediaRequireSignature`). Set explicitly to `false` only for legacy flat UUID migration windows.
+- Prefer leaving the flag unset (or `true`) in staging/production; clients re-sign feed URLs.
+
+**Dive Editor** (`/api/v1/image/*`): промежуточные загрузки — `IMAGE_PROCESSING_WORK_DIR` (по умолчанию `uploads/image-processing`); готовые кадры пишутся в `uploads/media` (UUID.jpg) через `MediaService`. В Docker Compose оба пути лежат под `/app/uploads` (том `divehub_uploads`). Задайте `IMAGE_PROCESSING_WORK_DIR` явно при кастомном layout (см. `.env.example`).
 
 ## 5. Где держать PostgreSQL
 
@@ -64,7 +72,7 @@ npm run start:prod
 
 ## 6. Redis
 
-В production используйте **отдельный** Redis (контейнер на том же хосте или managed). В коде при недоступности Redis включается in-memory кэш — для продакшена это **не** целевой режим (рассинхрон между рестартами и инстансами).
+В production используйте **отдельный** Redis (контейнер на том же хосте или managed). При `NODE_ENV=production` (или `REDIS_REQUIRED=true`) приложение **не стартует** без Redis — in-memory fallback только для local/dev. Access-token denylist дополнительно пишется в Postgres (`066_access_token_denylist`) и при недоступности Redis в production проверки denylist **fail closed**.
 
 ## 7. WebSocket (чат)
 
@@ -77,6 +85,27 @@ npm run start:prod
 
 Когда API за Nginx/Caddy/облаком, задайте `TRUST_PROXY` (см. `.env.example`) — иначе rate limit и логи по IP могут быть неверными.
 
+## 9. Российский vault PII (split storage)
+
+Российские учётки (`data_region=ru`) хранят PII только на RU Postgres; основной API (NL/foreign) держит остальные данные.
+
+| Переменная | Назначение |
+|------------|------------|
+| `RU_DB_HOST` | Хост RU Postgres (часто `127.0.0.1` через SSH-tunnel) |
+| `RU_DB_PORT` | Порт (по умолчанию `5432`) |
+| `RU_DB_USERNAME` / `RU_DB_PASSWORD` / `RU_DB_DATABASE` | Доступ к БД `ru_accounts` |
+| `RU_DB_REQUIRED` | Если `true`, `GET /api/health` → unhealthy при недоступном vault |
+
+Шаги деплоя:
+
+1. Поднять Postgres на RU (`deploy/ru-accounts-compose.yml` или эквивалент).
+2. Применить `migrations/ru/001_ru_account_pii.sql` на RU DB.
+3. На NL: миграции `050`…`071` через `npm run migrate:*` / `apply-all-migrations.cjs` (включая `071_ru_account_data_region.sql`).
+4. SSH-tunnel контейнер (`ru-db-tunnel` в `docker-compose.server.yml`) → задайте `RU_DB_SSH_HOST` (и при необходимости `RU_DB_SSH_USER` / `RU_DB_SSH_PORT`), затем `RU_DB_HOST=ru-db-tunnel` (или `127.0.0.1` при туннеле на хосте).
+5. Проверка: `GET /api/health` → `ruDb: "up"`; GDPR delete чистит `ru_account_pii` (см. `GDPR_RUNBOOK.md` §8.2).
+
+**Не коммитить** ключи туннеля и пароли. VPN (Hiddify/Amnezia/AdGuard на хостах) не трогать при деплое API — отдельные unit-файлы.
+
 ---
 
-**Связанные файлы:** `.env.example`, `Dockerfile`, `docker-compose.yml`, скрипт `verify:prod-build` в `package.json`.
+**Связанные файлы:** `.env.example`, `.env.production.example`, `Dockerfile`, `docker-compose.yml`, `docker-compose.server.yml`, `deploy/ru-accounts-compose.yml`, скрипт `verify:prod-build` в `package.json`, `docs/GDPR_RUNBOOK.md`.

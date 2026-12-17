@@ -1,4 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import {
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AdminDataJobEntity } from './entities/admin-data-job.entity';
@@ -20,33 +23,10 @@ export class AdminDataJobsService {
     });
   }
 
-  async create(dto: CreateDataJobDto, actor: any) {
-    const row = this.jobsRepo.create({
-      type: dto.type,
-      format: dto.format,
-      targetType: dto.targetType,
-      status: 'queued',
-      filters: dto.filters ?? null,
-      resultMeta: null,
-      createdByAdminId: actor?.adminId ?? null,
-    });
-    const saved = await this.jobsRepo.save(row);
-    await this.auditLogService.write({
-      adminId: actor?.adminId ?? null,
-      action: 'admin.data_job.create',
-      targetType: 'data_job',
-      targetId: saved.id,
-      after: {
-        type: saved.type,
-        format: saved.format,
-        targetType: saved.targetType,
-        status: saved.status,
-      },
-      reason: dto.reason,
-      ip: actor?.ip ?? null,
-      device: actor?.userAgent ?? null,
-      correlationId: actor?.correlationId ?? null,
-    });
-    return saved;
+  async create(_dto: CreateDataJobDto, _actor: any) {
+    // No background worker exists yet — refuse rather than enqueue forever-queued jobs.
+    throw new ServiceUnavailableException(
+      'Data import/export jobs are not enabled on this deployment (no worker)',
+    );
   }
 }

@@ -4,11 +4,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 import { FriendsService } from '../friends/friends.service';
 import { privacyAllows } from '../common/diver-profile.util';
+import { normalizeStoredMediaUrl } from '../common/media-url.util';
+import { resolveJwtSecret } from '../auth/jwt-secret.util';
+import { withFreshPrivateMediaSignature } from '../media/media-signed-url.util';
+import { MediaService } from '../media/media.service';
 import {
   CertificationVerificationStatus,
   UserCertificationEntity,
@@ -26,19 +31,6 @@ export type CertificationResponse = {
   certificateNumber: string | null;
   verificationStatus: CertificationVerificationStatus;
 };
-
-function toResponse(row: UserCertificationEntity): CertificationResponse {
-  return {
-    id: row.id,
-    agency: row.agency,
-    level: row.level,
-    cardImageUrl: row.cardImageUrl,
-    issueDate: row.issueDate ? row.issueDate.toISOString() : null,
-    instructorNumber: row.instructorNumber,
-    certificateNumber: row.certificateNumber,
-    verificationStatus: row.verificationStatus,
-  };
-}
 
 function parseIssueDate(raw: string): Date {
   const d = new Date(raw);
@@ -70,7 +62,38 @@ export class CertificationsService {
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly friendsService: FriendsService,
+    private readonly configService: ConfigService,
+    private readonly mediaService: MediaService,
   ) {}
+
+  private mediaSecret(): string {
+    return resolveJwtSecret(this.configService);
+  }
+
+  /**
+   * Friends with showCertificationLevel see agency/level only.
+   * Card scan + cert/instructor numbers are self-only (ID-document PII).
+   */
+  private toResponse(
+    row: UserCertificationEntity,
+    opts?: { redactSensitive?: boolean },
+  ): CertificationResponse {
+    const redact = opts?.redactSensitive === true;
+    return {
+      id: row.id,
+      agency: row.agency,
+      level: row.level,
+      cardImageUrl: redact
+        ? null
+        : withFreshPrivateMediaSignature(row.cardImageUrl, this.mediaSecret(), {
+            ownerUserId: row.userId,
+          }),
+      issueDate: row.issueDate ? row.issueDate.toISOString() : null,
+      instructorNumber: redact ? null : row.instructorNumber,
+      certificateNumber: redact ? null : row.certificateNumber,
+      verificationStatus: row.verificationStatus,
+    };
+  }
 
   private assertOwner(userId: string, currentUserId: string) {
     if (userId !== currentUserId) {
@@ -98,13 +121,49 @@ export class CertificationsService {
     }
   }
 
+  /** Persist private path when a legacy public cert-card URL is still stored. */
+  private async migrateCardImageIfNeeded(
+    row: UserCertificationEntity,
+  ): Promise<UserCertificationEntity> {
+    const raw = row.cardImageUrl?.trim();
+    if (!raw) return row;
+    const next = await this.mediaService.ensurePrivateUserMediaUrl(raw);
+    if (!next || next === raw) return row;
+    row.cardImageUrl = next;
+    return this.repo.save(row);
+  }
+
+  private async normalizeIncomingCardUrl(
+    raw: string | null | undefined,
+    ownerUserId: string,
+  ): Promise<string | null> {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return null;
+    const normalized = normalizeStoredMediaUrl(trimmed);
+    // Require uid-bound signed proof for private cards (blocks planting a
+    // peer's avatar/private UUID). Public paths may migrate to private.
+    const asserted = await this.mediaService.assertOwnedAttachableMediaUrl(
+      normalized,
+      ownerUserId,
+    );
+    return (
+      (await this.mediaService.ensurePrivateUserMediaUrl(asserted)) ?? asserted
+    );
+  }
+
   async list(userId: string, currentUserId: string): Promise<CertificationResponse[]> {
     await this.assertCanViewCerts(userId, currentUserId);
+    const isSelf = userId === currentUserId;
     const rows = await this.repo.find({
       where: { userId },
       order: { issueDate: 'DESC', createdAt: 'DESC' },
     });
-    return rows.map(toResponse);
+    const migrated = isSelf
+      ? await Promise.all(rows.map((row) => this.migrateCardImageIfNeeded(row)))
+      : rows;
+    return migrated.map((row) =>
+      this.toResponse(row, { redactSensitive: !isSelf }),
+    );
   }
 
   async create(
@@ -114,22 +173,22 @@ export class CertificationsService {
   ): Promise<CertificationResponse> {
     this.assertOwner(userId, currentUserId);
     await this.assertNotDuplicate(userId, dto);
-    const status =
-      dto.verificationStatus && ['PENDING', 'VERIFIED', 'REJECTED'].includes(dto.verificationStatus)
-        ? dto.verificationStatus
-        : 'PENDING';
+    // Clients must not self-mark VERIFIED/REJECTED — only admin/verification flows.
     const row = this.repo.create({
       userId,
       agency: dto.agency.trim(),
       level: dto.level.trim(),
-      cardImageUrl: dto.cardImageUrl?.trim() || null,
+      cardImageUrl: await this.normalizeIncomingCardUrl(
+        dto.cardImageUrl,
+        userId,
+      ),
       issueDate: parseIssueDate(dto.issueDate),
       instructorNumber: dto.instructorNumber?.trim() || null,
       certificateNumber: normalizeCertNumber(dto.certificateNumber),
-      verificationStatus: status,
+      verificationStatus: 'PENDING',
     });
     const saved = await this.repo.save(row);
-    return toResponse(saved);
+    return this.toResponse(saved);
   }
 
   private async assertNotDuplicate(userId: string, dto: CreateCertificationDto): Promise<void> {
@@ -182,6 +241,13 @@ export class CertificationsService {
       certificateNumber: nextCertNumber,
     });
 
+    const priorAgency = row.agency;
+    const priorLevel = row.level;
+    const priorIssue = row.issueDate;
+    const priorCertNumber = row.certificateNumber;
+    const priorCard = row.cardImageUrl;
+    const priorInstructor = row.instructorNumber;
+
     if (dto.agency !== undefined) row.agency = nextAgency;
     if (dto.level !== undefined) row.level = nextLevel;
     if (dto.issueDate !== undefined) row.issueDate = nextIssueDate;
@@ -189,14 +255,35 @@ export class CertificationsService {
       row.instructorNumber = dto.instructorNumber?.trim() || null;
     }
     if (dto.cardImageUrl !== undefined) {
-      const trimmed = dto.cardImageUrl?.trim() ?? '';
-      row.cardImageUrl = trimmed.length > 0 ? trimmed : null;
+      row.cardImageUrl = await this.normalizeIncomingCardUrl(
+        dto.cardImageUrl,
+        row.userId,
+      );
     }
     if (dto.certificateNumber !== undefined) {
       row.certificateNumber = nextCertNumber;
     }
+
+    // Material edits must drop VERIFIED/REJECTED — otherwise a user can swap
+    // card/details on an already-verified cert and keep the trust badge.
+    const issueChanged =
+      (row.issueDate == null) !== (priorIssue == null) ||
+      (row.issueDate != null &&
+        priorIssue != null &&
+        !sameCalendarDay(row.issueDate, priorIssue));
+    const materialChanged =
+      row.agency !== priorAgency ||
+      row.level !== priorLevel ||
+      issueChanged ||
+      (row.certificateNumber ?? null) !== (priorCertNumber ?? null) ||
+      (row.cardImageUrl ?? null) !== (priorCard ?? null) ||
+      (row.instructorNumber ?? null) !== (priorInstructor ?? null);
+    if (materialChanged && row.verificationStatus !== 'PENDING') {
+      row.verificationStatus = 'PENDING';
+    }
+
     const saved = await this.repo.save(row);
-    return toResponse(saved);
+    return this.toResponse(saved);
   }
 
   private async assertNotDuplicateOnUpdate(

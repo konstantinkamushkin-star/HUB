@@ -5,19 +5,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { apiRequest } from "@/lib/api";
-import { getToken } from "@/lib/auth";
+import { probeSession } from "@/lib/auth";
+import { formatPartnerRegistrationApiError } from "@/lib/partner-registration-errors";
 import { getSiteOrigin } from "@/lib/site-origin";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { partnerCopy } from "@/lib/partner-copy";
 
 const LocationMapPicker = dynamic(
   () =>
     import("./LocationMapPickerInner").then((m) => m.LocationMapPickerInner),
   {
     ssr: false,
-    loading: () => (
-      <div className="flex h-[240px] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-500">
-        Загрузка карты…
-      </div>
-    ),
+    loading: () => <MapPickerLoading />,
   },
 );
 
@@ -28,29 +27,80 @@ type Props = {
   showIntro?: boolean;
   /** Светлая тема для лендинга; тёмная — для встраивания на тёмный фон. */
   appearance?: "light" | "dark";
+  /** Prefill from catalog "Я владелец" deep link. */
+  claimShopId?: string;
+  claimDiveCenterId?: string;
+  initialKind?: Kind;
+  initialName?: string;
+  initialPhone?: string;
+  initialEmail?: string;
+  initialWebsite?: string;
+  initialAddress?: string;
+  initialCity?: string;
+  initialCountry?: string;
+  initialLat?: string;
+  initialLng?: string;
+};
+
+type SessionResponse = {
+  sessionToken: string;
+  otpRequired?: boolean;
+  otpSent?: boolean;
+  /** Dev-only when SMTP is off. */
+  otpCode?: string;
 };
 
 export function PartnerRegistrationForm({
   showIntro = true,
   appearance = "light",
+  claimShopId,
+  claimDiveCenterId,
+  initialKind,
+  initialName = "",
+  initialPhone = "",
+  initialEmail = "",
+  initialWebsite = "",
+  initialAddress = "",
+  initialCity = "",
+  initialCountry = "",
+  initialLat = "",
+  initialLng = "",
 }: Props) {
   const router = useRouter();
-  const [kind, setKind] = useState<Kind>("dive_center");
+  const { lang } = usePublicLocale();
+  const t = partnerCopy(lang);
+  const [kind, setKind] = useState<Kind>(
+    initialKind ?? (claimShopId ? "shop" : "dive_center"),
+  );
   const [shopType, setShopType] = useState<"offline" | "online">("offline");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initialName);
   const [description, setDescription] = useState("");
-  const [contactEmail, setContactEmail] = useState("");
-  const [contactPhone, setContactPhone] = useState("");
-  const [country, setCountry] = useState("");
-  const [city, setCity] = useState("");
-  const [address, setAddress] = useState("");
-  const [website, setWebsite] = useState("");
-  const [latitude, setLatitude] = useState("");
-  const [longitude, setLongitude] = useState("");
+  const [contactEmail, setContactEmail] = useState(initialEmail);
+  const [contactPhone, setContactPhone] = useState(initialPhone);
+  const [country, setCountry] = useState(initialCountry);
+  const [city, setCity] = useState(initialCity);
+  const [address, setAddress] = useState(initialAddress);
+  const [website, setWebsite] = useState(initialWebsite);
+  const [latitude, setLatitude] = useState(initialLat);
+  const [longitude, setLongitude] = useState(initialLng);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [legalAccepted, setLegalAccepted] = useState(false);
+  /** Honeypot — leave empty; bots that autofill "company URL" are dropped server-side. */
+  const [companyUrl, setCompanyUrl] = useState("");
+  /** Email OTP step after session create (parity with mobile apps). */
+  const [otpPhase, setOtpPhase] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [pendingSessionToken, setPendingSessionToken] = useState<string | null>(
+    null,
+  );
+  const [otpHint, setOtpHint] = useState<string | null>(null);
+  /** Ownership claims require a private proof upload after email OTP (API-enforced). */
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const isClaim = Boolean(
+    claimShopId?.trim() || claimDiveCenterId?.trim(),
+  );
 
   const c = useMemo(() => {
     if (appearance === "light") {
@@ -84,53 +134,31 @@ export function PartnerRegistrationForm({
   }, [appearance]);
 
   useEffect(() => {
-    if (getToken()) router.replace("/dashboard");
+    void probeSession().then((ok) => { if (ok) router.replace("/dashboard"); });
   }, [router]);
 
   const needCoords =
     kind === "dive_center" || (kind === "shop" && shopType === "offline");
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-    setLoading(true);
-
-    const lat = latitude.trim() ? Number(latitude.replace(",", ".")) : undefined;
-    const lng = longitude.trim() ? Number(longitude.replace(",", ".")) : undefined;
-
-    if (
-      needCoords &&
-      (lat === undefined ||
-        lng === undefined ||
-        Number.isNaN(lat) ||
-        Number.isNaN(lng))
-    ) {
-      setError(
-        "Выберите точку на карте или сначала найдите адрес.",
-      );
-      setLoading(false);
-      return;
-    }
-
-    if (!legalAccepted) {
-      setError(
-        "Подтвердите ознакомление с Политикой конфиденциальности и Пользовательским соглашением.",
-      );
-      setLoading(false);
-      return;
-    }
-
+  function buildConsentText(): string {
     const origin =
       getSiteOrigin() ||
       (typeof window !== "undefined" ? window.location.origin : "");
     const privacyUrl = origin ? `${origin}/privacy` : "/privacy";
     const agreementUrl = origin ? `${origin}/agreement` : "/agreement";
-    const personalDataConsentText =
-      `Пользователь подтверждает ознакомление и принятие Политики конфиденциальности DiveHub (${privacyUrl}) ` +
-      `и Пользовательского соглашения DiveHub (${agreementUrl}), а также даёт согласие на обработку персональных данных ` +
-      `в соответствии с указанной Политикой. Оператор персональных данных: ИП Попов-Толмачёв Денис Борисович (ИНН 772379972274, ОГРНИП 310774632100411). ` +
-      `Дата и время акцепта: ${new Date().toISOString()}.`;
+    return t.legalRecord(privacyUrl, agreementUrl, new Date().toISOString());
+  }
+
+  function buildSubmitBody(
+    registrationSessionToken: string,
+    proofDocumentUrl?: string | null,
+  ) {
+    const lat = latitude.trim()
+      ? Number(latitude.replace(",", "."))
+      : undefined;
+    const lng = longitude.trim()
+      ? Number(longitude.replace(",", "."))
+      : undefined;
 
     const body: Record<string, unknown> = {
       kind,
@@ -142,8 +170,10 @@ export function PartnerRegistrationForm({
       city: city.trim(),
       address: address.trim() || undefined,
       website: website.trim() || undefined,
+      companyUrl: companyUrl.trim() || undefined,
       personalDataConsent: true,
-      personalDataConsentText,
+      personalDataConsentText: buildConsentText(),
+      registrationSessionToken,
     };
 
     if (kind === "shop") {
@@ -153,25 +183,241 @@ export function PartnerRegistrationForm({
       body.latitude = lat;
       body.longitude = lng;
     }
+    if (claimShopId?.trim()) {
+      body.claimShopId = claimShopId.trim();
+    }
+    if (claimDiveCenterId?.trim()) {
+      body.claimDiveCenterId = claimDiveCenterId.trim();
+    }
+    if (proofDocumentUrl?.trim()) {
+      body.proofDocumentUrl = proofDocumentUrl.trim();
+    }
+    return body;
+  }
 
+  function validateBeforeSession(): string | null {
+    const lat = latitude.trim()
+      ? Number(latitude.replace(",", "."))
+      : undefined;
+    const lng = longitude.trim()
+      ? Number(longitude.replace(",", "."))
+      : undefined;
+
+    if (
+      needCoords &&
+      (lat === undefined ||
+        lng === undefined ||
+        Number.isNaN(lat) ||
+        Number.isNaN(lng))
+    ) {
+      return t.errPickMap;
+    }
+    if (!legalAccepted) {
+      return t.errLegal;
+    }
+    if (!contactEmail.trim().includes("@")) {
+      return t.errEmail;
+    }
+    if (isClaim && !proofFile) {
+      return t.errProof;
+    }
+    return null;
+  }
+
+  async function uploadClaimProof(
+    sessionToken: string,
+  ): Promise<string | null> {
+    if (!isClaim) return null;
+    if (!proofFile) {
+      setError(
+        t.errProof,
+      );
+      return null;
+    }
+    const fd = new FormData();
+    fd.append("file", proofFile);
+    const res = await apiRequest<{ url?: string; path?: string }>(
+      "/v1/partner-registrations/proof",
+      {
+        method: "POST",
+        headers: { "X-Registration-Session": sessionToken },
+        body: fd,
+      },
+    );
+    if (!res.ok) {
+      setError(
+        formatPartnerRegistrationApiError(
+          res.errorMessage ??
+            t.errUpload,
+          res.status,
+        ),
+      );
+      return null;
+    }
+    const proofUrl = (res.data?.url ?? res.data?.path ?? "").trim();
+    if (!proofUrl) {
+      setError(t.errNoUrl);
+      return null;
+    }
+    return proofUrl;
+  }
+
+  async function submitWithToken(sessionToken: string) {
+    const proofDocumentUrl = await uploadClaimProof(sessionToken);
+    if (isClaim && !proofDocumentUrl) {
+      return false;
+    }
     const res = await apiRequest<{
       message?: string;
       verificationRequestId?: string;
     }>("/v1/partner-registrations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(buildSubmitBody(sessionToken, proofDocumentUrl)),
     });
-    setLoading(false);
-
     if (!res.ok) {
-      setError(res.errorMessage ?? "Не удалось отправить заявку");
-      return;
+      setError(
+        formatPartnerRegistrationApiError(res.errorMessage, res.status),
+      );
+      return false;
     }
     setSuccess(
       res.data?.message ??
-        "Заявка отправлена. Супер-администратор проверит данные в разделе «Верификация».",
+        t.success,
     );
+    setOtpPhase(false);
+    setPendingSessionToken(null);
+    setOtpCode("");
+    setOtpHint(null);
+    setProofFile(null);
+    return true;
+  }
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+
+    const validationError = validateBeforeSession();
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const sessionRes = await apiRequest<SessionResponse>(
+        "/v1/partner-registrations/session",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: contactEmail.trim() }),
+        },
+      );
+      if (!sessionRes.ok || !sessionRes.data?.sessionToken) {
+        setError(
+          formatPartnerRegistrationApiError(
+            sessionRes.errorMessage ??
+              t.errOtpStart,
+            sessionRes.status,
+          ),
+        );
+        return;
+      }
+
+      const session = sessionRes.data;
+      if (session.otpRequired) {
+        const devCode = session.otpCode?.trim();
+        if (devCode) {
+          const verifyRes = await apiRequest(
+            "/v1/partner-registrations/session/verify-otp",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                sessionToken: session.sessionToken,
+                code: devCode,
+              }),
+            },
+          );
+          if (!verifyRes.ok) {
+            setError(
+              formatPartnerRegistrationApiError(
+                verifyRes.errorMessage ??
+                  t.errOtpVerify,
+                verifyRes.status,
+              ),
+            );
+            return;
+          }
+          await submitWithToken(session.sessionToken);
+          return;
+        }
+        setPendingSessionToken(session.sessionToken);
+        setOtpPhase(true);
+        setOtpHint(
+          session.otpSent
+            ? t.otpSent
+            : t.otpEnter,
+        );
+        setOtpCode("");
+        return;
+      }
+
+      await submitWithToken(session.sessionToken);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function onVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const token = pendingSessionToken?.trim();
+    const code = otpCode.trim();
+    if (!token) {
+      setError(t.errSession);
+      setOtpPhase(false);
+      return;
+    }
+    if (!code) {
+      setError(t.errCodeEmpty);
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const verifyRes = await apiRequest(
+        "/v1/partner-registrations/session/verify-otp",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionToken: token, code }),
+        },
+      );
+      if (!verifyRes.ok) {
+        setError(
+          formatPartnerRegistrationApiError(
+            verifyRes.errorMessage ??
+              t.errCodeBad,
+            verifyRes.status,
+          ),
+        );
+        return;
+      }
+      await submitWithToken(token);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function cancelOtp() {
+    setOtpPhase(false);
+    setPendingSessionToken(null);
+    setOtpCode("");
+    setOtpHint(null);
+    setError(null);
+    setLoading(false);
   }
 
   return (
@@ -179,13 +425,9 @@ export function PartnerRegistrationForm({
       {showIntro ? (
         <>
           <h2 className={`text-xl font-semibold sm:text-2xl ${c.h2}`}>
-            Регистрация в каталоге
+            {t.title}
           </h2>
-          <p className={`mt-2 text-sm ${c.intro}`}>
-            Заполните форму: будет создана черновая карточка (не отображается в
-            приложении до активации). Обязательная проверка супер-админом —
-            раздел «Верификация» в панели.
-          </p>
+          <p className={`mt-2 text-sm ${c.intro}`}>{t.intro}</p>
         </>
       ) : null}
 
@@ -193,22 +435,24 @@ export function PartnerRegistrationForm({
         <button
           type="button"
           onClick={() => setKind("dive_center")}
+          disabled={otpPhase || loading}
           className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${
             kind === "dive_center"
               ? "bg-sky-500 text-white shadow-sm"
               : c.inactive
           }`}
         >
-          Дайв-центр
+          {t.diveCenter}
         </button>
         <button
           type="button"
           onClick={() => setKind("shop")}
+          disabled={otpPhase || loading}
           className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${
             kind === "shop" ? "bg-sky-500 text-white shadow-sm" : c.inactive
           }`}
         >
-          Магазин
+          {t.shop}
         </button>
       </div>
 
@@ -220,8 +464,9 @@ export function PartnerRegistrationForm({
               name="shopType"
               checked={shopType === "offline"}
               onChange={() => setShopType("offline")}
+              disabled={otpPhase || loading}
             />
-            Офлайн (нужны координаты)
+            {t.offline}
           </label>
           <label className="flex cursor-pointer items-center gap-2">
             <input
@@ -229,71 +474,96 @@ export function PartnerRegistrationForm({
               name="shopType"
               checked={shopType === "online"}
               onChange={() => setShopType("online")}
+              disabled={otpPhase || loading}
             />
-            Онлайн
+            {t.online}
           </label>
         </div>
       ) : null}
 
-      <form onSubmit={onSubmit} className="mt-6 space-y-4">
-        <div>
-          <label className={`block text-xs font-medium ${c.label}`}>
-            Название
-          </label>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-            minLength={2}
-            className={c.field}
-          />
-        </div>
-        <div>
-          <label className={`block text-xs font-medium ${c.label}`}>
-            Описание (необязательно)
-          </label>
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            rows={3}
-            className={c.field}
-          />
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+      {otpPhase ? (
+        <form onSubmit={onVerifyOtp} className="mt-6 space-y-4">
+          <p className={`text-sm ${c.intro}`}>
+            {otpHint ?? t.otpFallback}
+          </p>
           <div>
             <label className={`block text-xs font-medium ${c.label}`}>
-              Email для связи
+              {t.otpCode}
             </label>
             <input
-              type="email"
-              value={contactEmail}
-              onChange={(e) => setContactEmail(e.target.value)}
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value)}
               required
+              inputMode="numeric"
+              autoComplete="one-time-code"
               className={c.field}
+              disabled={loading}
+            />
+          </div>
+          {error ? (
+            <p className={`text-sm ${c.error}`} role="alert">
+              {error}
+            </p>
+          ) : null}
+          {success ? (
+            <p className={`text-sm ${c.success}`} role="status">
+              {success}
+            </p>
+          ) : null}
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="submit"
+              disabled={loading || !otpCode.trim()}
+              className="flex-1 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-500 py-2.5 text-sm font-semibold text-white shadow-md shadow-sky-500/25 transition hover:from-sky-400 hover:to-cyan-400 disabled:opacity-50"
+            >
+              {loading ? t.checking : t.confirmSend}
+            </button>
+            <button
+              type="button"
+              onClick={cancelOtp}
+              disabled={loading}
+              className={`flex-1 rounded-lg border py-2.5 text-sm font-medium disabled:opacity-50 ${
+                appearance === "light"
+                  ? "border-slate-200 bg-white text-slate-700"
+                  : "border-zinc-700 bg-zinc-900 text-zinc-200"
+              }`}
+            >
+              {t.back}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={onSubmit} className="mt-6 space-y-4">
+          {/* Honeypot: visually hidden from humans, present for autofill bots. */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              left: "-10000px",
+              top: "auto",
+              width: 1,
+              height: 1,
+              overflow: "hidden",
+            }}
+          >
+            <label htmlFor="company_url_hp">Company URL</label>
+            <input
+              id="company_url_hp"
+              name="companyUrl"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              value={companyUrl}
+              onChange={(e) => setCompanyUrl(e.target.value)}
             />
           </div>
           <div>
             <label className={`block text-xs font-medium ${c.label}`}>
-              Телефон
+              {t.name}
             </label>
             <input
-              type="tel"
-              value={contactPhone}
-              onChange={(e) => setContactPhone(e.target.value)}
-              required
-              minLength={5}
-              className={c.field}
-            />
-          </div>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className={`block text-xs font-medium ${c.label}`}>
-              Страна
-            </label>
-            <input
-              value={country}
-              onChange={(e) => setCountry(e.target.value)}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
               required
               minLength={2}
               className={c.field}
@@ -301,136 +571,219 @@ export function PartnerRegistrationForm({
           </div>
           <div>
             <label className={`block text-xs font-medium ${c.label}`}>
-              Город
+              {t.descriptionOptional}
             </label>
-            <input
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              required
-              minLength={2}
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={3}
               className={c.field}
             />
           </div>
-        </div>
-        <div>
-          <label className={`block text-xs font-medium ${c.label}`}>
-            Улица и номер
-          </label>
-          <input
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            className={c.field}
-          />
-        </div>
-        <div>
-          <label className={`block text-xs font-medium ${c.label}`}>
-            Сайт (необязательно)
-          </label>
-          <input
-            type="url"
-            value={website}
-            onChange={(e) => setWebsite(e.target.value)}
-            placeholder="https://"
-            className={c.field}
-          />
-        </div>
-        {needCoords ? (
-          <LocationMapPicker
-            lat={
-              latitude.trim()
-                ? (() => {
-                    const n = Number(latitude.replace(",", "."));
-                    return Number.isNaN(n) ? null : n;
-                  })()
-                : null
-            }
-            lng={
-              longitude.trim()
-                ? (() => {
-                    const n = Number(longitude.replace(",", "."));
-                    return Number.isNaN(n) ? null : n;
-                  })()
-                : null
-            }
-            onChange={(la, lo) => {
-              setLatitude(la.toFixed(6));
-              setLongitude(lo.toFixed(6));
-            }}
-            buildAddressLine={() =>
-              [address, city, country]
-                .map((s) => s.trim())
-                .filter(Boolean)
-                .join(", ")
-            }
-            hasFullAddress={() => {
-              const c = country.trim();
-              const ct = city.trim();
-              const ad = address.trim();
-              return Boolean(c.length > 0 && ct.length > 0 && ad.length > 0);
-            }}
-            appearance={appearance}
-          />
-        ) : null}
-
-        {error ? (
-          <p className={`text-sm ${c.error}`} role="alert">
-            {error}
-          </p>
-        ) : null}
-        {success ? (
-          <p className={`text-sm ${c.success}`} role="status">
-            {success}
-          </p>
-        ) : null}
-
-        <div
-          className={`rounded-xl border p-4 text-sm ${
-            appearance === "light"
-              ? "border-slate-200 bg-slate-50/80"
-              : "border-zinc-700 bg-zinc-900/50"
-          }`}
-        >
-          <label className={`flex cursor-pointer gap-3 ${c.radio}`}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className={`block text-xs font-medium ${c.label}`}>
+                {t.email}
+              </label>
+              <input
+                type="email"
+                value={contactEmail}
+                onChange={(e) => setContactEmail(e.target.value)}
+                required
+                className={c.field}
+              />
+            </div>
+            <div>
+              <label className={`block text-xs font-medium ${c.label}`}>
+                {t.phone}
+              </label>
+              <input
+                type="tel"
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                required
+                minLength={5}
+                className={c.field}
+              />
+            </div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className={`block text-xs font-medium ${c.label}`}>
+                {t.country}
+              </label>
+              <input
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                required
+                minLength={2}
+                className={c.field}
+              />
+            </div>
+            <div>
+              <label className={`block text-xs font-medium ${c.label}`}>
+                {t.city}
+              </label>
+              <input
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                required
+                minLength={2}
+                className={c.field}
+              />
+            </div>
+          </div>
+          <div>
+            <label className={`block text-xs font-medium ${c.label}`}>
+              {t.street}
+            </label>
             <input
-              type="checkbox"
-              checked={legalAccepted}
-              onChange={(e) => setLegalAccepted(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              className={c.field}
             />
-            <span>
-              Подтверждаю, что ознакомился(ась) с{" "}
-              <Link
-                href="/privacy"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-sky-600 underline hover:text-sky-700"
-              >
-                Политикой конфиденциальности
-              </Link>{" "}
-              и{" "}
-              <Link
-                href="/agreement"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-sky-600 underline hover:text-sky-700"
-              >
-                Пользовательским соглашением
-              </Link>{" "}
-              и принимаю их условия, включая обработку персональных данных в
-              объёме, необходимом для рассмотрения заявки и работы каталога
-              DiveHub.
-            </span>
-          </label>
-        </div>
+          </div>
+          <div>
+            <label className={`block text-xs font-medium ${c.label}`}>
+              {t.websiteOptional}
+            </label>
+            <input
+              type="url"
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+              placeholder="https://"
+              className={c.field}
+            />
+          </div>
+          {needCoords ? (
+            <LocationMapPicker
+              lat={
+                latitude.trim()
+                  ? (() => {
+                      const n = Number(latitude.replace(",", "."));
+                      return Number.isNaN(n) ? null : n;
+                    })()
+                  : null
+              }
+              lng={
+                longitude.trim()
+                  ? (() => {
+                      const n = Number(longitude.replace(",", "."));
+                      return Number.isNaN(n) ? null : n;
+                    })()
+                  : null
+              }
+              onChange={(la, lo) => {
+                setLatitude(la.toFixed(6));
+                setLongitude(lo.toFixed(6));
+              }}
+              buildAddressLine={() =>
+                [address, city, country]
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .join(", ")
+              }
+              hasFullAddress={() => {
+                const ctry = country.trim();
+                const ct = city.trim();
+                const ad = address.trim();
+                return Boolean(ctry.length > 0 && ct.length > 0 && ad.length > 0);
+              }}
+              appearance={appearance}
+            />
+          ) : null}
 
-        <button
-          type="submit"
-          disabled={loading || !legalAccepted}
-          className="w-full rounded-lg bg-gradient-to-r from-sky-500 to-cyan-500 py-2.5 text-sm font-semibold text-white shadow-md shadow-sky-500/25 transition hover:from-sky-400 hover:to-cyan-400 disabled:opacity-50"
-        >
-          {loading ? "Отправка…" : "Отправить на верификацию"}
-        </button>
-      </form>
+          {isClaim ? (
+            <div>
+              <label className={`block text-xs font-medium ${c.label}`}>
+                {t.proofTitle}
+              </label>
+              <p className={`mt-1 text-xs ${c.intro}`}>{t.proofHint}</p>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"
+                className={`${c.field} mt-2 file:mr-3 file:rounded file:border-0 file:bg-sky-50 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-sky-700`}
+                disabled={loading}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  setProofFile(f);
+                }}
+              />
+              {proofFile ? (
+                <p className={`mt-1 text-xs ${c.intro}`}>
+                  {t.proofSelected}: {proofFile.name}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {error ? (
+            <p className={`text-sm ${c.error}`} role="alert">
+              {error}
+            </p>
+          ) : null}
+          {success ? (
+            <p className={`text-sm ${c.success}`} role="status">
+              {success}
+            </p>
+          ) : null}
+
+          <div
+            className={`rounded-xl border p-4 text-sm ${
+              appearance === "light"
+                ? "border-slate-200 bg-slate-50/80"
+                : "border-zinc-700 bg-zinc-900/50"
+            }`}
+          >
+            <label className={`flex cursor-pointer gap-3 ${c.radio}`}>
+              <input
+                type="checkbox"
+                checked={legalAccepted}
+                onChange={(e) => setLegalAccepted(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              <span>
+                {t.legalLead}{" "}
+                <Link
+                  href="/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-sky-600 underline hover:text-sky-700"
+                >
+                  {t.privacy}
+                </Link>{" "}
+                {t.legalAnd}{" "}
+                <Link
+                  href="/agreement"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-sky-600 underline hover:text-sky-700"
+                >
+                  {t.agreement}
+                </Link>{" "}
+                {t.legalTail}
+              </span>
+            </label>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading || !legalAccepted || (isClaim && !proofFile)}
+            className="w-full rounded-lg bg-gradient-to-r from-sky-500 to-cyan-500 py-2.5 text-sm font-semibold text-white shadow-md shadow-sky-500/25 transition hover:from-sky-400 hover:to-cyan-400 disabled:opacity-50"
+          >
+            {loading ? t.sending : t.submit}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function MapPickerLoading() {
+  const { lang } = usePublicLocale();
+  return (
+    <div className="flex h-[240px] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-500">
+      {partnerCopy(lang).mapLoading}
     </div>
   );
 }

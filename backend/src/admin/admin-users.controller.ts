@@ -37,6 +37,7 @@ export class AdminUsersController {
     @Query('role') role?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Req() req?: { user?: { role?: string } },
   ) {
     return this.adminUsersService.listUsers({
       query,
@@ -44,6 +45,7 @@ export class AdminUsersController {
       role,
       limit: limit ? Number(limit) : undefined,
       offset: offset ? Number(offset) : undefined,
+      actorRole: req?.user?.role,
     });
   }
 
@@ -55,13 +57,14 @@ export class AdminUsersController {
   updateStatus(
     @Param('id') id: string,
     @Body() dto: UpdateUserStatusDto,
-    @Req() req: { user?: { sub?: string } },
+    @Req() req: { user?: { sub?: string; role?: string } },
     @Headers('user-agent') userAgent?: string,
     @Headers('x-correlation-id') correlationId?: string,
     @Headers('x-forwarded-for') xForwardedFor?: string,
   ) {
     return this.adminUsersService.updateStatus(id, dto, {
       adminId: req.user?.sub,
+      actorRole: req.user?.role,
       ip: xForwardedFor ?? null,
       userAgent: userAgent ?? null,
       correlationId: correlationId ?? null,
@@ -76,13 +79,14 @@ export class AdminUsersController {
   updateRole(
     @Param('id') id: string,
     @Body() dto: UpdateUserRoleDto,
-    @Req() req: { user?: { sub?: string } },
+    @Req() req: { user?: { sub?: string; role?: string } },
     @Headers('user-agent') userAgent?: string,
     @Headers('x-correlation-id') correlationId?: string,
     @Headers('x-forwarded-for') xForwardedFor?: string,
   ) {
     return this.adminUsersService.updateRole(id, dto, {
       adminId: req.user?.sub,
+      actorRole: req.user?.role,
       ip: xForwardedFor ?? null,
       userAgent: userAgent ?? null,
       correlationId: correlationId ?? null,
@@ -97,13 +101,14 @@ export class AdminUsersController {
   updateSubscription(
     @Param('id') id: string,
     @Body() dto: UpdateUserSubscriptionDto,
-    @Req() req: { user?: { sub?: string } },
+    @Req() req: { user?: { sub?: string; role?: string } },
     @Headers('user-agent') userAgent?: string,
     @Headers('x-correlation-id') correlationId?: string,
     @Headers('x-forwarded-for') xForwardedFor?: string,
   ) {
     return this.adminUsersService.updateSubscription(id, dto, {
       adminId: req.user?.sub,
+      actorRole: req.user?.role,
       ip: xForwardedFor ?? null,
       userAgent: userAgent ?? null,
       correlationId: correlationId ?? null,

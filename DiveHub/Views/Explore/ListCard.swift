@@ -47,81 +47,78 @@ struct ListCard: View {
     }
     
     var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 12) {
-                // Header with badges
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text(item.exploreName)
-                                .font(.headline)
-                                .foregroundColor(.primary)
-                            
-                            if isRecommended {
-                                RecommendationBadge()
-                            }
-                        }
+        VStack(alignment: .leading, spacing: 12) {
+            // Header with badges
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(item.exploreName)
+                            .font(.headline)
+                            .foregroundColor(.primary)
                         
-                        categorySpecificSubtitle
-                    }
-                    
-                    Spacer()
-                    
-                    VStack(alignment: .trailing, spacing: 4) {
-                        if let distanceText = distanceText {
-                            HStack(spacing: 4) {
-                                Image(systemName: "location.fill")
-                                    .font(.caption2)
-                                Text(distanceText)
-                                    .font(.caption)
-                                    .fontWeight(.medium)
-                            }
-                            .foregroundColor(.blue)
-                        }
-                        
-                        RatingView(rating: item.rating, reviewCount: item.reviewCount)
-                        
-                        if let friendsVisited = friendsVisited, friendsVisited > 0 {
-                            FriendsVisitedBadge(count: friendsVisited)
+                        if isRecommended {
+                            RecommendationBadge()
                         }
                     }
+                    
+                    categorySpecificSubtitle
                 }
                 
-                // Category-specific details
-                categorySpecificDetails
+                Spacer()
                 
-                // Action buttons
-                if onAddToTrip != nil {
-                    HStack {
-                        Spacer()
-                        Button(action: {
-                            onAddToTrip?()
-                        }) {
-                            Label("ui_explore_add_to_trip".localized, systemImage: "plus.circle.fill")
+                VStack(alignment: .trailing, spacing: 4) {
+                    if let distanceText = distanceText {
+                        HStack(spacing: 4) {
+                            Image(systemName: "location.fill")
+                                .font(.caption2)
+                            Text(distanceText)
                                 .font(.caption)
-                                .foregroundColor(.blue)
+                                .fontWeight(.medium)
                         }
-                        .buttonStyle(.plain)
+                        .foregroundColor(.blue)
+                    }
+                    
+                    RatingView(rating: item.rating, reviewCount: item.reviewCount)
+                    
+                    if let friendsVisited = friendsVisited, friendsVisited > 0 {
+                        FriendsVisitedBadge(count: friendsVisited)
                     }
                 }
             }
-            .padding()
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(.secondarySystemBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06), lineWidth: 1)
-            )
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.08),
-                radius: colorScheme == .dark ? 10 : 4,
-                x: 0,
-                y: colorScheme == .dark ? 4 : 2
-            )
+            
+            // Category-specific details
+            categorySpecificDetails
+            
+            // Action buttons — outside card tap so nested Button works
+            if let onAddToTrip {
+                HStack {
+                    Spacer()
+                    Button(action: onAddToTrip) {
+                        Label("ui_explore_add_to_trip".localized, systemImage: "plus.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .padding()
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06), lineWidth: 1)
+        )
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.08),
+            radius: colorScheme == .dark ? 10 : 4,
+            x: 0,
+            y: colorScheme == .dark ? 4 : 2
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
     }
     
     @ViewBuilder
@@ -163,15 +160,24 @@ struct ListCard: View {
         case .shops:
             if let shop = item as? Shop {
                 HStack(spacing: 8) {
-                    Label(shop.type.displayName, systemImage: shop.type == .online ? "globe" : "storefront")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    if let city = shop.location.city {
-                        Text("ui_explore_a".localized)
-                            .foregroundColor(.secondary)
-                        Label(city, systemImage: "location")
+                    let place = [shop.location.city, shop.location.country]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: ", ")
+                    if !place.isEmpty {
+                        Label(place, systemImage: "location")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Label(
+                            shop.type == .online
+                                ? localizationService.localizedString("partnerShopTypeOnline", table: "auth")
+                                : localizationService.localizedString("partnerShopTypeOffline", table: "auth"),
+                            systemImage: shop.type == .online ? "globe" : "storefront"
+                        )
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                     }
                 }
             }
@@ -196,25 +202,39 @@ struct ListCard: View {
         case .diveCenters:
             if let center = item as? DiveCenter {
                 HStack(spacing: 16) {
+                    if center.listingOnly {
+                        DetailChip(icon: "info.circle", text: localizationService.localizedString("listingChip", table: "common"))
+                    }
                     if center.nitroxAvailable {
                         DetailChip(icon: "airpods", text: "Nitrox")
                     }
-                    if !center.languages.isEmpty {
-                        DetailChip(icon: "globe", text: "\(center.languages.count) languages")
+                    if let agency = center.certificationAgency, !agency.isEmpty {
+                        DetailChip(icon: "checkmark.seal", text: agency)
                     }
-                    if let priceFrom = center.priceFrom {
-                        DetailChip(icon: "dollarsign.circle", text: "From $\(Int(priceFrom))")
+                    if let phone = CatalogContactFormatting.phones(from: center.contactInfo.phone).first {
+                        DetailChip(icon: "phone", text: phone)
                     }
                 }
             }
         case .shops:
             if let shop = item as? Shop {
                 HStack(spacing: 16) {
-                    if shop.serviceAvailable {
-                        DetailChip(icon: "wrench.and.screwdriver", text: "Service")
+                    if shop.listingOnly {
+                        DetailChip(icon: "info.circle", text: localizationService.localizedString("listingChip", table: "common"))
+                    } else if shop.serviceAvailable {
+                        DetailChip(
+                            icon: "wrench.and.screwdriver",
+                            text: localizationService.localizedString("serviceAvailable", table: "explore")
+                        )
                     }
                     if !shop.brands.isEmpty {
-                        DetailChip(icon: "tag", text: "\(shop.brands.count) brands")
+                        DetailChip(
+                            icon: "tag",
+                            text: "\(shop.brands.count) \("ui_brands".localized)"
+                        )
+                    }
+                    if let phone = CatalogContactFormatting.phones(from: shop.contactInfo?.phone).first {
+                        DetailChip(icon: "phone", text: phone)
                     }
                 }
             }
@@ -288,12 +308,22 @@ struct DetailChip: View {
                 .font(.caption2)
             Text(text)
                 .font(.caption)
+                .lineLimit(1)
         }
         .foregroundColor(.secondary)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Color(.systemGray6))
         .cornerRadius(6)
+    }
+}
+
+private extension String {
+    /// First phone / contact value for compact chips.
+    var splitContactFirst: String {
+        components(separatedBy: CharacterSet(charactersIn: ",;\n/|"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? self
     }
 }
 

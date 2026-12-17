@@ -2,14 +2,17 @@ import {
   Controller,
   Get,
   Query,
+  Param,
   HttpCode,
   HttpStatus,
+  NotFoundException,
+  Res,
 } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { DiveSitesService } from './dive-sites.service';
 import { DiveSiteListItemDto } from './dto/dive-site-response.dto';
 
-@SkipThrottle()
 @Controller('dive-sites')
 export class LegacyDiveSitesController {
   constructor(private readonly diveSitesService: DiveSitesService) {}
@@ -25,6 +28,7 @@ export class LegacyDiveSitesController {
   }
 
   /** No DB — e.g. `curl https://api.dive-hub.ru/api/dive-sites/ping` (or local Nest) to verify routing. */
+  @SkipThrottle()
   @Get('ping')
   @HttpCode(HttpStatus.OK)
   ping(): { ok: boolean } {
@@ -157,28 +161,71 @@ export class LegacyDiveSitesController {
         }
         return [];
       };
-      const transformed = sites.map((site) => ({
-        id: String((site as { id?: unknown }).id ?? ''),
-        name: String((site as { name?: unknown }).name ?? ''),
-        description: '',
-        latitude: toNum(site.latitude, 0),
-        longitude: toNum(site.longitude, 0),
-        country: String(site.country ?? ''),
-        region: String(site.region ?? ''),
-        diveTypes: toStrArr(site.site_types),
-        difficultyLevel: Math.min(4, Math.max(1, Math.floor(toNum(site.difficulty_level, 1)))),
-        depthMin: toNum(site.depth_min, 0),
-        depthMax: toNum(site.depth_max, 0),
-        averageRating: toNum(site.average_rating, 0),
-        reviewCount: Math.max(0, Math.floor(toNum(site.review_count, 0))),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      }));
+      const transformed = sites.map((site) => {
+        const thumb =
+          typeof (site as { thumbnail_url?: unknown }).thumbnail_url ===
+          'string'
+            ? (site as { thumbnail_url: string }).thumbnail_url
+            : undefined;
+        const photoUrls = thumb ? [thumb] : [];
+        return {
+          id: String((site as { id?: unknown }).id ?? ''),
+          name: String((site as { name?: unknown }).name ?? ''),
+          description: '',
+          latitude: toNum(site.latitude, 0),
+          longitude: toNum(site.longitude, 0),
+          country: String(site.country ?? ''),
+          region: String(site.region ?? ''),
+          diveTypes: toStrArr(site.site_types),
+          difficultyLevel: Math.min(
+            4,
+            Math.max(1, Math.floor(toNum(site.difficulty_level, 1))),
+          ),
+          depthMin: toNum(site.depth_min, 0),
+          depthMax: toNum(site.depth_max, 0),
+          averageRating: toNum(site.average_rating, 0),
+          reviewCount: Math.max(0, Math.floor(toNum(site.review_count, 0))),
+          photoUrls,
+          thumbnailUrl: thumb,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      });
 
       return transformed;
     } catch (error) {
       console.error('Error in legacy endpoint:', error);
       throw error;
     }
+  }
+
+  /** GEBCO bathymetry dive chart (SVG) when no licensed dive plan is stored. */
+  @SkipThrottle()
+  @Get(':id/dive-map.svg')
+  async diveMapSvg(
+    @Param('id') id: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const svg = await this.diveSitesService.getDiveMapSvg(id);
+    if (!svg) {
+      throw new NotFoundException('Dive site not found');
+    }
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.status(HttpStatus.OK).send(svg);
+  }
+
+  /** iOS detail screen — full site including photoUrls (must be after static routes). */
+  @Get(':id')
+  @HttpCode(HttpStatus.OK)
+  async getOne(
+    @Param('id') id: string,
+    @Query('language') _language?: string,
+  ): Promise<Record<string, unknown>> {
+    const row = await this.diveSitesService.findOneIosPayload(id);
+    if (!row) {
+      throw new NotFoundException('Dive site not found');
+    }
+    return row;
   }
 }

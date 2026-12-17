@@ -61,3 +61,4 @@ underwater-vision-module/**/PKG-INFO
 
 # User uploads (runtime)
 uploads/
+secrets/

@@ -1,5 +1,6 @@
 package com.divehub.app.ui.partner
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -23,12 +25,11 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.divehub.app.ui.components.IosBorderedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -44,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,10 +57,15 @@ import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.ShopSellRepository
 import com.divehub.app.data.remote.dto.ShopOrderLocal
 import com.divehub.app.data.remote.dto.ShopProductLocal
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosStatCardsRow
 import com.divehub.app.ui.navigation.InnerRoutes
+import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.trips.TripsListTabContent
 import kotlinx.coroutines.launch
 import java.util.Locale
+import com.divehub.app.util.formatIsoDateTime
+import com.divehub.app.util.userFacingErrorMessage
 
 private enum class ShopProductsFilter(val value: String) {
     ALL("all"),
@@ -85,9 +93,12 @@ fun ShopSellTab(
 ) {
     val repo = remember { ShopSellRepository(graph) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var segment by remember { mutableIntStateOf(0) }
     var shopId by remember { mutableStateOf<String?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    /** True when a shop is linked but last remote sync failed — cache must not look like live catalog. */
+    var remoteStale by remember { mutableStateOf(false) }
 
     var products by remember { mutableStateOf<List<ShopProductLocal>>(emptyList()) }
     var productQ by remember { mutableStateOf("") }
@@ -101,6 +112,12 @@ fun ShopSellTab(
     var orderEditor by remember { mutableStateOf<ShopOrderLocal?>(null) }
     var showCreateOrder by remember { mutableStateOf(false) }
 
+    fun blockIfRemoteStale(): Boolean {
+        if (!remoteStale) return false
+        loadError = context.getString(R.string.shop_sell_mutations_blocked)
+        return true
+    }
+
     fun refresh() {
         scope.launch {
             loadError = null
@@ -111,13 +128,17 @@ fun ShopSellTab(
                 if (sid.isBlank()) {
                     products = emptyList()
                     orders = emptyList()
+                    remoteStale = false
                 } else {
-                    repo.syncFromRemoteOrCache(sid)
+                    val syncErr = repo.syncFromRemoteWithFallback(sid)
                     products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
                     orders = repo.loadOrders(sid).sortedByDescending { it.createdAt }
+                    remoteStale = syncErr != null
+                    if (syncErr != null) loadError = syncErr
                 }
             }.onFailure { e ->
-                loadError = e.message ?: "Error"
+                loadError = graph.application.userFacingErrorMessage(e)
+                remoteStale = shopId != null
             }
         }
     }
@@ -126,13 +147,35 @@ fun ShopSellTab(
 
     val segmentIndex = fixedSegment ?: segment
 
+    val shopRevenue = remember(orders) {
+        orders
+            .filter { it.status.equals("completed", ignoreCase = true) }
+            .sumOf { it.total }
+    }
+
     Column(Modifier.fillMaxSize()) {
         if (fixedSegment == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(IosDesign.Explore.listBackground)
+                    .padding(vertical = 8.dp),
+            ) {
+                IosStatCardsRow(
+                    cells = listOf(
+                        stringResource(R.string.shop_tab_products) to products.size.toString(),
+                        stringResource(R.string.shop_tab_orders) to orders.size.toString(),
+                        stringResource(R.string.shop_stat_revenue) to
+                            String.format(Locale.US, "%.0f", shopRevenue),
+                    ),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             Text(
                 stringResource(R.string.shop_sell_local_ledger_subtitle),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
             )
             PrimaryTabRow(selectedTabIndex = segment) {
                 Tab(
@@ -165,17 +208,24 @@ fun ShopSellTab(
                 onArchiveToggle = { p ->
                     val sid = shopId ?: return@ShopProductsPanel
                     scope.launch {
+                        if (blockIfRemoteStale()) return@launch
+                        loadError = null
                         val next = if (p.status.equals("archived", ignoreCase = true)) {
                             p.copy(status = "active")
                         } else {
                             p.copy(status = "archived")
                         }
-                        repo.upsertProduct(next)
-                        products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
+                        runCatching {
+                            repo.upsertProduct(next)
+                            products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
+                        }.onFailure { e ->
+                            loadError = graph.application.userFacingErrorMessage(e)
+                        }
                     }
                 },
                 noShopLinked = shopId == null,
                 loadError = loadError,
+                remoteStale = remoteStale,
             )
             1 -> ShopOrdersPanel(
                 orders = orders,
@@ -188,6 +238,7 @@ fun ShopSellTab(
                 onEdit = { orderEditor = it },
                 noShopLinked = shopId == null,
                 loadError = loadError,
+                remoteStale = remoteStale,
             )
             2 -> TripsListTabContent(
                 graph = graph,
@@ -206,9 +257,15 @@ fun ShopSellTab(
             onSave = { name, price, stock, status ->
                 val sid = shopId ?: return@ProductEditorSheet
                 scope.launch {
-                    repo.createProduct(sid, name, price, stock, status)
-                    products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
-                    showCreateProduct = false
+                    if (blockIfRemoteStale()) return@launch
+                    loadError = null
+                    runCatching {
+                        repo.createProduct(sid, name, price, stock, status)
+                        products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
+                        showCreateProduct = false
+                    }.onFailure { e ->
+                        loadError = graph.application.userFacingErrorMessage(e)
+                    }
                 }
             },
         )
@@ -222,9 +279,15 @@ fun ShopSellTab(
             onSave = { name, price, stock, status ->
                 val sid = shopId ?: return@ProductEditorSheet
                 scope.launch {
-                    repo.upsertProduct(selected.copy(name = name, price = price, stock = stock, status = status))
-                    products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
-                    productEditor = null
+                    if (blockIfRemoteStale()) return@launch
+                    loadError = null
+                    runCatching {
+                        repo.upsertProduct(selected.copy(name = name, price = price, stock = stock, status = status))
+                        products = repo.loadProducts(sid).sortedByDescending { it.updatedAt }
+                        productEditor = null
+                    }.onFailure { e ->
+                        loadError = graph.application.userFacingErrorMessage(e)
+                    }
                 }
             },
         )
@@ -238,9 +301,15 @@ fun ShopSellTab(
             onSave = { customer, itemCount, total, status ->
                 val sid = shopId ?: return@OrderEditorSheet
                 scope.launch {
-                    repo.createOrder(sid, customer, itemCount, total, status)
-                    orders = repo.loadOrders(sid).sortedByDescending { it.createdAt }
-                    showCreateOrder = false
+                    if (blockIfRemoteStale()) return@launch
+                    loadError = null
+                    runCatching {
+                        repo.createOrder(sid, customer, itemCount, total, status)
+                        orders = repo.loadOrders(sid).sortedByDescending { it.createdAt }
+                        showCreateOrder = false
+                    }.onFailure { e ->
+                        loadError = graph.application.userFacingErrorMessage(e)
+                    }
                 }
             },
         )
@@ -254,16 +323,22 @@ fun ShopSellTab(
             onSave = { customer, itemCount, total, status ->
                 val sid = shopId ?: return@OrderEditorSheet
                 scope.launch {
-                    repo.upsertOrder(
-                        selected.copy(
-                            customerName = customer,
-                            itemCount = itemCount,
-                            total = total,
-                            status = status,
-                        ),
-                    )
-                    orders = repo.loadOrders(sid).sortedByDescending { it.createdAt }
-                    orderEditor = null
+                    if (blockIfRemoteStale()) return@launch
+                    loadError = null
+                    runCatching {
+                        repo.upsertOrder(
+                            selected.copy(
+                                customerName = customer,
+                                itemCount = itemCount,
+                                total = total,
+                                status = status,
+                            ),
+                        )
+                        orders = repo.loadOrders(sid).sortedByDescending { it.createdAt }
+                        orderEditor = null
+                    }.onFailure { e ->
+                        loadError = graph.application.userFacingErrorMessage(e)
+                    }
                 }
             },
         )
@@ -283,6 +358,7 @@ private fun ShopProductsPanel(
     onArchiveToggle: (ShopProductLocal) -> Unit,
     noShopLinked: Boolean,
     loadError: String?,
+    remoteStale: Boolean,
 ) {
     val q = query.trim().lowercase()
     val filtered = products.filter { p ->
@@ -293,6 +369,7 @@ private fun ShopProductsPanel(
         val passQuery = q.isBlank() || p.name.lowercase().contains(q)
         passFilter && passQuery
     }
+    val mutationsEnabled = !remoteStale
 
     Column(
         Modifier
@@ -305,18 +382,23 @@ private fun ShopProductsPanel(
             onQueryChange = onQueryChange,
             onRefresh = onRefresh,
             onCreate = onCreate,
+            createEnabled = mutationsEnabled,
         )
         ChipRow {
             ShopProductsFilter.entries.forEach { item ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = productsFilterLabel(item),
                     selected = filter == item,
                     onClick = { onFilterChange(item) },
-                    label = { Text(productsFilterLabel(item)) },
                 )
             }
         }
-        loadError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp))
+        if (remoteStale) {
+            ShopSellStaleBanner(detail = loadError, onRetry = onRefresh)
+        } else {
+            loadError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp))
+            }
         }
         if (noShopLinked) {
             Text(stringResource(R.string.shop_no_shop_id), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -336,7 +418,7 @@ private fun ShopProductsPanel(
             items(filtered, key = { it.id }) { p ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -347,18 +429,18 @@ private fun ShopProductsPanel(
                         Text(
                             stringResource(
                                 R.string.shop_products_line_price_stock,
-                                "$" + String.format(Locale.US, "%.2f", p.price),
+                                String.format(Locale.US, "%.2f", p.price),
                                 p.stock,
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { onEdit(p) }) {
+                            IosBorderedButton(onClick = { onEdit(p) }, enabled = mutationsEnabled) {
                                 Icon(Icons.Default.Edit, contentDescription = null)
                                 Text(stringResource(R.string.common_edit), modifier = Modifier.padding(start = 6.dp))
                             }
-                            OutlinedButton(onClick = { onArchiveToggle(p) }) {
+                            IosBorderedButton(onClick = { onArchiveToggle(p) }, enabled = mutationsEnabled) {
                                 val archived = p.status.equals("archived", ignoreCase = true)
                                 Icon(if (archived) Icons.Default.Unarchive else Icons.Default.Archive, contentDescription = null)
                                 Text(
@@ -386,6 +468,7 @@ private fun ShopOrdersPanel(
     onEdit: (ShopOrderLocal) -> Unit,
     noShopLinked: Boolean,
     loadError: String?,
+    remoteStale: Boolean,
 ) {
     val q = query.trim().lowercase()
     val filtered = orders.filter { o ->
@@ -398,6 +481,7 @@ private fun ShopOrdersPanel(
             o.id.lowercase().contains(q)
         passFilter && passQuery
     }
+    val mutationsEnabled = !remoteStale
 
     Column(
         Modifier
@@ -410,18 +494,23 @@ private fun ShopOrdersPanel(
             onQueryChange = onQueryChange,
             onRefresh = onRefresh,
             onCreate = onCreate,
+            createEnabled = mutationsEnabled,
         )
         ChipRow {
             ShopOrdersFilter.entries.forEach { item ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = ordersFilterLabel(item),
                     selected = filter == item,
                     onClick = { onFilterChange(item) },
-                    label = { Text(ordersFilterLabel(item)) },
                 )
             }
         }
-        loadError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp))
+        if (remoteStale) {
+            ShopSellStaleBanner(detail = loadError, onRetry = onRefresh)
+        } else {
+            loadError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp))
+            }
         }
         if (noShopLinked) {
             Text(stringResource(R.string.shop_no_shop_id), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -441,7 +530,7 @@ private fun ShopOrdersPanel(
             items(filtered, key = { it.id }) { o ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -453,17 +542,24 @@ private fun ShopOrdersPanel(
                             stringResource(
                                 R.string.shop_orders_line_items_total,
                                 o.itemCount,
-                                "$" + String.format(Locale.US, "%.2f", o.total),
+                                String.format(Locale.US, "%.2f", o.total),
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            stringResource(R.string.shop_orders_line_id, o.id),
+                            stringResource(R.string.shop_orders_line_id, o.id.take(8).uppercase(Locale.US)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedButton(onClick = { onEdit(o) }) {
+                        formatIsoDateTime(o.createdAt).takeIf { it.isNotBlank() }?.let { stamp ->
+                            Text(
+                                stamp,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IosBorderedButton(onClick = { onEdit(o) }, enabled = mutationsEnabled) {
                             Icon(Icons.Default.Edit, contentDescription = null)
                             Text(stringResource(R.string.common_edit), modifier = Modifier.padding(start = 6.dp))
                         }
@@ -475,12 +571,38 @@ private fun ShopOrdersPanel(
 }
 
 @Composable
+private fun ShopSellStaleBanner(detail: String?, onRetry: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .background(Color(0xFFFFEBEE), RoundedCornerShape(10.dp))
+            .padding(12.dp),
+    ) {
+        Text(
+            stringResource(R.string.shop_sell_stale_banner),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        detail?.takeIf { it.isNotBlank() }?.let { msg ->
+            Spacer(Modifier.height(4.dp))
+            Text(msg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick = onRetry) {
+            Text(stringResource(R.string.common_retry))
+        }
+    }
+}
+
+@Composable
 private fun HeaderRow(
     query: String,
     queryLabel: String,
     onQueryChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onCreate: () -> Unit,
+    createEnabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = query,
@@ -498,7 +620,7 @@ private fun HeaderRow(
         IconButton(onClick = onRefresh) {
             Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
         }
-        IconButton(onClick = onCreate) {
+        IconButton(onClick = onCreate, enabled = createEnabled) {
             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.shop_create_item))
         }
     }
@@ -545,8 +667,11 @@ private fun ordersFilterLabel(filter: ShopOrdersFilter): String = when (filter) 
 @Composable
 private fun ordersFilterLabel(status: String): String = when {
     status.equals("new", ignoreCase = true) -> stringResource(R.string.shop_order_status_new)
+    status.equals("pending", ignoreCase = true) -> stringResource(R.string.shop_order_status_pending)
+    status.equals("processing", ignoreCase = true) -> stringResource(R.string.shop_order_status_processing)
     status.equals("paid", ignoreCase = true) -> stringResource(R.string.shop_order_status_paid)
     status.equals("shipped", ignoreCase = true) -> stringResource(R.string.shop_order_status_shipped)
+    status.equals("delivered", ignoreCase = true) -> stringResource(R.string.shop_order_status_delivered)
     status.equals("completed", ignoreCase = true) -> stringResource(R.string.shop_order_status_completed)
     status.equals("cancelled", ignoreCase = true) -> stringResource(R.string.shop_order_status_cancelled)
     else -> status
@@ -598,10 +723,10 @@ private fun ProductEditorSheet(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ShopProductsFilter.entries.filter { it != ShopProductsFilter.ALL }.forEach { option ->
-                    FilterChip(
+                    IosCapsuleChip(
+                        text = productsFilterLabel(option),
                         selected = status.equals(option.value, ignoreCase = true),
                         onClick = { status = option.value },
-                        label = { Text(productsFilterLabel(option)) },
                     )
                 }
             }
@@ -666,10 +791,10 @@ private fun OrderEditorSheet(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ShopOrdersFilter.entries.filter { it != ShopOrdersFilter.ALL }.forEach { option ->
-                    FilterChip(
+                    IosCapsuleChip(
+                        text = ordersFilterLabel(option),
                         selected = status.equals(option.value, ignoreCase = true),
                         onClick = { status = option.value },
-                        label = { Text(ordersFilterLabel(option)) },
                     )
                 }
             }

@@ -1,0 +1,10 @@
+# Maestro: empty Sign In tap — stay on login (validation / no crash).
+appId: Dive-Hub.ru
+---
+- runFlow: helpers/reach_login.yaml
+- tapOn:
+    text: ".*Войти.*"
+    index: 0
+- assertVisible:
+    text: ".*Войти.*|.*Sign In.*"
+- takeScreenshot: auth_login_empty_tap

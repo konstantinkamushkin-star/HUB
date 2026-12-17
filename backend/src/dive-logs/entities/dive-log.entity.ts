@@ -21,6 +21,31 @@ export class DiveLogEntity {
   @Column({ type: 'uuid', nullable: true })
   diveSiteId: string | null;
 
+  @Column({ type: 'uuid', nullable: true })
+  diveCenterId: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  buddy: string | null;
+
+  /** ISO country name/code when known (from site or client). */
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  country: string | null;
+
+  /** Custom dive title; when null, clients show reef/site + date. */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  title: string | null;
+
+  /** Free-text place label (optional), independent of diveSiteId. */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  locationName: string | null;
+
+  /** Optional map pin (manual pick or copied from dive site). */
+  @Column({ type: 'double precision', nullable: true })
+  latitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  longitude: number | null;
+
   @Column({ type: 'date' })
   date: string;
 
@@ -65,6 +90,13 @@ export class DiveLogEntity {
 
   @Column({ type: 'boolean', nullable: true })
   isPublished: boolean | null;
+
+  /**
+   * Optional client-generated UUID for create idempotency (offline flush / timeout retries).
+   * Unique per user when set (partial unique index in migration 057).
+   */
+  @Column({ type: 'uuid', nullable: true })
+  clientRequestId: string | null;
 
   @Column({
     type: 'varchar',

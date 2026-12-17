@@ -1,11 +1,15 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { RegistryModerationClient } from "@/components/panel/RegistryModerationClient";
 
 export default function DiveLogsPage() {
   return (
-    <JsonPanel
-      title="Дайв-логи"
-      description="Пагинация: limit, offset; фильтры: moderationStatus, userId. Право: moderate:content."
-      apiPath="/admin/registry/dive-logs?limit=50"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/dive-logs" />
+      <RegistryModerationClient
+        listPath="/admin/registry/dive-logs?limit=50"
+        moderationKind="dive-logs"
+        titleField="notes"
+      />
+    </div>
   );
 }

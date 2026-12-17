@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { NextRequest } from "next/server";
 
 /** Same resolution as `api-proxy/[...path]/route.ts` — must match for diagnostics. */
 function backendOrigin(): string {
@@ -10,14 +11,26 @@ function backendOrigin(): string {
   return raw.replace(/\/$/, "");
 }
 
+function isAuthorized(req: NextRequest): boolean {
+  const token = process.env.DEPLOY_INFO_TOKEN?.trim();
+  if (!token) {
+    // Opt-in only: without DEPLOY_INFO_TOKEN the route stays closed in all envs.
+    return false;
+  }
+  const header = req.headers.get("x-deploy-info-token")?.trim();
+  const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
+  return header === token || bearer === token;
+}
+
 /**
- * Диагностика деплоя: откройте в браузере `/api/deploy-info` на том же origin, что и панель.
- * Должны совпадать `cwd` с каталогом, откуда запускают `npm run start`, и `gitSha` с последним коммитом.
- *
- * `backendProbe`: без токена GET `/api/admin/dive-site-contributions` обычно даёт **401** (маршрут есть).
- * Если **404** — на `resolvedOrigin` крутится старый Nest или неверный `BACKEND_URL`.
+ * Диагностика деплоя — только с `DEPLOY_INFO_TOKEN` (header `x-deploy-info-token`
+ * или `Authorization: Bearer …`). Без токена отвечает 404, чтобы не светить cwd / backend URL.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!isAuthorized(req)) {
+    return new Response(null, { status: 404 });
+  }
+
   let buildId = "unknown";
   try {
     buildId = (await readFile(join(process.cwd(), ".next", "BUILD_ID"), "utf8")).trim();

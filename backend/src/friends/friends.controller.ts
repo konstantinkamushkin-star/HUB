@@ -81,4 +81,16 @@ export class FriendsController {
     await this.friendsService.decline(req.user.sub, friendshipId);
     return {};
   }
+
+  @Delete(':userId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Unfriend / remove an accepted friendship' })
+  @ApiResponse({ status: 404, description: 'Friendship not found' })
+  async unfriend(
+    @Request() req: { user: { sub: string } },
+    @Param('userId') friendUserId: string,
+  ) {
+    await this.friendsService.unfriend(req.user.sub, friendUserId);
+    return {};
+  }
 }

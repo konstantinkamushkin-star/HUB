@@ -13,12 +13,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Remove
@@ -32,11 +31,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -56,12 +55,18 @@ import com.divehub.app.R
 import com.divehub.app.data.ExploreRepository
 import com.divehub.app.data.remote.dto.ExploreDiveSite
 import com.divehub.app.data.remote.dto.ExploreItemKind
+import com.divehub.app.ui.explore.openExploreSiteFromExplore
 import com.divehub.app.ui.map.MapSiteDetailSheet
 import com.divehub.app.ui.navigation.InnerRoutes
+import com.divehub.app.ui.components.IosMapChromeLocateButton
+import com.divehub.app.ui.components.IosMapChromeZoomCluster
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.util.rememberMeasurementMetric
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import com.divehub.app.util.userFacingErrorMessage
 
 private fun hasLocationPermission(context: Context): Boolean {
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -87,6 +92,7 @@ private suspend fun AppGraph.loadDiveSitesForMap(): List<ExploreDiveSite> {
 @Composable
 fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
     val context = LocalContext.current
+    val measurementMetric = rememberMeasurementMetric(graph)
     val scope = rememberCoroutineScope()
     var sites by remember { mutableStateOf<List<ExploreDiveSite>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -94,6 +100,8 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
     var mapActions by remember { mutableStateOf<ExploreMapActions?>(null) }
     var pendingCenterOnUser by remember { mutableStateOf(false) }
     var selectedDiveSite by remember { mutableStateOf<ExploreDiveSite?>(null) }
+    val liveUserLatLng = rememberUserLatLngForMap()
+    val hasLocPermission = hasLocationPermission(context)
 
     LaunchedEffect(Unit) {
         loading = true
@@ -104,7 +112,7 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
                 loading = false
             }
             .onFailure { e ->
-                loadError = e.message ?: context.getString(R.string.common_error)
+                loadError = context.userFacingErrorMessage(e)
                 loading = false
             }
     }
@@ -116,7 +124,7 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
             .collect {
                 runCatching { graph.loadDiveSitesForMap() }
                     .onSuccess { list -> sites = list }
-                    .onFailure { e -> loadError = e.message }
+                    .onFailure { e -> loadError = context.userFacingErrorMessage(e) }
             }
     }
 
@@ -135,27 +143,24 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
 
     Scaffold(
         containerColor = IosDesign.Explore.listBackground,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.explore_map_fullscreen_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
-                },
-            )
-        },
     ) { padding ->
-        Box(
+        Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .clipToBounds()
-                .background(IosDesign.Explore.listBackground),
+                .padding(padding),
         ) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.explore_map_fullscreen_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .background(IosDesign.Explore.listBackground),
+            ) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
@@ -179,7 +184,7 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
                                         loading = false
                                     }
                                     .onFailure { e ->
-                                        loadError = e.message
+                                        loadError = context.userFacingErrorMessage(e)
                                         loading = false
                                     }
                             }
@@ -201,6 +206,8 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
                             }
                         },
                         onActionsReady = { mapActions = it },
+                        showUserLocation = hasLocPermission,
+                        userLatLng = liveUserLatLng,
                     )
                     MapFullscreenControls(
                         onZoomIn = { mapActions?.zoomIn?.invoke() },
@@ -223,14 +230,24 @@ fun MapFullscreenRoute(graph: AppGraph, innerNav: NavController) {
                     )
                 }
             }
+            }
         }
 
         selectedDiveSite?.let { site ->
+            val imageApiRoot by produceState(initialValue = "", key1 = graph) {
+                value = graph.tokenStore.getRootBaseUrl()
+            }
             ModalBottomSheet(onDismissRequest = { selectedDiveSite = null }) {
                 MapSiteDetailSheet(
                     site = site,
+                    imageApiRoot = imageApiRoot,
+                    measurementMetric = measurementMetric,
                     onBook = null,
                     onOpenProfile = null,
+                    onOpenFullDetail = {
+                        selectedDiveSite = null
+                        openExploreSiteFromExplore(site, graph, innerNav)
+                    },
                     onMessage = null,
                     onReportInaccuracy = null,
                     onClose = { selectedDiveSite = null },
@@ -254,37 +271,10 @@ private fun MapFullscreenControls(
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.End,
     ) {
-        Column(
-            modifier = Modifier
-                .padding(top = 12.dp)
-                .width(44.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color.White)
-                .shadow(3.dp, RoundedCornerShape(22.dp)),
-        ) {
-            IconButton(onClick = onZoomIn, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Default.Add, null, tint = IosDesign.Explore.mapAccent)
-            }
-            HorizontalDivider(thickness = 1.dp, color = Color(0x22000000))
-            IconButton(onClick = onZoomOut, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Default.Remove, null, tint = IosDesign.Explore.mapAccent)
-            }
-        }
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .shadow(4.dp, CircleShape)
-                .clip(CircleShape)
-                .background(Color.White)
-                .clickable(onClick = onCenterOnUser),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Default.Navigation,
-                contentDescription = null,
-                tint = IosDesign.Explore.mapAccent,
-                modifier = Modifier.size(26.dp),
-            )
+        Spacer(Modifier.weight(1f))
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            IosMapChromeZoomCluster(onZoomIn = onZoomIn, onZoomOut = onZoomOut)
+            IosMapChromeLocateButton(onClick = onCenterOnUser)
         }
     }
 }

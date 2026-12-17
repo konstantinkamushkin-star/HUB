@@ -26,6 +26,7 @@ data class ChatConversationDto(
     @SerializedName("id") val id: String,
     @SerializedName("participants") val participants: List<String> = emptyList(),
     @SerializedName("peerDisplayName") val peerDisplayName: String? = null,
+    @SerializedName("peerAvatarUrl") val peerAvatarUrl: String? = null,
     @SerializedName("lastMessage") val lastMessage: ChatMessageDto? = null,
     @SerializedName("unreadCount") val unreadCount: Int = 0,
     @SerializedName("createdAt") val createdAt: String? = null,
@@ -35,6 +36,8 @@ data class ChatConversationDto(
     @SerializedName("tripId") val tripId: String? = null,
     @SerializedName("title") val title: String? = null,
     @SerializedName("participantCount") val participantCount: Int? = null,
+    /** False for closed buddy USER_USER threads (friends still true). Default true for older servers. */
+    @SerializedName("canSendMessages") val canSendMessages: Boolean = true,
 )
 
 data class OpenAppSupportTopicRequest(
@@ -53,8 +56,13 @@ data class OpenConversationRequest(
     @SerializedName("peerId") val peerId: String,
 )
 
+data class OpenContributionSupportChatRequest(
+    @SerializedName("contributionId") val contributionId: String,
+)
+
 data class SendMessageRequest(
     @SerializedName("conversationId") val conversationId: String,
     @SerializedName("content") val content: String,
     @SerializedName("messageType") val messageType: String = "text",
+    @SerializedName("attachments") val attachments: List<ChatAttachmentDto>? = null,
 )

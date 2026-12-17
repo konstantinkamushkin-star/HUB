@@ -1,5 +1,9 @@
 package com.divehub.app.ui.localization
 
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
+import android.os.LocaleList
 import androidx.annotation.StringRes
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -9,11 +13,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.divehub.app.AppGraph
 import com.divehub.app.data.LocalizationRepository
+import java.util.Locale
 
 /**
  * Runtime overlay for server strings — mirrors iOS `LocalizationService.localizedString(_:table:)`.
@@ -40,6 +48,66 @@ class LocalizationOverlay(
 val LocalLocalization = staticCompositionLocalOf<LocalizationOverlay?> { null }
 
 @Composable
+fun previewStringResource(languageTag: String, @StringRes id: Int, vararg formatArgs: Any): String {
+    val appContext = LocalContext.current.applicationContext
+    return remember(appContext, languageTag, id, formatArgs.toList()) {
+        val locale = Locale.forLanguageTag(languageTag)
+        val config = Configuration(appContext.resources.configuration)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            config.setLocales(LocaleList(locale))
+        } else {
+            @Suppress("DEPRECATION")
+            config.locale = locale
+        }
+        val localizedContext = appContext.createConfigurationContext(config)
+        if (formatArgs.isEmpty()) {
+            localizedContext.getString(id)
+        } else {
+            localizedContext.getString(id, *formatArgs)
+        }
+    }
+}
+
+fun stringForLanguageTag(
+    context: Context,
+    languageTag: String,
+    @StringRes id: Int,
+    vararg formatArgs: Any,
+): String {
+    val appContext = context.applicationContext
+    val locale = Locale.forLanguageTag(languageTag.ifBlank { "ru" })
+    val config = Configuration(appContext.resources.configuration)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        config.setLocales(LocaleList(locale))
+    } else {
+        @Suppress("DEPRECATION")
+        config.locale = locale
+    }
+    val localizedContext = appContext.createConfigurationContext(config)
+    return if (formatArgs.isEmpty()) {
+        localizedContext.getString(id)
+    } else {
+        localizedContext.getString(id, *formatArgs)
+    }
+}
+
+/**
+ * RTL/LTR for app language — mirrors iOS layout flip per language.
+ */
+@Composable
+fun ProvidePreviewLayoutDirection(languageTag: String, content: @Composable () -> Unit) {
+    val layoutDirection = remember(languageTag) {
+        when (Locale.forLanguageTag(languageTag).language) {
+            "ar", "he", "fa", "ur" -> LayoutDirection.Rtl
+            else -> LayoutDirection.Ltr
+        }
+    }
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+        content()
+    }
+}
+
+@Composable
 fun ProvideLocalization(graph: AppGraph, content: @Composable () -> Unit) {
     val langTag by graph.tokenStore.appLanguageTagFlow.collectAsStateWithLifecycle(initialValue = "")
     val revision by graph.localizationRepository.revision.collectAsStateWithLifecycle(initialValue = 0)
@@ -50,7 +118,11 @@ fun ProvideLocalization(graph: AppGraph, content: @Composable () -> Unit) {
     val overlay = remember(effectiveLang, revision) {
         LocalizationOverlay(graph.localizationRepository, effectiveLang)
     }
-    CompositionLocalProvider(LocalLocalization provides overlay, content = content)
+    CompositionLocalProvider(LocalLocalization provides overlay) {
+        ProvidePreviewLayoutDirection(effectiveLang) {
+            content()
+        }
+    }
 }
 
 @Composable

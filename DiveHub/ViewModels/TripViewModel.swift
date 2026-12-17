@@ -18,9 +18,19 @@ class TripViewModel: ObservableObject {
     
     // For trip creation/editing
     @Published var hotels: [Hotel] = []
+    /// Set when hotel catalog fails so create-trip UI does not pretend an empty hotel list.
+    @Published var hotelsLoadError: String?
     @Published var yachts: [Yacht] = []
+    /// Set when yacht catalog fails so create-trip UI does not pretend an empty yacht list.
+    @Published var yachtsLoadError: String?
     @Published var courses: [Course] = []
+    /// Set when `loadCourses` fails so booking UI can distinguish empty vs error (parity with Android `courseLabelsError`).
+    @Published var coursesLoadError: String?
     @Published var instructors: [Instructor] = []
+    /// Set when instructor catalog fails so create-trip UI does not pretend “no instructors”.
+    @Published var instructorsLoadError: String?
+    /// Set when unfiltered trip catalog for filter pickers fails (empty `allTrips` is not “no trips”).
+    @Published var allTripsLoadError: String?
     
     private var cancellables = Set<AnyCancellable>()
     private var newlyCreatedTripIds: Set<String> = []
@@ -62,43 +72,60 @@ class TripViewModel: ObservableObject {
     }
     
     func loadAllTripsForFilters() async {
+        allTripsLoadError = nil
         do {
             let emptyFilters = TripFilters()
             allTrips = try await NetworkService.shared.getTrips(filters: emptyFilters)
         } catch {
-            print("Error loading all trips for filters: \(error)")
+            allTripsLoadError = NetworkError.userFacingMessage(error)
         }
     }
     
     func loadHotels() async {
-        do {
-            hotels = try await NetworkService.shared.getHotels()
-        } catch {
-            print("Error loading hotels: \(error)")
-        }
+        // Hotels catalog API is not shipped — trips use hotelLabel free text.
+        hotelsLoadError = nil
+        hotels = []
     }
     
     func loadYachts() async {
-        do {
-            yachts = try await NetworkService.shared.getYachts()
-        } catch {
-            print("Error loading yachts: \(error)")
-        }
+        // Yachts catalog API is not shipped — trips use yachtLabel free text.
+        yachtsLoadError = nil
+        yachts = []
     }
     
     func loadCourses() async {
+        coursesLoadError = nil
         do {
             courses = try await NetworkService.shared.getCourses()
         } catch {
-            print("Error loading courses: \(error)")
+            coursesLoadError = NetworkError.userFacingMessage(error)
         }
+    }
+
+    /// Fill titles for trip course ids that the catalog list did not include.
+    func ensureCourseNames(for ids: [String]) async {
+        let missing = ids
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { id in !id.isEmpty && !courses.contains(where: { $0.id == id }) }
+        guard !missing.isEmpty else { return }
+        var loaded = courses
+        for id in missing {
+            guard let course = try? await NetworkService.shared.getCourse(id: id) else { continue }
+            let title = course.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            loaded.removeAll { $0.id == course.id }
+            loaded.append(course)
+        }
+        courses = loaded
     }
     
     func loadInstructors(diveCenterId: String) async {
+        instructorsLoadError = nil
         do {
             instructors = try await NetworkService.shared.getDiveCenterInstructors(diveCenterId: diveCenterId)
         } catch {
-            print("Error loading instructors: \(error)")
+            instructors = []
+            instructorsLoadError = NetworkError.userFacingMessage(error)
         }
     }
     
@@ -132,8 +159,30 @@ class TripViewModel: ObservableObject {
         try await NetworkService.shared.deleteTrip(tripId: tripId)
     }
     
-    func bookTrip(tripId: String, participants: [Trip.TripParticipant]) async throws -> Trip {
-        return try await NetworkService.shared.bookTrip(tripId: tripId, participants: participants)
+    func joinTrip(tripId: String) async throws -> NetworkService.JoinTripResult {
+        try await NetworkService.shared.joinTrip(tripId: tripId)
+    }
+
+    func bookTrip(
+        tripId: String,
+        participants: [Trip.TripParticipant],
+        payment: Booking.Payment? = nil,
+        notes: String? = nil,
+        clientRequestId: String? = nil,
+        priceOptionId: String? = nil,
+        gearRental: [Booking.GearRental]? = nil,
+        requestedCourses: [Trip.RequestedCourse]? = nil
+    ) async throws -> NetworkService.BookTripResult {
+        return try await NetworkService.shared.bookTrip(
+            tripId: tripId,
+            participants: participants,
+            payment: payment,
+            notes: notes,
+            clientRequestId: clientRequestId,
+            priceOptionId: priceOptionId,
+            gearRental: gearRental,
+            requestedCourses: requestedCourses
+        )
     }
     
     func canCreateTrip(user: User) -> Bool {

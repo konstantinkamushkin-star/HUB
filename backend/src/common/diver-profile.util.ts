@@ -31,13 +31,9 @@ export function diverPrivacy(user: User): DiverPrivacy {
   return raw as DiverPrivacy;
 }
 
+/** Nearby discover requires explicit lookingForBuddy (discoverableNearby) opt-in. */
 export function isLookingForBuddy(user: User): boolean {
-  const dp = diverProfileRecord(user);
-  if (dp?.lookingForBuddy === false) {
-    return false;
-  }
-  // Default discoverable when sharing location unless explicitly opted out.
-  return user.shareLocation === true;
+  return diverProfileRecord(user)?.lookingForBuddy === true;
 }
 
 export function isBuddySearchVisible(user: User): boolean {
@@ -45,7 +41,11 @@ export function isBuddySearchVisible(user: User): boolean {
 }
 
 export function isDiscoverableUser(user: User): boolean {
-  return user.shareLocation === true && user.showInFriendSearch !== false;
+  return (
+    user.shareLocation === true &&
+    user.showInFriendSearch !== false &&
+    isLookingForBuddy(user)
+  );
 }
 
 export function privacyAllows(

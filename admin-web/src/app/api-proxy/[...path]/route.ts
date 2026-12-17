@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ACCESS_COOKIE } from "@/lib/session-cookies";
+import { requireSessionMutation } from "@/lib/same-origin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +18,10 @@ function stripHopByHopHeaders(h: Headers): Headers {
   out.delete("host");
   out.delete("connection");
   out.delete("content-length");
+  // Never forward browser Cookie jar to Nest — only inject Bearer from our cookies.
+  out.delete("cookie");
+  // Session CSRF header is for Next only — do not forward to Nest.
+  out.delete("x-divehub-session");
   return out;
 }
 
@@ -24,14 +30,25 @@ async function proxy(
   pathSegments: string[],
   method: string,
 ): Promise<NextResponse> {
+  if (
+    !["GET", "HEAD", "OPTIONS"].includes(method) &&
+    !requireSessionMutation(req)
+  ) {
+    return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+  }
+
   const base = backendOrigin();
   const sub = pathSegments.length ? pathSegments.join("/") : "";
   const url = `${base}/api/${sub}${req.nextUrl.search}`;
 
   const headers = stripHopByHopHeaders(req.headers);
-  const auth = req.headers.get("authorization");
-  if (auth) {
-    headers.set("Authorization", auth);
+  // Prefer httpOnly session cookie over any client-supplied Authorization (XSS-safe).
+  const cookieAccess = req.cookies.get(ACCESS_COOKIE)?.value?.trim();
+  if (cookieAccess) {
+    headers.set("Authorization", `Bearer ${cookieAccess}`);
+  } else {
+    const auth = req.headers.get("authorization");
+    if (auth) headers.set("Authorization", auth);
   }
 
   let body: ArrayBuffer | undefined;
@@ -57,11 +74,11 @@ async function proxy(
       headers: outHeaders,
     });
   } catch (err) {
-    const m = err instanceof Error ? err.message : String(err);
+    console.error("api-proxy upstream failed", base, err);
     return NextResponse.json(
       {
         statusCode: 502,
-        message: `Не удалось достучаться до API (${base}). Запустите backend: cd backend && npm run start:dev. ${m}`,
+        message: "Сервер сейчас не отвечает. Попробуйте чуть позже.",
       },
       { status: 502 },
     );

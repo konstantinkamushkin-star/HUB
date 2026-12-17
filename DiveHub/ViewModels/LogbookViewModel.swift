@@ -21,23 +21,14 @@ class LogbookViewModel: ObservableObject {
     @Published var diveLogs: [DiveLog] = []
     @Published var searchText: String = ""
     @Published var sortOption: SortOption = .newestFirst
-    @Published var statistics = DiveStatistics(
-        totalDives: 0,
-        totalBottomTime: 0,
-        deepestDive: 0,
-        longestDive: 0,
-        averageDepth: 0,
-        averageWaterTemperature: nil,
-        averageVisibility: nil,
-        uniqueDiveSitesCount: 0,
-        uniqueDiveCentersCount: 0,
-        favoriteSites: [],
-        diveByMonth: [:],
-        diveByType: [:],
-        milestones: []
-    )
+    @Published var statistics = DiveStatistics.empty
     @Published var isLoading = false
     @Published var error: Error?
+    /// Mirrored from OfflineDiveLogSyncMonitor for callers that still read this property.
+    var syncErrorMessage: String? {
+        get { OfflineDiveLogSyncMonitor.shared.syncErrorMessage }
+        set { OfflineDiveLogSyncMonitor.shared.syncErrorMessage = newValue }
+    }
     
     private let authService = AuthenticationService.shared
     
@@ -70,95 +61,110 @@ class LogbookViewModel: ObservableObject {
     }
 
     func loadLogs() async {
+        #if DEBUG
+        if AppStoreScreenshot.isActive {
+            diveLogs = AppStoreFixtures.diveLogs
+            calculateStatistics()
+            isLoading = false
+            error = nil
+            OfflineDiveLogSyncMonitor.shared.syncErrorMessage = nil
+            return
+        }
+        #endif
         guard let userId = authService.currentUser?.id else { return }
         
         isLoading = true
         error = nil
         
+        // Flush pending offline creates before/while refreshing (ideal toward Android parity).
+        await flushPendingOfflineCreates()
+        
+        let pending = ((try? StorageService.shared.loadPendingOfflineDiveLogs()) ?? [])
+            .filter { ($0.syncedServerDiveLogId ?? "").isEmpty }
+            // Only merge current-user owned pending — ownerless/foreign must not look syncable.
+            .filter { $0.userId.trimmingCharacters(in: .whitespacesAndNewlines) == userId }
+        
         do {
-            diveLogs = try await NetworkService.shared.getDiveLogs(userId: userId)
+            let remote = try await NetworkService.shared.getDiveLogs(userId: userId)
+            diveLogs = Self.mergeRemote(remote, pending: pending)
             calculateStatistics()
             isLoading = false
         } catch {
-            // Try loading from offline storage
-            if let offlineLogs = try? StorageService.shared.loadOfflineDiveLogs() {
-                diveLogs = offlineLogs
-                calculateStatistics()
+            // Merge offline queue into whatever we already have — never replace a full
+            // in-memory list with a tiny offline snapshot (prior wipe bug).
+            let cached = (try? StorageService.shared.loadOfflineDiveLogs()) ?? []
+            let offlineCombined = Self.mergeRemote(cached, pending: pending)
+            if diveLogs.isEmpty {
+                diveLogs = offlineCombined
+            } else {
+                diveLogs = Self.mergeRemote(diveLogs, pending: offlineCombined)
             }
+            calculateStatistics()
             self.error = error
             isLoading = false
         }
     }
-    
-    private func calculateStatistics() {
-        guard !diveLogs.isEmpty else {
-            statistics = DiveStatistics(
-                totalDives: 0,
-                totalBottomTime: 0,
-                deepestDive: 0,
-                longestDive: 0,
-                averageDepth: 0,
-                averageWaterTemperature: nil,
-                averageVisibility: nil,
-                uniqueDiveSitesCount: 0,
-                uniqueDiveCentersCount: 0,
-                favoriteSites: [],
-                diveByMonth: [:],
-                diveByType: [:],
-                milestones: []
-            )
-            return
-        }
-        
-        let totalDives = diveLogs.count
-        let totalBottomTime = diveLogs.reduce(0) { $0 + $1.bottomTime }
-        let deepestDive = diveLogs.map { $0.maxDepth }.max() ?? 0
-        let longestDive = diveLogs.map { $0.bottomTime }.max() ?? 0
-        let averageDepth = diveLogs.map { $0.averageDepth }.reduce(0, +) / Double(diveLogs.count)
-        let waterTemps = diveLogs.compactMap(\.waterTemperature)
-        let visibilities = diveLogs.compactMap(\.visibility)
-        let averageWaterTemperature = waterTemps.isEmpty ? nil : waterTemps.reduce(0, +) / Double(waterTemps.count)
-        let averageVisibility = visibilities.isEmpty ? nil : visibilities.reduce(0, +) / Double(visibilities.count)
-        let uniqueDiveSitesCount = Set(diveLogs.compactMap(\.diveSiteId)).count
-        let uniqueDiveCentersCount = Set(diveLogs.compactMap(\.diveCenterId)).count
-        
-        // Count dives by month
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM"
-        var diveByMonth: [String: Int] = [:]
-        for log in diveLogs {
-            let key = formatter.string(from: log.date)
-            diveByMonth[key, default: 0] += 1
-        }
-        
-        statistics = DiveStatistics(
-            totalDives: totalDives,
-            totalBottomTime: totalBottomTime,
-            deepestDive: deepestDive,
-            longestDive: longestDive,
-            averageDepth: averageDepth,
-            averageWaterTemperature: averageWaterTemperature,
-            averageVisibility: averageVisibility,
-            uniqueDiveSitesCount: uniqueDiveSitesCount,
-            uniqueDiveCentersCount: uniqueDiveCentersCount,
-            favoriteSites: [],
-            diveByMonth: diveByMonth,
-            diveByType: [:],
-            milestones: []
-        )
+
+    /// Upload pending offline creates; surface failures; never silently drop entries.
+    func flushPendingOfflineCreates() async {
+        await OfflineDiveLogSyncMonitor.shared.flushPendingCreates()
     }
 
-    func deleteLog(_ log: DiveLog) {
-        diveLogs.removeAll { $0.id == log.id }
-        calculateStatistics()
-        try? StorageService.shared.saveOfflineDiveLogs(diveLogs)
+    /// Pending fills gaps only — never wipe a full remote list with a tiny offline snapshot.
+    private static func mergeRemote(_ remote: [DiveLog], pending: [DiveLog]) -> [DiveLog] {
+        if pending.isEmpty { return remote }
+        if remote.isEmpty { return pending.sorted { $0.date > $1.date } }
+        var byId: [String: DiveLog] = [:]
+        for log in remote { byId[log.id] = log }
+        for offline in pending where byId[offline.id] == nil {
+            byId[offline.id] = offline
+        }
+        return Array(byId.values).sorted { $0.date > $1.date }
+    }
+    
+    private func calculateStatistics() {
+        statistics = DiveStatistics.computed(from: diveLogs)
+    }
+
+    func deleteLog(_ log: DiveLog) async {
+        error = nil
+        let pendingIds = Set(((try? StorageService.shared.loadPendingOfflineDiveLogs()) ?? []).map(\.id))
+        if pendingIds.contains(log.id) {
+            do {
+                try StorageService.shared.removePendingOfflineDiveLog(id: log.id)
+                try StorageService.shared.removeOfflineDiveLog(id: log.id)
+                diveLogs.removeAll { $0.id == log.id }
+                calculateStatistics()
+            } catch {
+                self.error = error
+            }
+            return
+        }
+        do {
+            try await NetworkService.shared.deleteDiveLog(logId: log.id)
+            diveLogs.removeAll { $0.id == log.id }
+            calculateStatistics()
+            // Explicitly purge this id from offline cache + pending — rewriting the whole
+            // in-memory list with try? can fail silently and let a deleted log resurrect.
+            try StorageService.shared.removeOfflineDiveLog(id: log.id)
+            try StorageService.shared.removePendingOfflineDiveLog(id: log.id)
+            // Drop feed-only retry rows that point at this server dive.
+            let feedOnly = ((try? StorageService.shared.loadPendingOfflineDiveLogs()) ?? [])
+                .filter { $0.syncedServerDiveLogId == log.id }
+            for row in feedOnly {
+                try? StorageService.shared.removePendingOfflineDiveLog(id: row.id)
+            }
+        } catch {
+            self.error = error
+        }
     }
 
     func displayTitle(for log: DiveLog) -> String {
-        if !log.location.name.isEmpty {
-            return log.location.name
-        }
-        let safeNumber = max(log.diveNumber, 1)
-        return "Dive \(safeNumber)"
+        DiveLogTitle.resolve(
+            customTitle: log.title,
+            reefOrSite: log.locationName ?? (log.location.name.isEmpty ? nil : log.location.name),
+            date: log.date,
+            diveNumber: max(log.diveNumber, 1)
+        )
     }
 }

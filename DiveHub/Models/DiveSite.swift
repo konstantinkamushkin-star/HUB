@@ -19,6 +19,11 @@ enum DiveSiteType: String, Codable, CaseIterable {
     case other = "other"
     
     var displayName: String {
+        let localizationService = LocalizationService.shared
+        let localized = localizationService.localizedString(rawValue, table: "explore")
+        if localized != rawValue {
+            return localized
+        }
         switch self {
         case .wreck: return "Wreck"
         case .reef: return "Reef"
@@ -73,6 +78,7 @@ struct DiveSite: Identifiable, Codable, Equatable {
     var marineLife: [String] // e.g., ["Sharks", "Turtles", "Rays"]
     var photos: [String] // URLs
     var videos: [String] // URLs
+    var diveMapUrl: String? // Sketch map of the dive, when a source has one
     var averageRating: Double
     var reviewCount: Int
     var aiSummary: String? // AI-generated summary
@@ -129,7 +135,12 @@ struct DiveSite: Identifiable, Codable, Equatable {
         case diveTypes, difficultyLevel
         case depthMin, depthMax
         case marineLife
+        case photos, photoUrls, photo_urls
+        case videos, videoUrls, video_urls
+        case thumbnailUrl, thumbnail_url
+        case aiSummary, ai_summary
         case averageRating, reviewCount
+        case diveMapUrl, dive_map_url
         case createdAt, updatedAt
     }
     
@@ -207,11 +218,38 @@ struct DiveSite: Identifiable, Codable, Equatable {
         averageDepth = (depthMin + depthMax) / 2
         
         marineLife = try container.decodeIfPresent([String].self, forKey: .marineLife) ?? []
-        photos = []
-        videos = []
+
+        if let decoded = try? container.decodeIfPresent([String].self, forKey: .photos), !decoded.isEmpty {
+            photos = decoded
+        } else if let decoded = try? container.decodeIfPresent([String].self, forKey: .photoUrls), !decoded.isEmpty {
+            photos = decoded
+        } else if let decoded = try? container.decodeIfPresent([String].self, forKey: .photo_urls), !decoded.isEmpty {
+            photos = decoded
+        } else if let thumb = try? container.decodeIfPresent(String.self, forKey: .thumbnailUrl), !thumb.isEmpty {
+            photos = [thumb]
+        } else if let thumb = try? container.decodeIfPresent(String.self, forKey: .thumbnail_url), !thumb.isEmpty {
+            photos = [thumb]
+        } else {
+            photos = []
+        }
+
+        if let decoded = try? container.decodeIfPresent([String].self, forKey: .videos), !decoded.isEmpty {
+            videos = decoded
+        } else if let decoded = try? container.decodeIfPresent([String].self, forKey: .videoUrls) {
+            videos = decoded
+        } else if let decoded = try? container.decodeIfPresent([String].self, forKey: .video_urls) {
+            videos = decoded
+        } else {
+            videos = []
+        }
+
+        diveMapUrl = try container.decodeIfPresent(String.self, forKey: .diveMapUrl)
+            ?? (try? container.decodeIfPresent(String.self, forKey: .dive_map_url)) ?? nil
+
         averageRating = try container.decodeIfPresent(Double.self, forKey: .averageRating) ?? 0
         reviewCount = try container.decodeIfPresent(Int.self, forKey: .reviewCount) ?? 0
-        aiSummary = nil
+        aiSummary = try container.decodeIfPresent(String.self, forKey: .aiSummary)
+            ?? (try? container.decodeIfPresent(String.self, forKey: .ai_summary)) ?? nil
         affiliatedCenters = []
         self.country = country
         visibility = nil
@@ -252,7 +290,7 @@ struct DiveSite: Identifiable, Codable, Equatable {
     }
     
     // Memberwise initializer for manual creation (e.g., in previews)
-    init(id: String, name: String, description: String, location: Location, siteType: DiveSiteType, difficulty: DifficultyLevel, maxDepth: Double, averageDepth: Double, visibility: String? = nil, waterTemp: Double? = nil, current: String? = nil, marineLife: [String] = [], photos: [String] = [], videos: [String] = [], averageRating: Double = 0, reviewCount: Int = 0, aiSummary: String? = nil, affiliatedCenters: [String] = [], country: String = "", createdAt: Date = Date(), updatedAt: Date = Date(), diveTypes: [String]? = nil) {
+    init(id: String, name: String, description: String, location: Location, siteType: DiveSiteType, difficulty: DifficultyLevel, maxDepth: Double, averageDepth: Double, visibility: String? = nil, waterTemp: Double? = nil, current: String? = nil, marineLife: [String] = [], photos: [String] = [], videos: [String] = [], averageRating: Double = 0, reviewCount: Int = 0, aiSummary: String? = nil, affiliatedCenters: [String] = [], country: String = "", createdAt: Date = Date(), updatedAt: Date = Date(), diveTypes: [String]? = nil, diveMapUrl: String? = nil) {
         self.id = id
         self.name = name
         self.description = description
@@ -268,6 +306,7 @@ struct DiveSite: Identifiable, Codable, Equatable {
         self.marineLife = marineLife
         self.photos = photos
         self.videos = videos
+        self.diveMapUrl = diveMapUrl
         self.averageRating = averageRating
         self.reviewCount = reviewCount
         self.aiSummary = aiSummary

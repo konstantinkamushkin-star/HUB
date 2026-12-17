@@ -11,6 +11,17 @@ import CoreLocation
 
 struct EmptyResponse: Codable {}
 
+struct ProcessedMediaDTO: Codable, Identifiable {
+    let id: String
+    let clientId: String
+    let kind: String
+    let source: String
+    let engine: String?
+    let mediaPath: String
+    let thumbnailPath: String?
+    let createdAt: Date
+}
+
 enum FriendRequestError: LocalizedError {
     case alreadyExists
     
@@ -57,6 +68,27 @@ enum NetworkError: LocalizedError {
                 return L.localizedString("noInternetConnection", table: "errors")
             }
             return error.localizedDescription
+        }
+    }
+
+    /// SwiftUI `.task` cancellation and URLSession cancel — not a user-facing failure.
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        if case .unknown(let inner) = error as? NetworkError {
+            return isCancellation(inner)
+        }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    /// HTTP 409 Conflict (e.g. concurrent inventory checkout).
+    static func isConflict(_ error: Error) -> Bool {
+        switch error as? NetworkError {
+        case .serverError(409), .serverErrorWithDetail(409, _):
+            return true
+        default:
+            return false
         }
     }
 
@@ -120,6 +152,13 @@ enum NetworkError: LocalizedError {
             return L.localizedString("serverError", table: "errors")
         }
         let lower = trimmed.lowercased()
+        if lower.contains("oauth_unlink_bad_password") {
+            return L.localizedString("oauthUnlinkBadPassword", table: "errors")
+        }
+        if lower.contains("oauth_unlink_needs_password")
+            || lower.contains("set a password before unlinking") {
+            return L.localizedString("oauthUnlinkNeedsPassword", table: "errors")
+        }
         if lower.contains("invalid email") || lower.contains("invalid password")
             || lower.contains("invalid credentials") {
             return L.localizedString("invalidCredentials", table: "errors")
@@ -130,6 +169,9 @@ enum NetworkError: LocalizedError {
         if lower.contains("too many requests") || lower.contains("throttl") {
             return L.localizedString("tooManyRequests", table: "errors")
         }
+        if lower.contains("file too large") || lower.contains("too large file") {
+            return L.localizedString("fileTooLarge", table: "errors")
+        }
         if lower.contains("email") && (lower.contains("already") || lower.contains("exist")
             || lower.contains("taken") || lower.contains("registered") || lower.contains("duplicate")) {
             return L.localizedString("emailAlreadyExists", table: "errors")
@@ -139,6 +181,15 @@ enum NetworkError: LocalizedError {
         }
         if lower.contains("token expired") || lower.contains("invalid token") {
             return L.localizedString("pleaseSignIn", table: "errors")
+        }
+        if lower.contains("invalid verification code") {
+            return L.localizedString("invalidVerificationCode", table: "errors")
+        }
+        if lower.contains("verification code") && lower.contains("expired") {
+            return L.localizedString("verificationCodeExpired", table: "errors")
+        }
+        if lower.contains("verification code") && lower.contains("not found") {
+            return L.localizedString("verificationCodeNotFound", table: "errors")
         }
         // NestJS 404: "Cannot GET /path" — сбой загрузки.
         if lower.contains("cannot get") {
@@ -172,23 +223,6 @@ struct VideoUnderwaterProcessingProgress: Sendable {
     var estimatedSecondsRemaining: TimeInterval
 }
 
-private enum UnderwaterVisionVideoTimeouts: Sendable {
-    /// Пауза без входящих байт (сервер крутит видео).
-    nonisolated static func requestSeconds() -> TimeInterval { 3600 }
-    /// Весь цикл: upload + обработка + download.
-    nonisolated static func resourceSeconds() -> TimeInterval { 10_800 }
-    /// UVM/FastAPI часто не шлёт заголовки, пока весь MP4 не собран (Sea-Thru/ai по кадрам) — старый короткий watchdog давал ложный «таймаут».
-    nonisolated static func headerStallWaitSeconds(sourceVideoDuration: TimeInterval) -> TimeInterval {
-        let cap = resourceSeconds() - 60
-        return min(cap, max(180, sourceVideoDuration * 120))
-    }
-    /// Редко: заголовок 200 есть, тело не началось (прокси/буфер).
-    nonisolated static func bodyStallWaitSeconds(sourceVideoDuration: TimeInterval) -> TimeInterval {
-        let cap = resourceSeconds() - 60
-        return min(cap, max(300, sourceVideoDuration * 90))
-    }
-}
-
 class NetworkService {
     static let shared = NetworkService()
 
@@ -214,13 +248,14 @@ class NetworkService {
     /// Базовый URL веб-админки (Next `admin-web`), без завершающего `/`. Пусто в UserDefaults → выводится из `baseURL` (`api.*` → `admin.*`).
     static let adminWebBaseURLUserDefaultsKey = "networkServiceAdminWebBaseURL"
     
-    /// По умолчанию (DEBUG и Release) — прод `productionAPIBaseURL`. Свой URL: настройки / `UserDefaults` (`apiBaseURLUserDefaultsKey`), например `http://127.0.0.1:3000` для Nest только на симуляторе.
+    /// По умолчанию — прод `productionAPIBaseURL`. DEBUG: настройки / `UserDefaults` override (симулятор/LAN).
+    /// Release: ignore UserDefaults so a poisoned `networkServiceAPIBaseURL` cannot steal tokens.
     var baseURL: String {
+        #if DEBUG
         let raw = UserDefaults.standard.string(forKey: Self.apiBaseURLUserDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !raw.isEmpty {
             let saved = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
-            #if DEBUG
             #if !targetEnvironment(simulator)
             let lower = saved.lowercased()
             if lower.hasPrefix("http://127.0.0.1") || lower.hasPrefix("http://localhost") {
@@ -231,20 +266,21 @@ class NetworkService {
             #else
             return saved
             #endif
-            #else
-            return saved
-            #endif
         }
+        #endif
         return Self.productionAPIBaseURL
     }
     
     /// База для `WKWebView` с админ-панелью (совпадает с деплоем `admin-web`).
+    /// Release: ignore UserDefaults so a poisoned override cannot open a phishing panel.
     var adminWebBaseURL: String {
+        #if DEBUG
         let raw = UserDefaults.standard.string(forKey: Self.adminWebBaseURLUserDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !raw.isEmpty {
             return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
         }
+        #endif
         return Self.derivedAdminWebBaseURL(fromAPIBase: baseURL)
     }
     
@@ -293,6 +329,11 @@ class NetworkService {
     /// Coalesce concurrent token refreshes (avoids refresh storms).
     /// MainActor isolation serializes access between `await` points — no NSLock.
     private var inFlightRefresh: (id: UUID, task: Task<String, Error>)?
+
+    /// Bumped on login / logout / clear so an in-flight refresh that started
+    /// before sign-out cannot rewrite Keychain (Android `sessionEpoch` parity).
+    private var sessionEpoch: UInt64 = 0
+    private let sessionEpochLock = NSLock()
     
     private init() {
         let configuration = URLSessionConfiguration.default
@@ -318,6 +359,14 @@ class NetworkService {
             return nil
         }
 
+        // Local offline-queue photos (file:// or absolute path under Documents).
+        if path.hasPrefix("file://") {
+            return path
+        }
+        if path.hasPrefix("/") && !path.hasPrefix("/api/") && FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path).absoluteString
+        }
+
         if path.hasPrefix("http://") || path.hasPrefix("https://") {
             return path
         }
@@ -329,12 +378,24 @@ class NetworkService {
         return baseURL + "/" + path
     }
 
+    /// Refresh an expired private or public media signed URL (POST /api/media/resign).
+    /// Prefer `PrivateMediaResign` for image loads; exposed for callers that already hold a URL string.
+    func resignPrivateMediaURL(expiredURL: String) async -> String? {
+        await Task.detached {
+            PrivateMediaResign.resignURL(expiredURL)
+        }.value
+    }
+
     /// Store `/api/media/files/...` in profile/feed/chat payloads instead of absolute URLs.
-    func mediaRelativePath(from urlOrPath: String) -> String {
+    /// Pass `preserveQuery: true` for private signed URLs (`?exp=&sig=&uid=`).
+    func mediaRelativePath(from urlOrPath: String, preserveQuery: Bool = false) -> String {
         let trimmed = urlOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"),
            let url = URL(string: trimmed),
            !url.path.isEmpty {
+            if preserveQuery, let query = url.query, !query.isEmpty {
+                return url.path + "?" + query
+            }
             return url.path
         }
         if trimmed.hasPrefix("/") {
@@ -349,11 +410,32 @@ class NetworkService {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        if let m = obj["message"] as? String, !m.isEmpty { return m }
-        if let arr = obj["message"] as? [String], !arr.isEmpty {
-            return arr.joined(separator: "; ")
+        let reason = (obj["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func withReason(_ message: String) -> String {
+            guard let reason, !reason.isEmpty,
+                  !message.lowercased().contains(reason.lowercased()) else {
+                return message
+            }
+            // Append machine reason so clients can detect e.g. oauth_link_required.
+            return "\(message) (\(reason))"
         }
-        if let detail = obj["detail"] as? String, !detail.isEmpty { return detail }
+        if let m = obj["message"] as? String, !m.isEmpty { return withReason(m) }
+        if let nested = obj["message"] as? [String: Any] {
+            if let m = nested["message"] as? String, !m.isEmpty {
+                let nestedReason = (nested["reason"] as? String) ?? reason
+                if let nestedReason, !nestedReason.isEmpty,
+                   !m.lowercased().contains(nestedReason.lowercased()) {
+                    return "\(m) (\(nestedReason))"
+                }
+                return m
+            }
+            if let r = nested["reason"] as? String, !r.isEmpty { return r }
+        }
+        if let arr = obj["message"] as? [String], !arr.isEmpty {
+            return withReason(arr.joined(separator: "; "))
+        }
+        if let detail = obj["detail"] as? String, !detail.isEmpty { return withReason(detail) }
+        if let reason, !reason.isEmpty { return reason }
         return nil
     }
     
@@ -532,8 +614,9 @@ class NetworkService {
                    !isRefreshEndpoint,
                    getAuthToken() != nil,
                    KeychainService.shared.getRefreshToken() != nil {
+                    let failedAccess = getAuthToken()
                     do {
-                        let newToken = try await refreshAccessToken()
+                        let newToken = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
                         // Retry the original request with new token
                         var retryRequest = URLRequest(url: url)
                         retryRequest.httpMethod = method.rawValue
@@ -547,17 +630,23 @@ class NetworkService {
 
                         let (retryData, retryHttpResponse) = try await sessionDataWithRateLimitRetry(for: retryRequest)
                         guard (200...299).contains(retryHttpResponse.statusCode) else {
-                            if retryHttpResponse.statusCode == 401 {
-                                invalidateSessionAfterFailedAuth()
-                            }
+                            // Post-refresh 401 may be permission/endpoint-specific — do not wipe a
+                            // just-refreshed (or concurrently refreshed) valid session.
                             throw httpFailureError(data: retryData, statusCode: retryHttpResponse.statusCode)
                         }
 
                         let decoder = Self.apiJSONDecoder()
                         return try decoder.decode(T.self, from: retryData)
+                    } catch let error as NetworkError {
+                        throw error
                     } catch {
-                        invalidateSessionAfterFailedAuth()
-                        throw NetworkError.serverError(401)
+                        if NetworkError.isCancellation(error) {
+                            throw CancellationError()
+                        }
+                        if NetworkError.isTransportLikelyNoInternet(error) {
+                            throw NetworkError.networkUnavailable
+                        }
+                        throw error
                     }
                 }
 
@@ -577,6 +666,9 @@ class NetworkService {
         } catch let error as NetworkError {
             throw error
         } catch {
+            if NetworkError.isCancellation(error) {
+                throw CancellationError()
+            }
             #if DEBUG
             print("❌ [NetworkService] Unknown Error: \(error)")
             #endif
@@ -626,11 +718,41 @@ class NetworkService {
     }
     
     func saveAuthTokens(accessToken: String, refreshToken: String) {
+        sessionEpochLock.lock()
+        sessionEpoch &+= 1
+        sessionEpochLock.unlock()
         _ = KeychainService.shared.saveAccessToken(accessToken)
         _ = KeychainService.shared.saveRefreshToken(refreshToken)
     }
+
+    /// Current session generation — capture before refresh HTTP; refuse apply if logout advanced it.
+    func peekSessionEpoch() -> UInt64 {
+        sessionEpochLock.lock()
+        defer { sessionEpochLock.unlock() }
+        return sessionEpoch
+    }
+
+    /// Persist rotated tokens only when `expectedEpoch` still matches (logout/login race guard).
+    @discardableResult
+    func applyRefreshedSession(
+        accessToken: String,
+        refreshToken: String,
+        expectedEpoch: UInt64
+    ) -> Bool {
+        sessionEpochLock.lock()
+        defer { sessionEpochLock.unlock() }
+        guard sessionEpoch == expectedEpoch else { return false }
+        _ = KeychainService.shared.saveAccessToken(accessToken)
+        _ = KeychainService.shared.saveRefreshToken(refreshToken)
+        sessionEpoch &+= 1
+        return true
+    }
     
     func clearAuthTokens() {
+        // Bump epoch before wipe so in-flight refresh applyRefreshedSession bails.
+        sessionEpochLock.lock()
+        sessionEpoch &+= 1
+        sessionEpochLock.unlock()
         KeychainService.shared.clearAllTokens()
     }
 
@@ -638,6 +760,35 @@ class NetworkService {
     private func invalidateSessionAfterFailedAuth() {
         clearAuthTokens()
         NotificationCenter.default.post(name: .diveHubSessionExpired, object: nil)
+    }
+
+    /// After HTTP 401: reuse a token already rotated by a concurrent refresh, or refresh once.
+    /// Session wipe only when refresh itself returns definitive 401/403 and no newer access token appeared.
+    private func resolveAccessTokenAfter401(failedAccessToken: String?) async throws -> String {
+        let failed = failedAccessToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let current = getAuthToken()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !failed.isEmpty, !current.isEmpty, current != failed {
+            return current
+        }
+        guard KeychainService.shared.getRefreshToken() != nil else {
+            throw NetworkError.serverError(401)
+        }
+        do {
+            return try await refreshAccessToken()
+        } catch let error as NetworkError {
+            switch error {
+            case .serverError(401), .serverErrorWithDetail(401, _),
+                 .serverError(403), .serverErrorWithDetail(403, _):
+                let after = getAuthToken()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !failed.isEmpty, !after.isEmpty, after != failed {
+                    return after
+                }
+                invalidateSessionAfterFailedAuth()
+            default:
+                break
+            }
+            throw error
+        }
     }
     
     func refreshAccessToken() async throws -> String {
@@ -663,7 +814,13 @@ class NetworkService {
 
     /// Direct refresh call — never goes through `request`'s 401→refresh path (avoids recursion).
     private func performTokenRefresh() async throws -> String {
+        // Capture epoch + refresh tip together so logout mid-flight cannot resurrect.
+        let epochBeforeRefresh = peekSessionEpoch()
         guard let refreshToken = KeychainService.shared.getRefreshToken() else {
+            throw NetworkError.serverError(401)
+        }
+        // Logout may have raced between peek and Keychain read.
+        if peekSessionEpoch() != epochBeforeRefresh {
             throw NetworkError.serverError(401)
         }
 
@@ -682,7 +839,14 @@ class NetworkService {
             body: RefreshRequest(refreshToken: refreshToken),
             allowsAuthRetry: false
         )
-        saveAuthTokens(accessToken: response.accessToken, refreshToken: response.refreshToken)
+        guard applyRefreshedSession(
+            accessToken: response.accessToken,
+            refreshToken: response.refreshToken,
+            expectedEpoch: epochBeforeRefresh
+        ) else {
+            // Signed out (or re-logged in) while refresh was in flight — do not resurrect tip.
+            throw NetworkError.serverError(401)
+        }
         return response.accessToken
     }
     
@@ -786,6 +950,40 @@ extension NetworkService {
         let total: Int
         let page: Int
         let limit: Int
+    }
+
+    struct DiveCentersExploreEnvelope: Codable {
+        let success: Bool
+        let data: [DiveCenter]
+        let total: Int
+        let page: Int
+        let limit: Int
+    }
+
+    struct ShopsExploreEnvelope: Codable {
+        let success: Bool
+        let data: [Shop]
+        let total: Int
+        let page: Int
+        let limit: Int
+    }
+
+    private static func exploreSortParam(_ sortOption: ExploreSortOption) -> String {
+        switch sortOption {
+        case .distance: return "distance"
+        case .rating: return "rating"
+        case .name: return "name"
+        case .reviewCount: return "reviews"
+        }
+    }
+
+    private static func encodedQueryString(_ items: [URLQueryItem]) -> String {
+        items.compactMap { item -> String? in
+            guard let value = item.value else { return nil }
+            let encodedName = item.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.name
+            let encodedValue = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+            return "\(encodedName)=\(encodedValue)"
+        }.joined(separator: "&")
     }
 
     func getDiveSitesExplorePage(
@@ -904,8 +1102,12 @@ extension NetworkService {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty {
             batch = batch.filter { site in
-                site.displayName.localizedCaseInsensitiveContains(q)
-                    || site.description.localizedCaseInsensitiveContains(q)
+                ExploreSearchMatching.matches(
+                    name: site.displayName,
+                    description: site.description,
+                    country: site.country,
+                    query: q
+                )
             }
         }
         let sorted = Self.sortedDiveSitesForExploreFallback(batch, sortOption: sortOption, userLocation: userLocation)
@@ -924,6 +1126,45 @@ extension NetworkService {
         case .serverError(let code): return code == 404
         case .serverErrorWithDetail(let code, _): return code == 404
         default: return false
+        }
+    }
+
+    /// `/explore` missing on prod is routed as `GET :id` → invalid UUID → 400/404/500.
+    private static func isCatalogExploreUnavailable(_ error: Error) -> Bool {
+        guard let ne = error as? NetworkError else { return false }
+        switch ne {
+        case .serverError(let code): return code == 400 || code == 404 || code == 500
+        case .serverErrorWithDetail(let code, _): return code == 400 || code == 404 || code == 500
+        default: return false
+        }
+    }
+
+    private static func sortedCatalogItemsForExploreFallback<T>(
+        _ items: [T],
+        sortOption: ExploreSortOption,
+        userLocation: CLLocation?,
+        latitude: (T) -> Double,
+        longitude: (T) -> Double,
+        rating: (T) -> Double,
+        name: (T) -> String,
+        reviewCount: (T) -> Int
+    ) -> [T] {
+        switch sortOption {
+        case .distance:
+            guard let u = userLocation else {
+                return items.sorted { rating($0) > rating($1) }
+            }
+            return items.sorted { a, b in
+                let la = CLLocation(latitude: latitude(a), longitude: longitude(a))
+                let lb = CLLocation(latitude: latitude(b), longitude: longitude(b))
+                return u.distance(from: la) < u.distance(from: lb)
+            }
+        case .rating:
+            return items.sorted { rating($0) > rating($1) }
+        case .name:
+            return items.sorted { name($0).localizedCaseInsensitiveCompare(name($1)) == .orderedAscending }
+        case .reviewCount:
+            return items.sorted { reviewCount($0) > reviewCount($1) }
         }
     }
 
@@ -1257,6 +1498,11 @@ extension NetworkService {
         }
         return response.data
     }
+
+    /// Public rental catalog for booking (`GET /api/v1/dive-centers/:id/rental-gear`).
+    func getDiveCenterRentalGear(centerId: String) async throws -> [DiveCenterRentalGear] {
+        try await request(endpoint: "/api/v1/dive-centers/\(centerId)/rental-gear")
+    }
     
     // MARK: - Geo Search API for Dive Centers (New optimized endpoints)
     
@@ -1335,6 +1581,9 @@ extension NetworkService {
             if let minRating = filters.minRating {
                 queryItems.append(URLQueryItem(name: "min_rating", value: String(minRating)))
             }
+            if let country = filters.country, !country.isEmpty {
+                queryItems.append(URLQueryItem(name: "country", value: country))
+            }
         }
         
         // Build query string
@@ -1387,13 +1636,139 @@ extension NetworkService {
         return response.data
     }
 
+    /// Paginated explore list (`GET /api/v1/dive-centers/explore`).
+    func getDiveCentersExplorePage(
+        filters: DiveCenterFilters,
+        searchQuery: String,
+        page: Int,
+        limit: Int,
+        sortOption: ExploreSortOption,
+        userLocation: CLLocation?
+    ) async throws -> (centers: [DiveCenter], total: Int) {
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "page", value: String(max(1, page))),
+            URLQueryItem(name: "limit", value: String(min(100, max(1, limit)))),
+            URLQueryItem(name: "sort", value: Self.exploreSortParam(sortOption)),
+        ]
+        if sortOption == .distance, let u = userLocation {
+            queryItems.append(URLQueryItem(name: "userLat", value: String(u.coordinate.latitude)))
+            queryItems.append(URLQueryItem(name: "userLng", value: String(u.coordinate.longitude)))
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            queryItems.append(URLQueryItem(name: "q", value: q))
+        }
+        if let country = filters.country, !country.isEmpty {
+            queryItems.append(URLQueryItem(name: "country", value: country))
+        }
+        if let city = filters.city, !city.isEmpty {
+            queryItems.append(URLQueryItem(name: "city", value: city))
+        }
+        if let minRating = filters.minRating, minRating > 0 {
+            queryItems.append(URLQueryItem(name: "minRating", value: String(minRating)))
+        }
+        if let agency = filters.certificationAgency, !agency.isEmpty {
+            queryItems.append(URLQueryItem(name: "certificationAgency", value: agency))
+        }
+        do {
+            let envelope: DiveCentersExploreEnvelope = try await request(
+                endpoint: "/api/v1/dive-centers/explore?\(Self.encodedQueryString(queryItems))"
+            )
+            return (envelope.data, envelope.total)
+        } catch {
+            if NetworkError.isCancellation(error) { throw error }
+            // Prod may not have /explore yet: GET :id?id=explore → invalid UUID → 500.
+            guard Self.isCatalogExploreUnavailable(error) else { throw error }
+            return try await exploreFallbackDiveCentersPage(
+                filters: filters,
+                searchQuery: searchQuery,
+                page: page,
+                limit: limit,
+                sortOption: sortOption,
+                userLocation: userLocation
+            )
+        }
+    }
+
+    private func exploreFallbackDiveCentersPage(
+        filters: DiveCenterFilters,
+        searchQuery: String,
+        page: Int,
+        limit: Int,
+        sortOption: ExploreSortOption,
+        userLocation: CLLocation?
+    ) async throws -> (centers: [DiveCenter], total: Int) {
+        let safeLimit = min(100, max(1, limit))
+        let safePage = max(1, page)
+        var batch = try await getPopularDiveCenters(
+            country: filters.country,
+            limit: 100
+        )
+        if let city = filters.city?.trimmingCharacters(in: .whitespacesAndNewlines), !city.isEmpty {
+            batch = batch.filter { $0.location.city.localizedCaseInsensitiveContains(city) }
+        }
+        if let minRating = filters.minRating, minRating > 0 {
+            batch = batch.filter { $0.averageRating >= minRating }
+        }
+        if let agency = filters.certificationAgency, !agency.isEmpty {
+            batch = batch.filter {
+                $0.certificationAgency?.localizedCaseInsensitiveContains(agency) == true
+            }
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            batch = batch.filter { center in
+                ExploreSearchMatching.matches(
+                    name: center.name,
+                    description: center.description,
+                    city: center.location.city,
+                    country: center.location.country,
+                    query: q
+                )
+            }
+        }
+        batch = Self.sortedCatalogItemsForExploreFallback(
+            batch,
+            sortOption: sortOption,
+            userLocation: userLocation,
+            latitude: { $0.location.latitude },
+            longitude: { $0.location.longitude },
+            rating: { $0.averageRating },
+            name: { $0.name },
+            reviewCount: { $0.reviewCount }
+        )
+        let start = (safePage - 1) * safeLimit
+        guard start < batch.count else { return ([], batch.count) }
+        let end = min(start + safeLimit, batch.count)
+        return (Array(batch[start..<end]), batch.count)
+    }
+
     // MARK: - Shops (separate entity from dive centers)
 
     /// Popular shops for Explore when location is unavailable.
-    func getPopularShops(limit: Int = 20) async throws -> [Shop] {
+    func getPopularShops(
+        limit: Int = 20,
+        country: String? = nil,
+        city: String? = nil
+    ) async throws -> [Shop] {
         var endpoint = "/api/v1/shops/popular"
-        let lim = min(max(limit, 1), 100)
-        endpoint += "?limit=\(lim)"
+        let lim = min(max(limit, 1), 200)
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: String(lim))
+        ]
+        if let country, !country.isEmpty {
+            queryItems.append(URLQueryItem(name: "country", value: country))
+        }
+        if let city, !city.isEmpty {
+            queryItems.append(URLQueryItem(name: "city", value: city))
+        }
+        let queryString = queryItems.compactMap { item -> String? in
+            guard let value = item.value else { return nil }
+            let encodedName = item.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.name
+            let encodedValue = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+            return "\(encodedName)=\(encodedValue)"
+        }.joined(separator: "&")
+        endpoint = "\(endpoint)?\(queryString)"
 
         struct PopularResponse: Codable {
             let success: Bool
@@ -1401,6 +1776,152 @@ extension NetworkService {
         }
 
         let response: PopularResponse = try await request(endpoint: endpoint)
+        return response.data
+    }
+
+    /// Paginated explore list (`GET /api/v1/shops/explore`).
+    func getShopsExplorePage(
+        filters: ShopFilters,
+        searchQuery: String,
+        page: Int,
+        limit: Int,
+        sortOption: ExploreSortOption,
+        userLocation: CLLocation?
+    ) async throws -> (shops: [Shop], total: Int) {
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "page", value: String(max(1, page))),
+            URLQueryItem(name: "limit", value: String(min(100, max(1, limit)))),
+            URLQueryItem(name: "sort", value: Self.exploreSortParam(sortOption)),
+        ]
+        if sortOption == .distance, let u = userLocation {
+            queryItems.append(URLQueryItem(name: "userLat", value: String(u.coordinate.latitude)))
+            queryItems.append(URLQueryItem(name: "userLng", value: String(u.coordinate.longitude)))
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            queryItems.append(URLQueryItem(name: "q", value: q))
+        }
+        if let country = filters.country, !country.isEmpty {
+            queryItems.append(URLQueryItem(name: "country", value: country))
+        }
+        if let region = filters.region, !region.isEmpty {
+            queryItems.append(URLQueryItem(name: "region", value: region))
+        }
+        if let shopType = filters.shopType {
+            queryItems.append(URLQueryItem(name: "type", value: shopType.rawValue))
+        }
+        if let serviceAvailable = filters.serviceAvailable {
+            queryItems.append(URLQueryItem(name: "serviceAvailable", value: serviceAvailable ? "true" : "false"))
+        }
+        if let minRating = filters.minRating, minRating > 0 {
+            queryItems.append(URLQueryItem(name: "minRating", value: String(minRating)))
+        }
+        do {
+            let envelope: ShopsExploreEnvelope = try await request(
+                endpoint: "/api/v1/shops/explore?\(Self.encodedQueryString(queryItems))"
+            )
+            return (envelope.data, envelope.total)
+        } catch {
+            if NetworkError.isCancellation(error) { throw error }
+            guard Self.isCatalogExploreUnavailable(error) else { throw error }
+            return try await exploreFallbackShopsPage(
+                filters: filters,
+                searchQuery: searchQuery,
+                page: page,
+                limit: limit,
+                sortOption: sortOption,
+                userLocation: userLocation
+            )
+        }
+    }
+
+    private func exploreFallbackShopsPage(
+        filters: ShopFilters,
+        searchQuery: String,
+        page: Int,
+        limit: Int,
+        sortOption: ExploreSortOption,
+        userLocation: CLLocation?
+    ) async throws -> (shops: [Shop], total: Int) {
+        let safeLimit = min(100, max(1, limit))
+        let safePage = max(1, page)
+        var batch = try await getPopularShops(
+            limit: 100,
+            country: filters.country,
+            city: filters.region
+        )
+        if let shopType = filters.shopType {
+            batch = batch.filter { $0.type == shopType }
+        }
+        if let serviceAvailable = filters.serviceAvailable {
+            batch = batch.filter { $0.serviceAvailable == serviceAvailable }
+        }
+        if let minRating = filters.minRating, minRating > 0 {
+            batch = batch.filter { $0.averageRating >= minRating }
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            batch = batch.filter { shop in
+                let brands = shop.brands.joined(separator: " ")
+                return ExploreSearchMatching.matches(
+                    name: shop.name,
+                    description: shop.description,
+                    city: shop.location.city,
+                    country: shop.location.country,
+                    query: q
+                ) || (!brands.isEmpty && q.count >= 3 && brands.localizedCaseInsensitiveContains(q))
+            }
+        }
+        batch = Self.sortedCatalogItemsForExploreFallback(
+            batch,
+            sortOption: sortOption,
+            userLocation: userLocation,
+            latitude: { $0.location.latitude },
+            longitude: { $0.location.longitude },
+            rating: { $0.averageRating },
+            name: { $0.name },
+            reviewCount: { $0.reviewCount }
+        )
+        let start = (safePage - 1) * safeLimit
+        guard start < batch.count else { return ([], batch.count) }
+        let end = min(start + safeLimit, batch.count)
+        return (Array(batch[start..<end]), batch.count)
+    }
+
+    /// Search shops within a bounding box (for map view).
+    func searchShopsInBounds(
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+        filters: ShopFilters? = nil,
+        limit: Int = 500
+    ) async throws -> [Shop] {
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "north", value: String(north)),
+            URLQueryItem(name: "south", value: String(south)),
+            URLQueryItem(name: "east", value: String(east)),
+            URLQueryItem(name: "west", value: String(west)),
+            URLQueryItem(name: "limit", value: String(min(limit, 500))),
+        ]
+        if let filters {
+            if let shopType = filters.shopType {
+                queryItems.append(URLQueryItem(name: "type", value: shopType.rawValue))
+            }
+            if let country = filters.country, !country.isEmpty {
+                queryItems.append(URLQueryItem(name: "country", value: country))
+            }
+            if let region = filters.region, !region.isEmpty {
+                queryItems.append(URLQueryItem(name: "city", value: region))
+            }
+        }
+        struct MapSearchResponse: Codable {
+            let success: Bool
+            let data: [Shop]
+        }
+        let response: MapSearchResponse = try await request(
+            endpoint: "/api/v1/shops/map?\(Self.encodedQueryString(queryItems))"
+        )
         return response.data
     }
 
@@ -1412,6 +1933,8 @@ extension NetworkService {
         type: ShopType? = nil,
         serviceAvailable: Bool? = nil,
         search: String? = nil,
+        country: String? = nil,
+        city: String? = nil,
         limit: Int = 50,
         cursor: String? = nil
     ) async throws -> ShopSearchResult {
@@ -1434,6 +1957,12 @@ extension NetworkService {
         if let search, !search.isEmpty {
             queryItems.append(URLQueryItem(name: "search", value: search))
         }
+        if let country, !country.isEmpty {
+            queryItems.append(URLQueryItem(name: "country", value: country))
+        }
+        if let city, !city.isEmpty {
+            queryItems.append(URLQueryItem(name: "city", value: city))
+        }
         let queryString = queryItems.compactMap { item -> String? in
             guard let value = item.value else { return nil }
             let encodedName = item.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.name
@@ -1453,6 +1982,81 @@ extension NetworkService {
         guard response.success else {
             throw NetworkError.serverError(404)
         }
+        return response.data
+    }
+
+    // MARK: - Shop commerce (products / orders)
+
+    struct ShopProductDTO: Identifiable, Codable, Equatable {
+        let id: String
+        var shopId: String?
+        var name: String
+        var price: Double
+        var stock: Int
+        var status: String
+        var updatedAt: Date?
+    }
+
+    struct ShopOrderDTO: Identifiable, Codable, Equatable {
+        let id: String
+        var shopId: String?
+        var customerName: String
+        var itemCount: Int
+        var total: Double
+        var status: String
+        var createdAt: Date?
+    }
+
+    struct ShopProductUpsertBody: Codable {
+        var id: String?
+        var shopId: String?
+        var name: String
+        var price: Double
+        var stock: Int
+        var status: String
+        var updatedAt: String?
+    }
+
+    /// `GET /api/v1/shops/:shopId/products` — shop-owner product list.
+    func listShopProducts(shopId: String) async throws -> [ShopProductDTO] {
+        struct Envelope: Codable {
+            let success: Bool
+            let data: [ShopProductDTO]
+        }
+        let response: Envelope = try await request(
+            endpoint: "/api/v1/shops/\(shopId)/products",
+            method: .get
+        )
+        return response.data
+    }
+
+    /// `POST /api/v1/shops/:shopId/products` — create or update a product.
+    func saveShopProduct(shopId: String, body: ShopProductUpsertBody) async throws -> ShopProductDTO {
+        struct Envelope: Codable {
+            let success: Bool
+            let data: ShopProductDTO?
+        }
+        let response: Envelope = try await request(
+            endpoint: "/api/v1/shops/\(shopId)/products",
+            method: .post,
+            body: body
+        )
+        guard response.success, let data = response.data else {
+            throw NetworkError.serverErrorWithDetail(500, "Shop product save returned no data")
+        }
+        return data
+    }
+
+    /// `GET /api/v1/shops/:shopId/orders` — shop-owner order list.
+    func listShopOrders(shopId: String) async throws -> [ShopOrderDTO] {
+        struct Envelope: Codable {
+            let success: Bool
+            let data: [ShopOrderDTO]
+        }
+        let response: Envelope = try await request(
+            endpoint: "/api/v1/shops/\(shopId)/orders",
+            method: .get
+        )
         return response.data
     }
     
@@ -1476,6 +2080,102 @@ extension NetworkService {
     func createBooking(_ booking: Booking) async throws -> Booking {
         return try await request(endpoint: "/api/bookings", method: .post, body: booking)
     }
+
+    struct ReclaimPaymentIntentBody: Codable {
+        let paymentIntentId: String
+    }
+
+    /// `POST /api/bookings/reclaim-payment-intent` — after Stripe confirm, if booking create never ran.
+    func reclaimPaymentIntent(_ paymentIntentId: String) async throws -> Booking {
+        let pi = paymentIntentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await request(
+            endpoint: "/api/bookings/reclaim-payment-intent",
+            method: .post,
+            body: ReclaimPaymentIntentBody(paymentIntentId: pi)
+        )
+    }
+
+    struct CancelPaymentIntentBody: Codable {
+        let paymentIntentId: String
+    }
+
+    struct CancelPaymentIntentResult: Codable {
+        let canceled: Bool?
+        let status: String?
+    }
+
+    /// `POST /api/bookings/cancel-payment-intent` — best-effort unpaid PI cancel after PaymentSheet dismiss.
+    @discardableResult
+    func cancelBookingPaymentIntent(_ paymentIntentId: String) async throws -> CancelPaymentIntentResult {
+        let pi = paymentIntentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await request(
+            endpoint: "/api/bookings/cancel-payment-intent",
+            method: .post,
+            body: CancelPaymentIntentBody(paymentIntentId: pi)
+        )
+    }
+
+    struct CreateBookingPaymentIntentBody: Codable {
+        let diveCenterId: String
+        /// Optional client estimate — server rejects on mismatch; never charged as-is.
+        let amount: Double?
+        let currency: String?
+        let serviceId: String?
+        let courseId: String?
+        let tripId: String?
+        let participantsCount: Int?
+        let days: Int?
+        /// ISO date/datetime for orphan reclaim (avoids provisional server dates).
+        let bookingDate: String?
+        let bookingDateEnd: String?
+        let needsEquipmentRental: Bool?
+        let needsPrivateInstructor: Bool?
+        let participantIsDiving: [Bool]?
+        let gearItemIds: [String]?
+        let priceOptionId: String?
+    }
+
+    /// `POST /api/bookings/payment-intent` — server prices from DB (`STRIPE_SECRET_KEY`).
+    func createBookingPaymentIntent(
+        diveCenterId: String,
+        amount: Double? = nil,
+        currency: String? = nil,
+        serviceId: String? = nil,
+        courseId: String? = nil,
+        tripId: String? = nil,
+        participantsCount: Int? = nil,
+        days: Int? = nil,
+        bookingDate: String? = nil,
+        bookingDateEnd: String? = nil,
+        needsEquipmentRental: Bool? = nil,
+        needsPrivateInstructor: Bool? = nil,
+        participantIsDiving: [Bool]? = nil,
+        gearItemIds: [String]? = nil,
+        priceOptionId: String? = nil
+    ) async throws -> StripePaymentIntentResult {
+        let body = CreateBookingPaymentIntentBody(
+            diveCenterId: diveCenterId,
+            amount: amount,
+            currency: currency,
+            serviceId: serviceId,
+            courseId: courseId,
+            tripId: tripId,
+            participantsCount: participantsCount,
+            days: days,
+            bookingDate: bookingDate,
+            bookingDateEnd: bookingDateEnd,
+            needsEquipmentRental: needsEquipmentRental,
+            needsPrivateInstructor: needsPrivateInstructor,
+            participantIsDiving: participantIsDiving,
+            gearItemIds: gearItemIds,
+            priceOptionId: priceOptionId
+        )
+        return try await request(
+            endpoint: "/api/bookings/payment-intent",
+            method: .post,
+            body: body
+        )
+    }
     
     func getBookings(userId: String? = nil) async throws -> [Booking] {
         var endpoint = "/api/bookings"
@@ -1493,6 +2193,8 @@ extension NetworkService {
         let country: String?
         let title: String?
         let locationName: String?
+        let latitude: Double?
+        let longitude: Double?
         let date: String // ISO date string
         let startTime: String?
         let endTime: String?
@@ -1508,6 +2210,8 @@ extension NetworkService {
         let videoUrls: [String]?
         let fishSpecies: [String]?
         let isPublished: Bool?
+        /// Client UUID for idempotent create (offline flush / timeout retries).
+        let clientRequestId: String?
     }
     
     func createDiveLog(_ log: DiveLog) async throws -> DiveLog {// Convert DiveLog to CreateDiveLogRequest DTO
@@ -1577,6 +2281,9 @@ extension NetworkService {
             diveNumber: max(log.diveNumber, 1)
         )
         
+        let lat = log.location.latitude
+        let lng = log.location.longitude
+        let hasCoords = !(lat == 0 && lng == 0)
         let request = CreateDiveLogRequest(
             diveSiteId: log.diveSiteId,
             diveCenterId: log.diveCenterId,
@@ -1590,6 +2297,8 @@ extension NetworkService {
             },
             title: resolvedTitle,
             locationName: locationLabel,
+            latitude: hasCoords ? lat : nil,
+            longitude: hasCoords ? lng : nil,
             date: dateFormatter.string(from: log.date),
             startTime: startTime,
             endTime: endTime,
@@ -1604,7 +2313,8 @@ extension NetworkService {
             photoUrls: log.photos.isEmpty ? nil : log.photos,
             videoUrls: log.videos.isEmpty ? nil : log.videos,
             fishSpecies: log.fishSpecies.isEmpty ? nil : log.fishSpecies,
-            isPublished: log.isPublished
+            isPublished: log.isPublished,
+            clientRequestId: log.id
         )
         do {
             let result: DiveLog = try await self.request(endpoint: "/api/dive-logs", method: .post, body: request)
@@ -1616,6 +2326,17 @@ extension NetworkService {
     
     func getDiveLogs(userId: String) async throws -> [DiveLog] {
         return try await request(endpoint: "/api/dive-logs?userId=\(userId)")
+    }
+
+    func deleteDiveLog(logId: String) async throws {
+        do {
+            let _: EmptyResponse = try await request(
+                endpoint: "/api/dive-logs/\(logId)",
+                method: .delete
+            )
+        } catch NetworkError.decodingError {
+            // Nest returns 204 No Content (empty body).
+        }
     }
 
     func getMyAchievements() async throws -> AchievementsSyncResponse {
@@ -1720,6 +2441,10 @@ extension NetworkService {
         
         return try await self.request(endpoint: "/api/feed/posts", method: .post, body: request)
     }
+
+    func deleteFeedPost(postId: String) async throws {
+        let _: EmptyResponse = try await request(endpoint: "/api/feed/posts/\(postId)", method: .delete)
+    }
     
     func togglePostLike(postId: String) async throws -> FeedPost {
         return try await request(endpoint: "/api/feed/posts/\(postId)/like", method: .post)
@@ -1747,6 +2472,27 @@ extension NetworkService {
         return try await request(endpoint: "/api/feed/profile/\(userId)/posts?\(q)")
     }
     
+    // MARK: - Notifications (inbox)
+
+    func getNotifications() async throws -> [AppNotification] {
+        let page = try await getNotificationsPage()
+        return page.notifications
+    }
+
+    /// Full unread total (may exceed the returned page size of 200).
+    func getNotificationsPage() async throws -> (notifications: [AppNotification], unreadTotal: Int) {
+        struct NotificationsResponse: Codable {
+            let notifications: [AppNotification]
+            let unreadTotal: Int?
+        }
+        let response: NotificationsResponse = try await request(
+            endpoint: "/api/notifications",
+            method: .get
+        )
+        let total = response.unreadTotal ?? response.notifications.filter { !$0.isRead }.count
+        return (response.notifications, total)
+    }
+
     // MARK: - Chat API
     
     func getChatConversations() async throws -> [ChatConversation] {
@@ -1846,29 +2592,126 @@ extension NetworkService {
             metadata: metadata
         )
         struct SupportTicketCreateResponse: Codable { let success: Bool? }
-        let _: SupportTicketCreateResponse = try await request(
+        let res: SupportTicketCreateResponse = try await request(
             endpoint: "/api/support/tickets",
             method: .post,
             body: b
         )
+        // Backend returns `{ success: true, data }` — do not treat `success: false` as sent.
+        if res.success == false {
+            throw NetworkError.serverErrorWithDetail(500, "Support ticket was not accepted")
+        }
     }
     
-    /// Returns absolute URL for use in posts / chat attachments.
-    func uploadMediaImage(_ imageData: Data, fileName: String = "photo.jpg") async throws -> String {
-        try await performMediaUpload(data: imageData, fileName: fileName, mimeType: "image/jpeg", allowAuthRetry: true)
+    /// Returns media path for posts / logbook (public) or chat (`visibility: "private"`).
+    /// Pass `purpose: "chat"` + `conversationId` so chat bytes land under
+    /// `user-media/chat/` immediately (cid+JWT), not flat HMAC-only until send.
+    func uploadMediaImage(
+        _ imageData: Data,
+        fileName: String = "photo.jpg",
+        visibility: String? = nil,
+        purpose: String? = nil,
+        conversationId: String? = nil
+    ) async throws -> String {
+        try await performMediaUpload(
+            data: imageData,
+            fileName: fileName,
+            mimeType: "image/jpeg",
+            allowAuthRetry: true,
+            visibility: visibility,
+            purpose: purpose,
+            conversationId: conversationId
+        )
     }
 
-    func uploadMediaVideo(_ videoData: Data, fileName: String = "video.mp4") async throws -> String {
+    func uploadMediaVideo(
+        _ videoData: Data,
+        fileName: String = "video.mp4",
+        visibility: String? = nil,
+        purpose: String? = nil,
+        conversationId: String? = nil
+    ) async throws -> String {
         let ext = (fileName as NSString).pathExtension.lowercased()
         let mimeType = ext == "mov" ? "video/quicktime" : "video/mp4"
-        return try await performMediaUpload(data: videoData, fileName: fileName, mimeType: mimeType, allowAuthRetry: true)
+        return try await performMediaUpload(
+            data: videoData,
+            fileName: fileName,
+            mimeType: mimeType,
+            allowAuthRetry: true,
+            visibility: visibility,
+            purpose: purpose,
+            conversationId: conversationId
+        )
+    }
+
+    /// AAC/M4A voice note upload (parity with Android chat voice multipart).
+    func uploadMediaAudio(
+        _ audioData: Data,
+        fileName: String = "voice.m4a",
+        visibility: String? = nil,
+        purpose: String? = nil,
+        conversationId: String? = nil
+    ) async throws -> String {
+        try await performMediaUpload(
+            data: audioData,
+            fileName: fileName,
+            mimeType: "audio/mp4",
+            allowAuthRetry: true,
+            visibility: visibility,
+            purpose: purpose,
+            conversationId: conversationId
+        )
+    }
+
+    func listProcessedMedia() async throws -> [ProcessedMediaDTO] {
+        try await request(endpoint: "/api/processed-media", method: .get)
+    }
+
+    func registerProcessedMedia(
+        clientId: String,
+        kind: String,
+        source: String,
+        engine: String?,
+        mediaPath: String,
+        thumbnailPath: String?
+    ) async throws -> ProcessedMediaDTO {
+        struct Body: Encodable {
+            let clientId: String
+            let kind: String
+            let source: String
+            let engine: String?
+            let mediaPath: String
+            let thumbnailPath: String?
+        }
+        return try await request(
+            endpoint: "/api/processed-media",
+            method: .post,
+            body: Body(
+                clientId: clientId,
+                kind: kind,
+                source: source,
+                engine: engine,
+                mediaPath: mediaPath,
+                thumbnailPath: thumbnailPath
+            )
+        )
+    }
+
+    func deleteProcessedMedia(id: String) async throws {
+        let _: EmptyResponse = try await request(
+            endpoint: "/api/processed-media/\(id)",
+            method: .delete
+        )
     }
 
     private func performMediaUpload(
         data: Data,
         fileName: String,
         mimeType: String,
-        allowAuthRetry: Bool
+        allowAuthRetry: Bool,
+        visibility: String? = nil,
+        purpose: String? = nil,
+        conversationId: String? = nil
     ) async throws -> String {
         guard let url = URL(string: baseURL + "/api/media/upload") else {
             throw NetworkError.invalidURL
@@ -1879,7 +2722,23 @@ extension NetworkService {
         body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
         body.append(data)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        body.append("\r\n".data(using: .utf8)!)
+        if let visibility, !visibility.isEmpty {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"visibility\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(visibility)\r\n".data(using: .utf8)!)
+        }
+        if let purpose, !purpose.isEmpty {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"purpose\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(purpose)\r\n".data(using: .utf8)!)
+        }
+        if let conversationId, !conversationId.isEmpty {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"conversationId\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(conversationId)\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -1891,24 +2750,30 @@ extension NetworkService {
 
         let (responseData, http) = try await sessionDataWithRateLimitRetry(for: request)
         if http.statusCode == 401, allowAuthRetry {
-            do {
-                _ = try await refreshAccessToken()
-                return try await performMediaUpload(
-                    data: data,
-                    fileName: fileName,
-                    mimeType: mimeType,
-                    allowAuthRetry: false
-                )
-            } catch {
-                invalidateSessionAfterFailedAuth()
-                throw NetworkError.serverError(401)
-            }
+            let failedAccess = getAuthToken()
+            _ = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
+            return try await performMediaUpload(
+                data: data,
+                fileName: fileName,
+                mimeType: mimeType,
+                allowAuthRetry: false,
+                visibility: visibility,
+                purpose: purpose,
+                conversationId: conversationId
+            )
         }
         guard (200...299).contains(http.statusCode) else {
             throw httpFailureError(data: responseData, statusCode: http.statusCode)
         }
         let decoded = try JSONDecoder().decode(MediaUploadResponse.self, from: responseData)
-        let path = decoded.url.isEmpty ? decoded.path : decoded.url
+        // Private drafts (certs / contributions) must keep ?exp=&sig=&uid= so the
+        // API can prove ownership on attach. Public feed stores unsigned canonical path.
+        let isPrivate = visibility?.lowercased() == "private"
+        if isPrivate {
+            let signed = decoded.url.isEmpty ? decoded.path : decoded.url
+            return mediaRelativePath(from: signed, preserveQuery: true)
+        }
+        let path = decoded.path.isEmpty ? decoded.url : decoded.path
         return mediaRelativePath(from: path)
     }
 
@@ -1924,21 +2789,37 @@ extension NetworkService {
         struct Body: Codable {
             let token: String
             let platform: String
+            let confirmReplace: Bool?
         }
-        _ = try await request(
-            endpoint: "/api/users/me/push-token",
-            method: .post,
-            body: Body(token: token, platform: "ios")
-        ) as EmptyResponse
+        do {
+            _ = try await request(
+                endpoint: "/api/users/me/push-token",
+                method: .post,
+                body: Body(token: token, platform: "ios", confirmReplace: nil)
+            ) as EmptyResponse
+        } catch let error where NetworkError.isConflict(error) {
+            // Account switch on same handset — confirm reclaim of recently-active binding.
+            _ = try await request(
+                endpoint: "/api/users/me/push-token",
+                method: .post,
+                body: Body(token: token, platform: "ios", confirmReplace: true)
+            ) as EmptyResponse
+        }
     }
     
+    struct DiveSiteContributionSubmitResult {
+        let chatConversationId: String?
+        let chatWarning: String?
+    }
+
     /// Suggest a dive site fix or a new site (pending admin approval).
+    @discardableResult
     func submitDiveSiteContribution(
         type: String,
         diveSiteId: String?,
         message: String?,
         proposedData: [String: Any]
-    ) async throws {
+    ) async throws -> DiveSiteContributionSubmitResult {
         var body: [String: Any] = [
             "type": type,
             "proposedData": proposedData,
@@ -1962,39 +2843,120 @@ extension NetworkService {
         let (data, http) = try await sessionDataWithRateLimitRetry(for: req)
         guard (200...299).contains(http.statusCode) else {
             if http.statusCode == 401, getAuthToken() != nil, KeychainService.shared.getRefreshToken() != nil {
-                do {
-                    let newToken = try await refreshAccessToken()
-                    var retry = URLRequest(url: url)
-                    retry.httpMethod = "POST"
-                    retry.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    retry.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
-                    retry.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-                    let (retryData, retryHttp) = try await sessionDataWithRateLimitRetry(for: retry)
-                    guard (200...299).contains(retryHttp.statusCode) else {
-                        throw httpFailureError(data: retryData, statusCode: retryHttp.statusCode)
-                    }
-                    return
-                } catch {
-                    invalidateSessionAfterFailedAuth()
-                    throw NetworkError.serverError(401)
+                let failedAccess = getAuthToken()
+                let newToken = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
+                var retry = URLRequest(url: url)
+                retry.httpMethod = "POST"
+                retry.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                retry.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
+                retry.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+                let (retryData, retryHttp) = try await sessionDataWithRateLimitRetry(for: retry)
+                guard (200...299).contains(retryHttp.statusCode) else {
+                    throw httpFailureError(data: retryData, statusCode: retryHttp.statusCode)
                 }
+                return Self.parseContributionSubmitResult(from: retryData)
             }
             throw httpFailureError(data: data, statusCode: http.statusCode)
         }
+        return Self.parseContributionSubmitResult(from: data)
+    }
+
+    private static func parseContributionSubmitResult(from data: Data) -> DiveSiteContributionSubmitResult {
+        guard
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let payload = json["data"] as? [String: Any]
+        else {
+            return DiveSiteContributionSubmitResult(chatConversationId: nil, chatWarning: nil)
+        }
+        let chatId = (payload["chatConversationId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let warning = (payload["chatWarning"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return DiveSiteContributionSubmitResult(
+            chatConversationId: (chatId?.isEmpty == false) ? chatId : nil,
+            chatWarning: (warning?.isEmpty == false) ? warning : nil
+        )
+    }
+
+    struct DiveSiteContributionMineItem: Identifiable, Equatable {
+        let id: String
+        let contributionType: String
+        let diveSiteId: String?
+        let diveSiteName: String?
+        let message: String?
+        let status: String
+        let rejectionReason: String?
+        let createdAt: String?
+        /// Present when support thread already exists; nil → show retry.
+        var chatConversationId: String?
+    }
+
+    /// `GET /api/v1/dive-sites/contributions/mine`
+    func listMyDiveSiteContributions(limit: Int = 30) async throws -> [DiveSiteContributionMineItem] {
+        struct Envelope: Decodable {
+            let data: [Row]?
+            struct Row: Decodable {
+                let id: String
+                let contribution_type: String?
+                let dive_site_id: String?
+                let diveSiteName: String?
+                let message: String?
+                let status: String?
+                let rejection_reason: String?
+                let created_at: String?
+                let chatConversationId: String?
+            }
+        }
+        let env: Envelope = try await request(
+            endpoint: "/api/v1/dive-sites/contributions/mine?limit=\(limit)",
+            method: .get
+        )
+        return (env.data ?? []).map { row in
+            let chat = row.chatConversationId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return DiveSiteContributionMineItem(
+                id: row.id,
+                contributionType: row.contribution_type ?? "",
+                diveSiteId: row.dive_site_id,
+                diveSiteName: row.diveSiteName,
+                message: row.message,
+                status: row.status ?? "",
+                rejectionReason: row.rejection_reason,
+                createdAt: row.created_at,
+                chatConversationId: (chat?.isEmpty == false) ? chat : nil
+            )
+        }
+    }
+
+    /// Retry / open contribution support chat (`POST /api/chat/conversations/contribution-support`).
+    func openContributionSupportChat(contributionId: String) async throws -> ChatConversation {
+        struct Body: Codable {
+            let contributionId: String
+        }
+        return try await request(
+            endpoint: "/api/chat/conversations/contribution-support",
+            method: .post,
+            body: Body(contributionId: contributionId)
+        )
     }
     
     /// Chat WebSocket path is **not** under `/api`.
+    /// Prefer `chatWebSocketRequest` (Authorization Bearer) — query `?token=` is deprecated.
     func chatWebSocketURL(accessToken: String) -> URL? {
+        chatWebSocketRequest(accessToken: accessToken)?.url
+    }
+
+    /// WebSocket upgrade with access JWT in `Authorization` (not query string).
+    func chatWebSocketRequest(accessToken: String) -> URLRequest? {
         var host = baseURL
             .replacingOccurrences(of: "http://", with: "ws://")
             .replacingOccurrences(of: "https://", with: "wss://")
         while host.hasSuffix("/") {
             host.removeLast()
         }
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "+&")
-        let enc = accessToken.addingPercentEncoding(withAllowedCharacters: allowed) ?? accessToken
-        return URL(string: "\(host)/ws/chat?token=\(enc)")
+        guard let url = URL(string: "\(host)/ws/chat") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        return request
     }
 }
 
@@ -2030,6 +2992,8 @@ struct ShopFilters: Codable, Sendable {
     var brands: [String]?
     var serviceAvailable: Bool?
     var minRating: Double?
+    var country: String?
+    var region: String?
     var maxDistance: Double?
     var centerLatitude: Double?
     var centerLongitude: Double?
@@ -2076,6 +3040,28 @@ extension NetworkService {
         }
         let response: Response = try await request(endpoint: "/api/v1/dive-centers/countries")
         return (response.success, response.data)
+    }
+
+    func getCountriesFromShops() async throws -> (success: Bool, data: [String]) {
+        struct Response: Decodable {
+            let success: Bool
+            let data: [String]
+        }
+        let response: Response = try await request(endpoint: "/api/v1/shops/countries")
+        return (response.success, response.data)
+    }
+
+    func getRegionsFromShops(country: String) async throws -> [String] {
+        struct Response: Decodable {
+            let success: Bool
+            let data: [String]
+        }
+        guard let encoded = country.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            throw NetworkError.invalidURL
+        }
+        let response: Response = try await request(endpoint: "/api/v1/shops/regions?country=\(encoded)")
+        guard response.success else { return [] }
+        return response.data
     }
 
     func getRegionsFromDiveSites(country: String) async throws -> [String] {
@@ -2235,6 +3221,35 @@ extension NetworkService {
     func getCenterGear(centerId: String) async throws -> [GearItem] {
         return try await request(endpoint: "/api/admin/centers/\(centerId)/gear")
     }
+
+    /// `POST /api/admin/centers/:id/gear` — same body as Android `AdminGearCreateRequestDto`.
+    func createCenterGear(
+        centerId: String,
+        name: String,
+        category: String,
+        manufacturer: String?
+    ) async throws -> GearItem {
+        struct Body: Codable {
+            let name: String
+            let category: String?
+            let manufacturer: String?
+            let status: String?
+            let condition: String?
+        }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mfg = manufacturer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await request(
+            endpoint: "/api/admin/centers/\(centerId)/gear",
+            method: .post,
+            body: Body(
+                name: trimmedName,
+                category: category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "other" : category,
+                manufacturer: (mfg?.isEmpty == false) ? mfg : nil,
+                status: "available",
+                condition: "good"
+            )
+        )
+    }
     
     func updateGearStatus(gearId: String, status: GearItem.GearStatus) async throws -> GearItem {
         struct UpdateRequest: Codable {
@@ -2247,9 +3262,112 @@ extension NetworkService {
             body: request
         )
     }
+
+    // MARK: - Center inventory (admin mobile; mirrors Android PartnerAdminApi)
+
+    struct CenterInventoryItemDTO: Codable, Identifiable {
+        var id: String
+        var diveCenterId: String?
+        var name: String
+        var category: String
+        var status: String
+        var condition: String
+        var location: String?
+        var size: String?
+        var notes: String?
+        var issuedToName: String?
+        var dueAt: String?
+        var checkoutNotes: String?
+        var checkoutHandedOffBy: String?
+        var checkoutHandedOffAt: Date?
+        var checkoutSignatureBase64: String?
+        var createdAt: Date
+    }
+
+    struct CenterInventoryTicketEventDTO: Codable {
+        var type: String
+        var at: Date
+        var note: String?
+    }
+
+    struct CenterInventoryTicketDTO: Codable, Identifiable {
+        var id: String
+        var diveCenterId: String?
+        var itemId: String
+        var itemName: String
+        var title: String
+        var status: String
+        var priority: String
+        var description: String?
+        var checklist: [String]?
+        var signedBy: String?
+        var signedAt: Date?
+        var startedAt: Date?
+        var completedAt: Date?
+        var events: [CenterInventoryTicketEventDTO]?
+        var createdAt: Date
+    }
+
+    func listInventoryItems(centerId: String) async throws -> [CenterInventoryItemDTO] {
+        try await request(endpoint: "/api/admin/centers/\(centerId)/inventory/items")
+    }
+
+    func upsertInventoryItem(centerId: String, item: CenterInventoryItemDTO) async throws -> CenterInventoryItemDTO {
+        try await request(
+            endpoint: "/api/admin/centers/\(centerId)/inventory/items",
+            method: .post,
+            body: item
+        )
+    }
+
+    func deleteInventoryItem(itemId: String) async throws {
+        do {
+            let _: EmptyResponse = try await request(
+                endpoint: "/api/admin/inventory/items/\(itemId)",
+                method: .delete
+            )
+        } catch NetworkError.decodingError {
+            // Nest returns 204 No Content (empty body).
+        }
+    }
+
+    func listInventoryTickets(centerId: String) async throws -> [CenterInventoryTicketDTO] {
+        try await request(endpoint: "/api/admin/centers/\(centerId)/inventory/tickets")
+    }
+
+    func upsertInventoryTicket(centerId: String, ticket: CenterInventoryTicketDTO) async throws -> CenterInventoryTicketDTO {
+        try await request(
+            endpoint: "/api/admin/centers/\(centerId)/inventory/tickets",
+            method: .post,
+            body: ticket
+        )
+    }
     
     func getCenterInstructors(centerId: String) async throws -> [User] {
         return try await request(endpoint: "/api/admin/centers/\(centerId)/instructors")
+    }
+
+    struct AffiliatedSitesResponse: Codable {
+        let siteIds: [String]
+    }
+
+    func getAffiliatedSites(centerId: String) async throws -> [String] {
+        let res: AffiliatedSitesResponse = try await request(
+            endpoint: "/api/admin/centers/\(centerId)/affiliated-sites"
+        )
+        return res.siteIds
+    }
+
+    func updateDiveCenterAffiliatedSites(centerId: String, siteIds: [String]) async throws -> [String] {
+        struct Body: Codable {
+            let siteIds: [String]
+        }
+        let res: AffiliatedSitesResponse = try await request(
+            endpoint: "/api/admin/centers/\(centerId)/affiliated-sites",
+            method: .patch,
+            body: Body(siteIds: siteIds)
+        )
+        return res.siteIds
     }
     
     func getAdminErrorStats() async throws -> AdminViewModel.ErrorStats {
@@ -2263,13 +3381,81 @@ extension NetworkService {
         return try await request(endpoint: endpoint)
     }
     
-    func markDiveCompleted(bookingId: String) async throws -> Booking {
+    func markDiveCompleted(
+        bookingId: String,
+        finalPriceAmount: Double? = nil,
+        finalPriceCurrency: String? = nil,
+        manualVerificationNote: String? = nil
+    ) async throws -> Booking {
+        struct Body: Codable {
+            let finalPriceAmount: Double?
+            let finalPriceCurrency: String?
+            let manualVerificationNote: String?
+        }
+        let hasOverride =
+            finalPriceAmount != nil
+            || !(finalPriceCurrency?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(manualVerificationNote?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if hasOverride {
+            return try await request(
+                endpoint: "/api/instructor/bookings/\(bookingId)/complete",
+                method: .post,
+                body: Body(
+                    finalPriceAmount: finalPriceAmount,
+                    finalPriceCurrency: finalPriceCurrency,
+                    manualVerificationNote: manualVerificationNote
+                )
+            )
+        }
         return try await request(
             endpoint: "/api/instructor/bookings/\(bookingId)/complete",
-            method: .post
+            method: .post,
+            body: Body(
+                finalPriceAmount: nil,
+                finalPriceCurrency: nil,
+                manualVerificationNote: nil
+            )
         )
     }
     
+    /// GDPR/DSAR: download personal data JSON from `GET /api/users/me/export`.
+    func downloadGDPRExportFile() async throws -> URL {
+        let endpoint = "/api/users/me/export"
+        guard let url = URL(string: baseURL + endpoint) else {
+            throw NetworkError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token = getAuthToken() {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        var (data, http) = try await sessionDataWithRateLimitRetry(for: req)
+        if http.statusCode == 401 {
+            let token = try await resolveAccessTokenAfter401(failedAccessToken: getAuthToken())
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            (data, http) = try await sessionDataWithRateLimitRetry(for: req)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw NetworkError.serverError(http.statusCode)
+        }
+        let pretty: Data
+        if let obj = try? JSONSerialization.jsonObject(with: data),
+           JSONSerialization.isValidJSONObject(obj),
+           let formatted = try? JSONSerialization.data(
+            withJSONObject: obj,
+            options: [.prettyPrinted, .sortedKeys]
+           ) {
+            pretty = formatted
+        } else {
+            pretty = data
+        }
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("divehub-gdpr-export-\(Int(Date().timeIntervalSince1970)).json")
+        try pretty.write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
     // Social API
     func searchUsers(query: String) async throws -> [User] {
         let endpoint = "/api/users/search?query=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query)"
@@ -2349,6 +3535,13 @@ extension NetworkService {
         ) as EmptyResponse
     }
 
+    func unfriend(userId: String) async throws {
+        _ = try await self.request(
+            endpoint: "/api/friends/\(userId)",
+            method: .delete
+        ) as EmptyResponse
+    }
+
     // MARK: - Find buddy (place + time, not trips)
 
     func getMyBuddySearch() async throws -> BuddySearchIntent? {
@@ -2383,23 +3576,70 @@ extension NetworkService {
     }
 
     func listBuddySearchMatches() async throws -> BuddySearchMatchesResponse {
-        return try await request(endpoint: "/api/buddy-search/matches")
+        do {
+            return try await request(endpoint: "/api/buddy-search/matches")
+        } catch {
+            if Self.isCatalogExploreUnavailable(error) {
+                return BuddySearchMatchesResponse.empty
+            }
+            throw error
+        }
     }
 
-    func closeBuddySearch() async throws {
-        _ = try await self.request(
-            endpoint: "/api/buddy-search",
-            method: .delete
-        ) as EmptyResponse
+    func listBuddySearchListings(
+        place: String? = nil,
+        dateFrom: String? = nil,
+        dateTo: String? = nil,
+        certificationLevel: String? = nil,
+        languages: [String] = [],
+        interests: [String] = []
+    ) async throws -> BuddySearchMatchesResponse {
+        var items: [URLQueryItem] = []
+        if let place, place.count >= 2 {
+            items.append(URLQueryItem(name: "place", value: place))
+        }
+        if let dateFrom, !dateFrom.isEmpty {
+            items.append(URLQueryItem(name: "dateFrom", value: dateFrom))
+        }
+        if let dateTo, !dateTo.isEmpty {
+            items.append(URLQueryItem(name: "dateTo", value: dateTo))
+        }
+        if let certificationLevel, !certificationLevel.isEmpty {
+            items.append(URLQueryItem(name: "certificationLevel", value: certificationLevel))
+        }
+        if !languages.isEmpty {
+            items.append(URLQueryItem(name: "languages", value: languages.joined(separator: ",")))
+        }
+        if !interests.isEmpty {
+            items.append(URLQueryItem(name: "interests", value: interests.joined(separator: ",")))
+        }
+        var endpoint = "/api/buddy-search/listings"
+        if !items.isEmpty {
+            let query = items.map { item in
+                let name = item.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.name
+                let value = (item.value ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                return "\(name)=\(value)"
+            }.joined(separator: "&")
+            endpoint += "?" + query
+        }
+        do {
+            return try await request(endpoint: endpoint)
+        } catch {
+            if Self.isHttpNotFoundForExploreFallback(error) || Self.isCatalogExploreUnavailable(error) {
+                return BuddySearchMatchesResponse.empty
+            }
+            throw error
+        }
     }
     
-    // Profile Image Upload — uses shared media storage (`POST /api/media/upload`).
+    // Profile Image Upload — private user-media (signed GET; not world-readable UUID).
     func uploadProfileImage(imageData: Data) async throws -> String {
         try await performMediaUpload(
             data: imageData,
             fileName: "avatar.jpg",
             mimeType: "image/jpeg",
-            allowAuthRetry: true
+            allowAuthRetry: true,
+            visibility: "private"
         )
     }
     
@@ -2457,16 +3697,23 @@ extension NetworkService {
         body.append("Content-Disposition: form-data; name=\"file\"; filename=\"image.jpg\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
         body.append(imageData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        body.append("\r\n".data(using: .utf8)!)
+        // Cert cards carry ID-bearing imagery — private signed user-media.
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"visibility\"\r\n\r\n".data(using: .utf8)!)
+        body.append("private\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         return body
     }
 
     nonisolated static func resolvedAPIBaseURL() -> String {
+        #if DEBUG
         let raw = UserDefaults.standard.string(forKey: apiBaseURLUserDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !raw.isEmpty {
             return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
         }
+        #endif
         return productionAPIBaseURL
     }
 
@@ -2609,39 +3856,30 @@ extension NetworkService {
             throw NetworkError.unknown(NSError(domain: "Invalid response", code: -1))
         }
         if httpResponse.statusCode == 401 {
-            // Try to refresh token
-            do {
-                let newAccessToken = try await refreshAccessToken()
-                request.setValue("Bearer \(newAccessToken)", forHTTPHeaderField: "Authorization")
-                let (retryData, retryResponse) = try await session.data(for: request)
-                guard let retryHttpResponse = retryResponse as? HTTPURLResponse else {
-                    throw NetworkError.unknown(NSError(domain: "Invalid response", code: -1))
-                }
-                guard (200...299).contains(retryHttpResponse.statusCode) else {
-                    if retryHttpResponse.statusCode == 401 {
-                        invalidateSessionAfterFailedAuth()
-                    }
-                    throw NetworkError.serverError(retryHttpResponse.statusCode)
-                }
-                
-                struct UploadResponse: Codable {
-                    let url: String
-                }
-                let decoder = JSONDecoder()
-                decoder.dateDecodingStrategy = .iso8601
-                let uploadResponse = try decoder.decode(UploadResponse.self, from: retryData)
-                
-                // Convert relative URL to absolute URL if needed
-                var imageUrl = uploadResponse.url
-                if imageUrl.hasPrefix("/") && !imageUrl.hasPrefix("http") {
-                    imageUrl = baseURL + imageUrl
-                }
-                
-                return imageUrl
-            } catch {
-                invalidateSessionAfterFailedAuth()
-                throw NetworkError.serverError(401)
+            let failedAccess = getAuthToken()
+            let newAccessToken = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
+            request.setValue("Bearer \(newAccessToken)", forHTTPHeaderField: "Authorization")
+            let (retryData, retryResponse) = try await session.data(for: request)
+            guard let retryHttpResponse = retryResponse as? HTTPURLResponse else {
+                throw NetworkError.unknown(NSError(domain: "Invalid response", code: -1))
             }
+            guard (200...299).contains(retryHttpResponse.statusCode) else {
+                throw NetworkError.serverError(retryHttpResponse.statusCode)
+            }
+
+            struct UploadResponse: Codable {
+                let url: String
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let uploadResponse = try decoder.decode(UploadResponse.self, from: retryData)
+
+            var imageUrl = uploadResponse.url
+            if imageUrl.hasPrefix("/") && !imageUrl.hasPrefix("http") {
+                imageUrl = baseURL + imageUrl
+            }
+
+            return imageUrl
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
@@ -2692,6 +3930,24 @@ extension NetworkService {
         useAi: Bool = true,
         pipeline: String = "default"
     ) async throws -> Data {
+        try await processUnderwaterPhotoWithAI(
+            imageData: imageData,
+            depthMeters: depthMeters,
+            strength: strength,
+            useAi: useAi,
+            pipeline: pipeline,
+            allowAuthRetry: true
+        )
+    }
+
+    private func processUnderwaterPhotoWithAI(
+        imageData: Data,
+        depthMeters: Double,
+        strength: Double,
+        useAi: Bool,
+        pipeline: String,
+        allowAuthRetry: Bool
+    ) async throws -> Data {
         let processPath = "/api/v1/underwater-ai/process"
         let fullURLString = baseURL + processPath
         guard let url = URL(string: fullURLString) else {
@@ -2733,6 +3989,20 @@ extension NetworkService {
         let longSession = URLSession(configuration: config)
         let (data, response) = try await longSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw NetworkError.noData }
+        if http.statusCode == 401, allowAuthRetry,
+           getAuthToken() != nil,
+           KeychainService.shared.getRefreshToken() != nil {
+            let failedAccess = getAuthToken()
+            _ = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
+            return try await processUnderwaterPhotoWithAI(
+                imageData: imageData,
+                depthMeters: depthMeters,
+                strength: strength,
+                useAi: useAi,
+                pipeline: pipeline,
+                allowAuthRetry: false
+            )
+        }
         guard (200...299).contains(http.statusCode) else { throw NetworkError.serverError(http.statusCode) }
         return data
     }
@@ -2749,11 +4019,14 @@ extension NetworkService {
         if let override = Self.normalizedUnderwaterVisionOverrideFromUserDefaults() {
             return override
         }
+        // Release: never inherit a poisoned API-base UserDefaults key.
+        #if DEBUG
         let api = UserDefaults.standard.string(forKey: apiBaseURLUserDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !api.isEmpty {
             return api.hasSuffix("/") ? String(api.dropLast()) : api
         }
+        #endif
         return Self.productionAPIBaseURL
     }
 
@@ -2913,6 +4186,13 @@ extension NetworkService {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("image/jpeg", forHTTPHeaderField: "Accept")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        // Nest `/api/v1/process/photo` requires JWT; direct UVM :8010 does not.
+        if let bearer = UVMVideoRequestBuilder.nestProxyAuthorizationBearer(
+            baseURLString: base,
+            accessToken: getAuthToken()
+        ) {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
         let boundary = UUID().uuidString
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         var body = Data(capacity: imageJPEG.count + 512)
@@ -2972,7 +4252,7 @@ extension NetworkService {
     }
 
     /// `POST /v1/process/video/{engine}` — multipart `video`; returns processed mp4 bytes.
-    /// При `progress != nil` прогресс строится по байтам upload/download и по времени ожидания сервера (оценка от `sourceVideoDuration`).
+    /// With `progress`, uses background URLSession (survives minimize). Without — foreground one-shot.
     func processVideoUnderwaterVisionModule(
         videoData: Data,
         engine: String,
@@ -2980,47 +4260,34 @@ extension NetworkService {
         progress: (@MainActor (VideoUnderwaterProcessingProgress) -> Void)? = nil
     ) async throws -> Data {
         let base = Self.underwaterVisionModuleBaseURLString()
-        let items: [URLQueryItem] = [
-            // UVM prod: `fast` | `full` (bech keyframes + global tone). `bech_turbo` — только после обновления UVM.
-            URLQueryItem(name: "video_mode", value: "fast"),
-            URLQueryItem(name: "sample_frames", value: "12"),
-            URLQueryItem(name: "max_side", value: "1280")
-        ]
-        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
-        let pathEngine = engine.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? engine
-        let fullPath: String
-        if Self.isDirectUnderwaterVisionHost(normalized) {
-            fullPath = "\(normalized)/v1/process/video/\(pathEngine)"
-        } else {
-            let withApi = normalized.hasSuffix("/api") ? normalized : "\(normalized)/api"
-            fullPath = "\(withApi)/v1/process/video/\(pathEngine)"
+        guard let url = UVMVideoRequestBuilder.processVideoURL(baseURLString: base, engine: engine) else {
+            throw NetworkError.invalidURL
         }
-        var c = URLComponents(string: fullPath)
-        c?.queryItems = items
-        guard let url = c?.url else { throw NetworkError.invalidURL }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        // Иначе срабатывает дефолт URLRequest (~60 с) и показывается «The request timed out» при долгой обработке на сервере.
-        request.timeoutInterval = UnderwaterVisionVideoTimeouts.resourceSeconds()
-        let boundary = UUID().uuidString
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"video\"; filename=\"video.mp4\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: video/mp4\r\n\r\n".data(using: .utf8)!)
-        body.append(videoData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
 
         if progress == nil {
+            let boundary = UUID().uuidString
+            let contentType = "multipart/form-data; boundary=\(boundary)"
+            var body = Data()
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"video\"; filename=\"video.mp4\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: video/mp4\r\n\r\n".data(using: .utf8)!)
+            body.append(videoData)
+            body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+            var request = UVMVideoRequestBuilder.makeUploadRequest(
+                url: url,
+                contentType: contentType,
+                authorizationBearer: UVMVideoRequestBuilder.nestProxyAuthorizationBearer(
+                    baseURLString: base,
+                    accessToken: getAuthToken()
+                )
+            )
             request.httpBody = body
             let config = URLSessionConfiguration.default
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
             config.urlCache = nil
-            config.timeoutIntervalForRequest = UnderwaterVisionVideoTimeouts.requestSeconds()
-            config.timeoutIntervalForResource = UnderwaterVisionVideoTimeouts.resourceSeconds()
+            config.waitsForConnectivity = false
+            config.timeoutIntervalForRequest = UVMVideoRequestBuilder.Timeouts.requestSeconds()
+            config.timeoutIntervalForResource = UVMVideoRequestBuilder.Timeouts.resourceSeconds()
             let longSession = URLSession(configuration: config)
             let (data, response) = try await longSession.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw NetworkError.noData }
@@ -3032,310 +4299,15 @@ extension NetworkService {
             return data
         }
 
-        let delegate = UVMVideoUploadSessionDelegate(
-            uploadBody: body,
-            sourceVideoDuration: sourceVideoDuration,
-            onProgress: progress
+        // Background session path via temporary job wait.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("uvm_inline_\(UUID().uuidString).mp4")
+        try videoData.write(to: tmp, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let result = try await VideoEnhancementBackgroundService.shared.enqueueAndWait(
+            sourceURL: tmp,
+            progress: progress!
         )
-        return try await delegate.perform(uploadRequest: request)
-    }
-
-    /// URLSession delegate: upload progress, тикер пока сервер молчит, download progress, ETA.
-    private final class UVMVideoUploadSessionDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate {
-        private let uploadBody: Data
-        private let sourceVideoDuration: TimeInterval
-        private let onProgress: (@MainActor (VideoUnderwaterProcessingProgress) -> Void)?
-
-        private let lock = NSLock()
-        private var aggregated = Data()
-        private var sentBytes: Int64 = 0
-        private var totalSendBytes: Int64
-        private var sendComplete = false
-        private var sendDoneAt: Date?
-        private var respTotal: Int64 = -1
-        private var gotBytes: Int64 = 0
-        private var receiving = false
-        private var statusCode: Int?
-        private let t0 = Date()
-
-        private var continuation: CheckedContinuation<Data, Error>?
-        private var urlSession: URLSession?
-        private var tickTask: Task<Void, Never>?
-        /// Временный файл для upload: с `Data` URLSession часто не шлёт `didSendBodyData` → прогресс 0% до ответа сервера.
-        private var tempUploadURL: URL?
-        private weak var uploadTaskRef: URLSessionTask?
-        private var gotResponseHeaders = false
-        private var headerStallWatchdog: Task<Void, Never>?
-        private var bodyStallWatchdog: Task<Void, Never>?
-        private var canceledDueToStall = false
-
-        init(uploadBody: Data, sourceVideoDuration: TimeInterval?, onProgress: (@MainActor (VideoUnderwaterProcessingProgress) -> Void)?) {
-            self.uploadBody = uploadBody
-            self.totalSendBytes = Int64(uploadBody.count)
-            let d = sourceVideoDuration ?? max(30, Double(uploadBody.count) / 500_000)
-            self.sourceVideoDuration = max(1, d)
-            self.onProgress = onProgress
-            super.init()
-        }
-
-        func perform(uploadRequest: URLRequest) async throws -> Data {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-                self.continuation = cont
-                let cfg = URLSessionConfiguration.default
-                cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-                cfg.urlCache = nil
-                cfg.timeoutIntervalForRequest = UnderwaterVisionVideoTimeouts.requestSeconds()
-                cfg.timeoutIntervalForResource = UnderwaterVisionVideoTimeouts.resourceSeconds()
-                let session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
-                self.urlSession = session
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("uvm_video_upload_\(UUID().uuidString).mp4")
-                do {
-                    try self.uploadBody.write(to: tmp, options: .atomic)
-                    self.tempUploadURL = tmp
-                } catch {
-                    cont.resume(throwing: error)
-                    return
-                }
-                self.startProgressTicker()
-                let up = session.uploadTask(with: uploadRequest, fromFile: tmp)
-                self.uploadTaskRef = up
-                up.resume()
-                self.emitProgress()
-            }
-        }
-
-        private func finishSession() {
-            cancelStallWatchdogs()
-            tickTask?.cancel()
-            tickTask = nil
-            urlSession?.finishTasksAndInvalidate()
-            urlSession = nil
-            uploadTaskRef = nil
-            if let u = tempUploadURL {
-                try? FileManager.default.removeItem(at: u)
-                tempUploadURL = nil
-            }
-        }
-
-        /// Тикер на весь запрос (включая скачивание): иначе при зависании после заголовков UI замирает на ~82%.
-        private func startProgressTicker() {
-            tickTask?.cancel()
-            tickTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 280_000_000)
-                    guard let self else { return }
-                    self.emitProgress()
-                }
-            }
-        }
-
-        private func cancelStallWatchdogs() {
-            headerStallWatchdog?.cancel()
-            headerStallWatchdog = nil
-            bodyStallWatchdog?.cancel()
-            bodyStallWatchdog = nil
-        }
-
-        /// После окончания upload нет HTTP-заголовков ответа — обрываем, иначе «вечная» 82%.
-        private func scheduleHeaderStallWatchdog() {
-            headerStallWatchdog?.cancel()
-            let dur = sourceVideoDuration
-            headerStallWatchdog = Task { [weak self] in
-                let wait = UnderwaterVisionVideoTimeouts.headerStallWaitSeconds(sourceVideoDuration: dur)
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                guard let self, !Task.isCancelled else { return }
-                let stuck = self.lock.withLock {
-                    self.sendComplete && !self.gotResponseHeaders
-                }
-                if stuck {
-                    self.lock.withLock {
-                        self.canceledDueToStall = true
-                    }
-                    self.uploadTaskRef?.cancel()
-                }
-            }
-        }
-
-        /// Заголовки есть, тело ещё не пошло — отдельный лимит (сервер завис после 200).
-        private func scheduleBodyStallWatchdog() {
-            bodyStallWatchdog?.cancel()
-            let dur = sourceVideoDuration
-            bodyStallWatchdog = Task { [weak self] in
-                let wait = UnderwaterVisionVideoTimeouts.bodyStallWaitSeconds(sourceVideoDuration: dur)
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                guard let self, !Task.isCancelled else { return }
-                let stuck = self.lock.withLock {
-                    self.gotResponseHeaders && !self.receiving
-                }
-                if stuck {
-                    self.lock.withLock {
-                        self.canceledDueToStall = true
-                    }
-                    self.uploadTaskRef?.cancel()
-                }
-            }
-        }
-
-        private func emitProgress() {
-            guard onProgress != nil else { return }
-            lock.lock()
-            let elapsedUpload = Date().timeIntervalSince(t0)
-            var upFrac = Double(sentBytes) / Double(max(totalSendBytes, 1))
-            if !sendComplete, !receiving, sentBytes == 0, elapsedUpload > 0.25 {
-                let estSec = max(6.0, Double(totalSendBytes) / 250_000.0)
-                upFrac = min(0.98, elapsedUpload / estSec)
-            }
-            var p = min(1, upFrac) * 0.12
-            if p < 0.02, !sendComplete, !receiving, elapsedUpload > 0.12 {
-                p = 0.02
-            }
-            let pastUpload = sendComplete || receiving
-            if pastUpload {
-                if receiving, respTotal > 0 {
-                    let dr = Double(gotBytes) / Double(respTotal)
-                    p = 0.82 + min(0.18, max(0, dr) * 0.18)
-                } else if receiving {
-                    p = max(p, 0.88)
-                } else {
-                    let from = sendDoneAt ?? t0
-                    let elapsedPhase = Date().timeIntervalSince(from)
-                    let estProc = max(15.0, sourceVideoDuration * 2.2)
-                    let linear = min(0.70, (elapsedPhase / estProc) * 0.70)
-                    p = 0.12 + linear
-                    if linear >= 0.70 - 0.0001 {
-                        let over = max(0, elapsedPhase - estProc)
-                        p = 0.82 + min(0.12, over / max(120, estProc * 2.2) * 0.12)
-                    }
-                }
-            }
-            p = min(0.995, max(0, p))
-            let elapsed = Date().timeIntervalSince(t0)
-            // Не использовать «elapsed / p» при малом p (пол 2% из-за floor) — получалось «277:50 left».
-            let etaUncapped: TimeInterval
-            if receiving {
-                if respTotal > 0, gotBytes < respTotal {
-                    let rate = max(Double(gotBytes) / max(elapsed, 0.25), 80_000)
-                    etaUncapped = Double(respTotal - gotBytes) / rate
-                } else {
-                    etaUncapped = max(10, sourceVideoDuration * 0.25)
-                }
-            } else if !sendComplete {
-                let remB = max(0, totalSendBytes - sentBytes)
-                let uploadLeft = Double(remB) / 200_000
-                let processEst = max(25, sourceVideoDuration * 2.2)
-                etaUncapped = uploadLeft + processEst
-            } else {
-                let sinceSend = Date().timeIntervalSince(sendDoneAt ?? t0)
-                let processEst = max(25, sourceVideoDuration * 2.2)
-                let frac = min(1, sinceSend / max(1, processEst * 1.2))
-                etaUncapped = max(8, processEst * (1 - frac) + 20)
-            }
-            let etaCap = min(7200, max(90, sourceVideoDuration * 4 + Double(totalSendBytes) / 120_000 + 60))
-            let eta = min(etaCap, max(0, etaUncapped))
-            lock.unlock()
-            let snap = VideoUnderwaterProcessingProgress(fraction01: p, estimatedSecondsRemaining: eta)
-            Task { @MainActor in
-                onProgress?(snap)
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            didSendBodyData bytesSent: Int64,
-            totalBytesSent: Int64,
-            totalBytesExpectedToSend: Int64
-        ) {
-            lock.lock()
-            sentBytes = totalBytesSent
-            if totalBytesExpectedToSend > 0 {
-                totalSendBytes = totalBytesExpectedToSend
-            }
-            let done = totalBytesExpectedToSend > 0 && totalBytesSent >= totalBytesExpectedToSend
-            if done, !sendComplete {
-                sendComplete = true
-                sendDoneAt = Date()
-                lock.unlock()
-                scheduleHeaderStallWatchdog()
-                emitProgress()
-                return
-            }
-            lock.unlock()
-            emitProgress()
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            dataTask: URLSessionDataTask,
-            didReceive response: URLResponse,
-            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-        ) {
-            lock.lock()
-            gotResponseHeaders = true
-            if !sendComplete {
-                sendComplete = true
-                sendDoneAt = Date()
-            }
-            if let h = response as? HTTPURLResponse {
-                statusCode = h.statusCode
-            }
-            let exp = response.expectedContentLength
-            if exp > 0 {
-                respTotal = exp
-            }
-            lock.unlock()
-            headerStallWatchdog?.cancel()
-            headerStallWatchdog = nil
-            scheduleBodyStallWatchdog()
-            emitProgress()
-            completionHandler(.allow)
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            bodyStallWatchdog?.cancel()
-            bodyStallWatchdog = nil
-            lock.lock()
-            receiving = true
-            aggregated.append(data)
-            gotBytes += Int64(data.count)
-            lock.unlock()
-            emitProgress()
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            lock.lock()
-            let stalled = canceledDueToStall
-            canceledDueToStall = false
-            lock.unlock()
-            finishSession()
-            if stalled {
-                let msg = LocalizationService.shared.localizedString("videoProcessingStallTimeout", table: "imageEditing")
-                continuation?.resume(throwing: NetworkError.visionModuleHTTPError(statusCode: 0, message: msg))
-                continuation = nil
-                return
-            }
-            if let error {
-                continuation?.resume(throwing: error)
-                continuation = nil
-                return
-            }
-            lock.lock()
-            let data = aggregated
-            let code = statusCode ?? 0
-            lock.unlock()
-            if !(200...299).contains(code) {
-                let parsed = NetworkService.underwaterVisionErrorMessage(from: data)
-                let msg = parsed ?? NetworkService.underwaterVisionErrorFallback(data: data)
-                continuation?.resume(throwing: NetworkError.visionModuleHTTPError(statusCode: code, message: msg))
-            } else {
-                Task { @MainActor in
-                    onProgress?(VideoUnderwaterProcessingProgress(fraction01: 1, estimatedSecondsRemaining: 0))
-                }
-                continuation?.resume(returning: data)
-            }
-            continuation = nil
-        }
+        return try Data(contentsOf: result.url)
     }
 
     struct SeaSplatUploadSceneResponse: Decodable {
@@ -3540,6 +4512,33 @@ extension NetworkService {
         return trip
     }
 
+    func getBuddySearch() async throws -> TripBuddyListResponse {
+        try await request(endpoint: "/api/buddy-search")
+    }
+
+    func upsertBuddySearch(body: TripBuddyUpsertBody) async throws -> TripBuddyListResponse {
+        try await request(endpoint: "/api/buddy-search", method: .put, body: body)
+    }
+
+    func deleteBuddySearch() async throws {
+        let _: EmptyResponse = try await request(
+            endpoint: "/api/buddy-search",
+            method: .delete
+        )
+    }
+
+    func getTripBuddies(tripId: String) async throws -> TripBuddyListResponse {
+        try await getBuddySearch()
+    }
+
+    func upsertTripBuddy(tripId: String, body: TripBuddyUpsertBody) async throws -> TripBuddyListResponse {
+        try await upsertBuddySearch(body: body)
+    }
+
+    func deleteTripBuddy(tripId: String) async throws {
+        try await deleteBuddySearch()
+    }
+
     /// Trips the current user has booked (`GET /api/trips/mine`).
     func getMyBookedTrips() async throws -> [Trip] {
         return try await request(endpoint: "/api/trips/mine")
@@ -3655,40 +4654,25 @@ extension NetworkService {
             let id: String
         }
 
-        var finalHotelId: String?
-        var finalYachtId: String?
-
-        if trip.tripType == .daily, let hotelName, !hotelName.isEmpty {
-            let hotels = try? await getHotels()
-            if let existingHotel = hotels?.first(where: { $0.name.lowercased() == hotelName.lowercased() }) {
-                finalHotelId = existingHotel.id
-            } else if let newHotel = try? await createHotel(name: hotelName, url: hotelUrl?.isEmpty == false ? hotelUrl : nil) {
-                finalHotelId = newHotel.id
-            }
-        }
-
-        if trip.tripType == .safari, let yachtName, !yachtName.isEmpty {
-            let yachts = try? await getYachts()
-            if let existingYacht = yachts?.first(where: { $0.name.lowercased() == yachtName.lowercased() }) {
-                finalYachtId = existingYacht.id
-            } else if let newYacht = try? await createYacht(name: yachtName, url: yachtUrl?.isEmpty == false ? yachtUrl : nil) {
-                finalYachtId = newYacht.id
-            }
-        }
+        // Hotels/yachts catalog APIs are not implemented — persist labels on the trip
+        // (Android parity / migration 006). Never call createHotel/createYacht (would 404).
+        let finalHotelId: String? = nil
+        let finalYachtId: String? = nil
 
         var finalGroupLeaderId: String? = trip.groupLeaderId
         if let groupLeaderId = trip.groupLeaderId {
-            let instructors = try? await getDiveCenterInstructors(diveCenterId: trip.organizerId)
-            if let instructors, !instructors.contains(where: { $0.id == groupLeaderId }) {
+            // Do not swallow instructor-catalog failures — verification must succeed or create must fail.
+            let instructors = try await getDiveCenterInstructors(diveCenterId: trip.organizerId)
+            if !instructors.contains(where: { $0.id == groupLeaderId }) {
                 finalGroupLeaderId = nil
             }
         }
 
         let trimmedRegion = trip.region?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let hotelLabel = trip.tripType == .daily && finalHotelId == nil
+        let hotelLabel = trip.tripType == .daily
             ? hotelName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             : nil
-        let yachtLabel = trip.tripType == .safari && finalYachtId == nil
+        let yachtLabel = trip.tripType == .safari
             ? yachtName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             : nil
 
@@ -3841,182 +4825,26 @@ extension NetworkService {
         // Convert Trip to DTO
         // For daily trips, create/update hotel first if name is provided, then use its ID
         // For safari trips, create/update yacht first if name is provided, then use its ID
-        // IMPORTANT: When tripType changes, we must clear the opposite type's ID
-        var finalHotelId: String? = nil
-        var finalYachtId: String? = nil
-        
-        if trip.tripType == .daily {
-            // For daily trips, we need hotelId and must clear yachtId
-            finalYachtId = nil // Explicitly clear yachtId for daily trips
-            
-            if let hotelName = hotelName, !hotelName.isEmpty {
-                // Try to find existing hotel by name first
-                let hotels = try? await getHotels()
-                
-                // First, check if the trip already has a hotel
-                // Note: trip.hotelId might be a name (for backward compatibility) or an ID
-                if let existingTripHotelId = trip.hotelId {
-                    // Try to find hotel by ID first
-                    if let existingTripHotel = hotels?.first(where: { $0.id == existingTripHotelId }) {
-                        // Found by ID - check if name matches
-                        if existingTripHotel.name.lowercased() == hotelName.lowercased() {
-                            finalHotelId = existingTripHotelId
-                        } else {
-                            // Name changed - try to find by new name or create new
-                            if let existingHotel = hotels?.first(where: { $0.name.lowercased() == hotelName.lowercased() }) {
-                                finalHotelId = existingHotel.id
-                            } else {
-                                // Create new hotel with new name
-                                do {
-                                    let newHotel = try await createHotel(name: hotelName, url: hotelUrl?.isEmpty == false ? hotelUrl : nil)
-                                    finalHotelId = newHotel.id
-                                } catch {
-                                    throw error
-                                }
-                            }
-                        }
-                    } else if existingTripHotelId.lowercased() == hotelName.lowercased() {
-                        // trip.hotelId is a name (not an ID) and it matches - try to find by name or create
-                        if let existingHotel = hotels?.first(where: { $0.name.lowercased() == hotelName.lowercased() }) {
-                            finalHotelId = existingHotel.id
-                        } else {
-                            // Create new hotel
-                            do {
-                                let newHotel = try await createHotel(name: hotelName, url: hotelUrl?.isEmpty == false ? hotelUrl : nil)
-                                finalHotelId = newHotel.id
-                            } catch {
-                                throw error
-                            }
-                        }
-                    } else {
-                        // trip.hotelId is a name but it changed - try to find by new name or create
-                        if let existingHotel = hotels?.first(where: { $0.name.lowercased() == hotelName.lowercased() }) {
-                            finalHotelId = existingHotel.id
-                        } else {
-                            // Create new hotel with new name
-                            do {
-                                let newHotel = try await createHotel(name: hotelName, url: hotelUrl?.isEmpty == false ? hotelUrl : nil)
-                                finalHotelId = newHotel.id
-                            } catch {
-                                throw error
-                            }
-                        }
-                    }
-                } else if let existingHotel = hotels?.first(where: { $0.name.lowercased() == hotelName.lowercased() }) {
-                    // No existing hotel linked, but found one by name
-                    finalHotelId = existingHotel.id
-                } else {
-                    // Create new hotel
-                    do {
-                        let newHotel = try await createHotel(name: hotelName, url: hotelUrl?.isEmpty == false ? hotelUrl : nil)
-                        finalHotelId = newHotel.id
-                    } catch {
-                        throw error
-                    }
-                }
-            } else {
-                // Use existing hotelId from trip if no new name provided
-                finalHotelId = trip.hotelId
-            }
-        } else if trip.tripType == .safari {
-            // For safari trips, we need yachtId and must clear hotelId
-            finalHotelId = nil // Explicitly clear hotelId for safari trips
-            
-            if let yachtName = yachtName, !yachtName.isEmpty {
-                // Try to find existing yacht by name first
-                // IMPORTANT: Load yachts fresh each time to ensure we have the latest data
-                let yachts = try? await getYachts()
-                
-                // First, check if the trip already has a yacht
-                // Note: trip.yachtId might be a name (for backward compatibility) or an ID
-                if let existingTripYachtId = trip.yachtId {
-                    // Try to find yacht by ID first
-                    if let existingTripYacht = yachts?.first(where: { $0.id == existingTripYachtId }) {
-                        // Found by ID - check if name matches
-                        if existingTripYacht.name.lowercased() == yachtName.lowercased() {
-                            finalYachtId = existingTripYachtId
-                        } else {
-                            // Name changed - try to find by new name or create new
-                            if let existingYacht = yachts?.first(where: { $0.name.lowercased() == yachtName.lowercased() }) {
-                                finalYachtId = existingYacht.id
-                            } else {
-                                // Create new yacht with new name
-                                do {
-                                    let newYacht = try await createYacht(name: yachtName, url: yachtUrl?.isEmpty == false ? yachtUrl : nil)
-                                    finalYachtId = newYacht.id
-                                } catch {
-                                    throw error
-                                }
-                            }
-                        }
-                    } else if existingTripYachtId.lowercased() == yachtName.lowercased() {
-                        // trip.yachtId is a name (not an ID) and it matches - try to find by name or create
-                        // IMPORTANT: Reload yachts after potential creation to ensure we have the latest data
-                        var updatedYachts = yachts
-                        if let existingYacht = updatedYachts?.first(where: { $0.name.lowercased() == yachtName.lowercased() }) {
-                            finalYachtId = existingYacht.id
-                        } else {
-                            // Create new yacht, then reload and use it
-                            do {
-                                let newYacht = try await createYacht(name: yachtName, url: yachtUrl?.isEmpty == false ? yachtUrl : nil)
-                                // Reload yachts to get the newly created one
-                                updatedYachts = try? await getYachts()
-                                if let foundYacht = updatedYachts?.first(where: { $0.id == newYacht.id }) {
-                                    finalYachtId = foundYacht.id
-                                } else {
-                                    finalYachtId = newYacht.id
-                                }
-                            } catch {
-                                throw error
-                            }
-                        }
-                    } else {
-                        // trip.yachtId is a name but it changed - try to find by new name or create
-                        if let existingYacht = yachts?.first(where: { $0.name.lowercased() == yachtName.lowercased() }) {
-                            finalYachtId = existingYacht.id
-                        } else {
-                            // Create new yacht with new name
-                            do {
-                                let newYacht = try await createYacht(name: yachtName, url: yachtUrl?.isEmpty == false ? yachtUrl : nil)
-                                finalYachtId = newYacht.id
-                            } catch {
-                                throw error
-                            }
-                        }
-                    }
-                } else if let existingYacht = yachts?.first(where: { $0.name.lowercased() == yachtName.lowercased() }) {
-                    // No existing yacht linked, but found one by name
-                    finalYachtId = existingYacht.id
-                } else {
-                    // Create new yacht
-                    do {
-                        let newYacht = try await createYacht(name: yachtName, url: yachtUrl?.isEmpty == false ? yachtUrl : nil)
-                        finalYachtId = newYacht.id
-                    } catch {
-                        throw error
-                    }
-                }
-            } else {
-                // Use existing yachtId from trip if no new name provided
-                finalYachtId = trip.yachtId
-            }
-        }// Validate groupLeaderId - if it exists, verify the instructor exists on backend
+        // Hotels/yachts catalog APIs are not implemented — persist labels on the trip
+        // (Android parity / migration 006). Never call createHotel/createYacht (would 404).
+        let finalHotelId: String? = nil
+        let finalYachtId: String? = nil
+
+        // Validate groupLeaderId - if it exists, verify the instructor exists on backend
         // If not found, set to nil to avoid "Instructor not found" error
         var finalGroupLeaderId: String? = trip.groupLeaderId
         if let groupLeaderId = trip.groupLeaderId {
-            // Try to verify instructor exists by fetching instructors for the dive center
-            // If we can't verify or instructor doesn't exist, set to nil
-            let instructors = try? await getDiveCenterInstructors(diveCenterId: trip.organizerId)
-            if let instructors = instructors, !instructors.contains(where: { $0.id == groupLeaderId }) {
-                // Instructor not found in the list - set to nil
+            // Do not swallow instructor-catalog failures — verification must succeed or update must fail.
+            let instructors = try await getDiveCenterInstructors(diveCenterId: trip.organizerId)
+            if !instructors.contains(where: { $0.id == groupLeaderId }) {
                 finalGroupLeaderId = nil
             }
         }
         
-        let hotelLabel = trip.tripType == .daily && finalHotelId == nil
+        let hotelLabel = trip.tripType == .daily
             ? hotelName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             : nil
-        let yachtLabel = trip.tripType == .safari && finalYachtId == nil
+        let yachtLabel = trip.tripType == .safari
             ? yachtName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             : nil
         let updateDescription = trip.description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4095,12 +4923,99 @@ extension NetworkService {
         let _: EmptyResponse = try await request(endpoint: "/api/trips/\(tripId)", method: .delete)
     }
     
-    func bookTrip(tripId: String, participants: [Trip.TripParticipant]) async throws -> Trip {
+    struct BookTripResult {
+        let trip: Trip
+        let paymentBookingId: String?
+        let payment: Booking.Payment?
+        let chatConversationId: String?
+    }
+
+    struct JoinTripResult {
+        let ok: Bool
+        let bookedSpots: Int
+        let totalSpots: Int
+        let chatConversationId: String?
+    }
+
+    /// Free-trip seat request (`POST /api/trips/:id/join`). Priced trips must use `bookTrip`.
+    func joinTrip(tripId: String) async throws -> JoinTripResult {
+        struct JoinTripServerResponse: Decodable {
+            let ok: Bool?
+            let bookedSpots: Int
+            let totalSpots: Int
+            let chatConversationId: String?
+        }
+        let decoded: JoinTripServerResponse = try await request(
+            endpoint: "/api/trips/\(tripId)/join",
+            method: .post
+        )
+        return JoinTripResult(
+            ok: decoded.ok ?? true,
+            bookedSpots: decoded.bookedSpots,
+            totalSpots: decoded.totalSpots,
+            chatConversationId: decoded.chatConversationId
+        )
+    }
+
+    func bookTrip(
+        tripId: String,
+        participants: [Trip.TripParticipant],
+        payment: Booking.Payment? = nil,
+        notes: String? = nil,
+        clientRequestId: String? = nil,
+        priceOptionId: String? = nil,
+        gearRental: [Booking.GearRental]? = nil,
+        requestedCourses: [Trip.RequestedCourse]? = nil
+    ) async throws -> BookTripResult {
         struct BookTripRequest: Codable {
             let participants: [Trip.TripParticipant]
+            let payment: Booking.Payment?
+            let notes: String?
+            let clientRequestId: String?
+            let priceOptionId: String?
+            let gearRental: [Booking.GearRental]?
+            let requestedCourses: [Trip.RequestedCourse]?
         }
-        let request = BookTripRequest(participants: participants)
-        return try await self.request(endpoint: "/api/trips/\(tripId)/book", method: .post, body: request)
+        struct BookTripServerResponse: Decodable {
+            let trip: Trip
+            let paymentBookingId: String?
+            let payment: Booking.Payment?
+            let chatConversationId: String?
+
+            init(from decoder: Decoder) throws {
+                trip = try Trip(from: decoder)
+                let meta = try Meta(from: decoder)
+                paymentBookingId = meta.paymentBookingId
+                payment = meta.payment
+                chatConversationId = meta.chatConversationId
+            }
+
+            private struct Meta: Decodable {
+                let paymentBookingId: String?
+                let payment: Booking.Payment?
+                let chatConversationId: String?
+            }
+        }
+        let body = BookTripRequest(
+            participants: participants,
+            payment: payment,
+            notes: notes,
+            clientRequestId: clientRequestId,
+            priceOptionId: priceOptionId,
+            gearRental: gearRental,
+            requestedCourses: requestedCourses
+        )
+        let decoded: BookTripServerResponse = try await request(
+            endpoint: "/api/trips/\(tripId)/book",
+            method: .post,
+            body: body
+        )
+        return BookTripResult(
+            trip: decoded.trip,
+            paymentBookingId: decoded.paymentBookingId,
+            payment: decoded.payment,
+            chatConversationId: decoded.chatConversationId
+        )
     }
 
     /// Marketplace trip group chat (`GET /api/trips/:id/chat`).
@@ -4118,83 +5033,77 @@ extension NetworkService {
     // MARK: - Hotels API
     
     func getHotels() async throws -> [Hotel] {
-        return try await request(endpoint: "/api/hotels")
+        // Hotels catalog API is not shipped — trips store hotelLabel locally.
+        return []
     }
     
     func getHotel(id: String) async throws -> Hotel {
-        return try await request(endpoint: "/api/hotels/\(id)")
+        throw NetworkError.unknown(
+            NSError(
+                domain: "DiveHub.Hotels",
+                code: 404,
+                userInfo: [
+                    NSLocalizedDescriptionKey: LocalizationService.shared.localizedString(
+                        "tripHotelNotFound",
+                        table: "trips"
+                    ),
+                ]
+            )
+        )
     }
     
     func createHotel(name: String, url: String? = nil) async throws -> Hotel {
-        struct CreateHotelDTO: Codable {
-            let name: String
-            let description: String
-            let address: String
-            let city: String
-            let country: String
-            let photos: [String]
-            let amenities: [String]
-            let roomTypes: [RoomTypeDTO]
-            
-            struct RoomTypeDTO: Codable {
-                let name: String
-                let description: String
-                let maxOccupancy: Int
-            }
-        }
-        
-        // Create hotel with minimal required fields
-        let dto = CreateHotelDTO(
-            name: name,
-            description: name, // Use name as description if not provided
-            address: name, // Use name as address if not provided
-            city: "Unknown",
-            country: "Unknown",
-            photos: [],
-            amenities: [],
-            roomTypes: []
+        // Backend has no /api/hotels write API — trip create/update uses hotelLabel instead.
+        throw NetworkError.unknown(
+            NSError(
+                domain: "DiveHub.Hotels",
+                code: 501,
+                userInfo: [
+                    NSLocalizedDescriptionKey: LocalizationService.shared.localizedString(
+                        "tripHotelNotFound",
+                        table: "trips"
+                    ),
+                ]
+            )
         )
-        
-        return try await request(endpoint: "/api/hotels", method: .post, body: dto)
     }
     
     func createYacht(name: String, url: String? = nil) async throws -> Yacht {
-        struct CreateYachtDTO: Codable {
-            let name: String
-            let description: String
-            let photos: [String]
-            let capacity: Int
-            let amenities: [String]
-            let cabinTypes: [CabinTypeDTO]
-            
-            struct CabinTypeDTO: Codable {
-                let name: String
-                let description: String
-                let capacity: Int
-            }
-        }
-        
-        // Create yacht with minimal required fields
-        let dto = CreateYachtDTO(
-            name: name,
-            description: name, // Use name as description if not provided
-            photos: [],
-            capacity: 0, // Default capacity
-            amenities: [],
-            cabinTypes: []
+        // Backend has no /api/yachts write API — trip create/update uses yachtLabel instead.
+        throw NetworkError.unknown(
+            NSError(
+                domain: "DiveHub.Yachts",
+                code: 501,
+                userInfo: [
+                    NSLocalizedDescriptionKey: LocalizationService.shared.localizedString(
+                        "tripYachtNotFound",
+                        table: "trips"
+                    ),
+                ]
+            )
         )
-        
-        return try await request(endpoint: "/api/yachts", method: .post, body: dto)
     }
     
     // MARK: - Yachts API
     
     func getYachts() async throws -> [Yacht] {
-        return try await request(endpoint: "/api/yachts")
+        // Yachts catalog API is not shipped — trips store yachtLabel locally.
+        return []
     }
     
     func getYacht(id: String) async throws -> Yacht {
-        return try await request(endpoint: "/api/yachts/\(id)")
+        throw NetworkError.unknown(
+            NSError(
+                domain: "DiveHub.Yachts",
+                code: 404,
+                userInfo: [
+                    NSLocalizedDescriptionKey: LocalizationService.shared.localizedString(
+                        "tripYachtNotFound",
+                        table: "trips"
+                    ),
+                ]
+            )
+        )
     }
     
     // MARK: - Courses API
@@ -4595,6 +5504,25 @@ extension NetworkService {
 
     // MARK: - Partner registration (public, no auth required)
 
+    func createPartnerRegistrationSession(email: String? = nil) async throws -> PartnerRegistrationSessionResponse {
+        try await request(
+            endpoint: "/api/v1/partner-registrations/session",
+            method: .post,
+            body: PartnerRegistrationSessionRequest(email: email)
+        )
+    }
+
+    func verifyPartnerRegistrationSessionOtp(
+        sessionToken: String,
+        code: String
+    ) async throws -> PartnerRegistrationVerifyOtpResponse {
+        try await request(
+            endpoint: "/api/v1/partner-registrations/session/verify-otp",
+            method: .post,
+            body: PartnerRegistrationVerifyOtpRequest(sessionToken: sessionToken, code: code)
+        )
+    }
+
     func submitPartnerRegistration(body: PartnerRegistrationRequestBody) async throws -> PartnerRegistrationAPIResponse {
         try await request(
             endpoint: "/api/v1/partner-registrations",
@@ -4603,8 +5531,13 @@ extension NetworkService {
         )
     }
 
-    /// Public ownership-proof upload for catalog partner contact form.
-    func uploadPartnerProof(fileData: Data, filename: String, mimeType: String) async throws -> String {
+    /// Public ownership-proof upload — requires registration session token.
+    func uploadPartnerProof(
+        fileData: Data,
+        filename: String,
+        mimeType: String,
+        sessionToken: String
+    ) async throws -> String {
         guard let url = URL(string: baseURL + "/api/v1/partner-registrations/proof") else {
             throw NetworkError.invalidURL
         }
@@ -4619,6 +5552,7 @@ extension NetworkService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(sessionToken, forHTTPHeaderField: "X-Registration-Session")
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -4782,6 +5716,14 @@ extension NetworkService {
 
     /// Multipart upload → `image_id` for `createImageProcessJob`.
     func uploadImageForProcessing(jpegData: Data, filename: String = "photo.jpg") async throws -> String {
+        try await uploadImageForProcessing(jpegData: jpegData, filename: filename, allowAuthRetry: true)
+    }
+
+    private func uploadImageForProcessing(
+        jpegData: Data,
+        filename: String,
+        allowAuthRetry: Bool
+    ) async throws -> String {
         let path = "/api/v1/image/upload"
         guard let url = URL(string: baseURL + path) else { throw NetworkError.invalidURL }
         var request = URLRequest(url: url)
@@ -4800,6 +5742,17 @@ extension NetworkService {
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw NetworkError.noData }
+        if http.statusCode == 401, allowAuthRetry,
+           getAuthToken() != nil,
+           KeychainService.shared.getRefreshToken() != nil {
+            let failedAccess = getAuthToken()
+            _ = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
+            return try await uploadImageForProcessing(
+                jpegData: jpegData,
+                filename: filename,
+                allowAuthRetry: false
+            )
+        }
         guard (200...299).contains(http.statusCode) else { throw NetworkError.serverError(http.statusCode) }
         let decoded = try JSONDecoder().decode(ImageUploadResponse.self, from: data)
         return decoded.image_id
@@ -4824,6 +5777,10 @@ extension NetworkService {
 
     /// Raw JPEG/PNG bytes when job is done.
     func downloadImageProcessResult(jobId: String) async throws -> Data {
+        try await downloadImageProcessResult(jobId: jobId, allowAuthRetry: true)
+    }
+
+    private func downloadImageProcessResult(jobId: String, allowAuthRetry: Bool) async throws -> Data {
         let path = "/api/v1/image/result/\(jobId)"
         guard let url = URL(string: baseURL + path) else { throw NetworkError.invalidURL }
         var request = URLRequest(url: url)
@@ -4833,6 +5790,13 @@ extension NetworkService {
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw NetworkError.noData }
+        if http.statusCode == 401, allowAuthRetry,
+           getAuthToken() != nil,
+           KeychainService.shared.getRefreshToken() != nil {
+            let failedAccess = getAuthToken()
+            _ = try await resolveAccessTokenAfter401(failedAccessToken: failedAccess)
+            return try await downloadImageProcessResult(jobId: jobId, allowAuthRetry: false)
+        }
         guard (200...299).contains(http.statusCode) else { throw NetworkError.serverError(http.statusCode) }
         return data
     }

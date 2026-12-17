@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,9 +54,10 @@ import com.divehub.app.data.remote.dto.CreateCenterServiceDto
 import com.divehub.app.data.remote.dto.UpdateCenterServiceDto
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.data.repository.TripsRepository
+import com.divehub.app.ui.components.IosFormRouteHeader
+import com.divehub.app.ui.components.IosLargeTitle
 import com.divehub.app.ui.main.SessionViewModel
 import com.divehub.app.ui.theme.IosDesign
-import com.divehub.app.ui.theme.diveHubTopAppBarColors
 import com.divehub.app.ui.theme.iosChromePageBackground
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -180,59 +180,31 @@ private fun CenterServiceEditorScreen(
     } else {
         stringResource(R.string.admin_services_edit)
     }
-    val serviceTypeDisplay = remember(draft.serviceType) {
-        when (draft.serviceType) {
-            "fun_dive" -> "Развлекательное погружение"
-            "package" -> "Пакет"
-            "night_dive" -> "Ночное погружение"
-            "pool_session" -> "Бассейн"
-            "equipment_rental" -> "Аренда снаряжения"
-            "course" -> "Курс"
-            else -> "Другое"
-        }
-    }
-    val pricingUnitDisplay = remember(draft.pricingUnit) {
-        when (draft.pricingUnit) {
-            "per_person" -> "за человека"
-            "per_group" -> "за группу"
-            "per_hour" -> "за час"
-            "per_day" -> "за день"
-            else -> draft.pricingUnit
-        }
-    }
+    val serviceTypeDisplay = serviceTypeLabel(draft.serviceType)
+    val pricingUnitDisplay = pricingUnitLabel(draft.pricingUnit)
     Scaffold(
         containerColor = iosChromePageBackground(),
-        topBar = {
-            CenterAlignedTopAppBar(
-                colors = diveHubTopAppBarColors(),
-                navigationIcon = {
-                    TextButton(onClick = onCancel, enabled = !saving) {
-                        Text(stringResource(R.string.common_cancel))
-                    }
-                },
-                title = { Text("") },
-                actions = {
-                    TextButton(onClick = onSave, enabled = !saving) {
-                        Text(stringResource(R.string.common_save))
-                    }
-                },
-            )
-        },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(padding),
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp),
+            IosFormRouteHeader(
+                title = title,
+                cancelLabel = stringResource(R.string.common_cancel),
+                onCancel = onCancel,
+                doneLabel = stringResource(R.string.common_save),
+                onDone = onSave,
+                doneEnabled = !saving,
             )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
             error?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     it,
@@ -281,15 +253,7 @@ private fun CenterServiceEditorScreen(
                         onDismissRequest = { typeMenuExpanded = false },
                     ) {
                         serviceTypeOptions.forEach { opt ->
-                            val label = when (opt) {
-                                "fun_dive" -> "Развлекательное погружение"
-                                "package" -> "Пакет"
-                                "night_dive" -> "Ночное погружение"
-                                "pool_session" -> "Бассейн"
-                                "equipment_rental" -> "Аренда снаряжения"
-                                "course" -> "Курс"
-                                else -> "Другое"
-                            }
+                            val label = serviceTypeLabel(opt)
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 onClick = {
@@ -365,13 +329,8 @@ private fun CenterServiceEditorScreen(
                         expanded = pricingUnitMenuExpanded,
                         onDismissRequest = { pricingUnitMenuExpanded = false },
                     ) {
-                        listOf("per_person", "per_group", "per_hour", "per_day").forEach { opt ->
-                            val label = when (opt) {
-                                "per_person" -> "за человека"
-                                "per_group" -> "за группу"
-                                "per_hour" -> "за час"
-                                else -> "за день"
-                            }
+                        listOf("per_person", "per_group", "per_hour", "per_day", "per_session").forEach { opt ->
+                            val label = pricingUnitLabel(opt)
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 onClick = {
@@ -505,6 +464,7 @@ private fun CenterServiceEditorScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     CircularProgressIndicator()
                 }
+            }
             }
         }
     }
@@ -696,13 +656,11 @@ fun CenterServicesTabRoute(graph: AppGraph, sessionVm: SessionViewModel) {
         return
     }
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            CenterAlignedTopAppBar(
-                colors = diveHubTopAppBarColors(),
-                title = { Text(stringResource(R.string.partner_tab_services), fontWeight = FontWeight.SemiBold) },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosLargeTitle(
+                title = stringResource(R.string.partner_tab_services),
+                trailing = {
                     IconButton(onClick = {
                         editorError = null
                         editorDraft = ServiceEditorDraft()
@@ -711,16 +669,13 @@ fun CenterServicesTabRoute(graph: AppGraph, sessionVm: SessionViewModel) {
                     }
                 },
             )
-        },
-    ) { padding ->
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = { loadGen++ },
-            modifier = Modifier
-                .fillMaxSize()
-                .background(IosDesign.Profile.pageBackground)
-                .padding(padding),
-        ) {
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { loadGen++ },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(IosDesign.Profile.pageBackground),
+            ) {
             when {
                 loading && services.isEmpty() -> Column(
                     Modifier.fillMaxSize(),
@@ -803,7 +758,7 @@ fun CenterServicesTabRoute(graph: AppGraph, sessionVm: SessionViewModel) {
                                         )
                                     }
                                     s.type?.takeIf { it.isNotBlank() }?.let {
-                                        Text(it.replace('_', ' '), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(serviceTypeLabel(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     s.description?.takeIf { it.isNotBlank() }?.let {
                                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -825,5 +780,28 @@ fun CenterServicesTabRoute(graph: AppGraph, sessionVm: SessionViewModel) {
                 }
             }
         }
+        }
     }
+}
+
+@Composable
+private fun serviceTypeLabel(type: String): String = when (type) {
+    "fun_dive" -> stringResource(R.string.admin_service_type_fun_dive)
+    "package" -> stringResource(R.string.admin_service_type_package)
+    "night_dive" -> stringResource(R.string.admin_service_type_night_dive)
+    "pool_session" -> stringResource(R.string.admin_service_type_pool_session)
+    "equipment_rental" -> stringResource(R.string.admin_service_type_equipment_rental)
+    "course" -> stringResource(R.string.admin_service_type_course)
+    else -> stringResource(R.string.admin_service_type_other)
+}
+
+@Composable
+private fun pricingUnitLabel(unit: String): String = when (unit) {
+    "per_person" -> stringResource(R.string.admin_pricing_per_person)
+    "per_group" -> stringResource(R.string.admin_pricing_per_group)
+    "per_hour" -> stringResource(R.string.admin_pricing_per_hour)
+    "per_day" -> stringResource(R.string.admin_pricing_per_day)
+    "per_session" -> stringResource(R.string.admin_pricing_per_session)
+    "per_dive" -> stringResource(R.string.admin_pricing_per_dive)
+    else -> unit
 }

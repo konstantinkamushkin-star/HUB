@@ -1,8 +1,8 @@
 package com.divehub.app.data
 
 import com.divehub.app.AppGraph
+import com.divehub.app.data.remote.dto.AddDiveCenterInstructorRequestDto
 import com.divehub.app.data.remote.dto.AdminCenterInstructorsLocal
-import com.divehub.app.data.remote.dto.AdminInstructorLocal
 import com.divehub.app.data.remote.dto.UserDto
 import com.google.gson.reflect.TypeToken
 
@@ -10,55 +10,51 @@ class AdminCenterInstructorsRepository(private val graph: AppGraph) {
 
     private val gson get() = graph.gson
 
+    /**
+     * Server roster is source of truth. Legacy local add/remove overlays used to hide
+     * real instructors or show fake ones after failed local-only edits — drop them.
+     */
     suspend fun mergeWithLocal(centerId: String, remote: List<UserDto>): List<UserDto> {
-        val local = getCenterData(centerId)
-        val removed = local.removedIds.toSet()
-        val byId = LinkedHashMap<String, UserDto>()
-        remote.filterNot { removed.contains(it.id) }.forEach { byId[it.id] = it }
-        local.added.forEach { a ->
-            byId[a.id] = UserDto(
-                id = a.id,
-                email = a.email,
-                firstName = a.firstName,
-                lastName = a.lastName,
-                role = a.role,
-            )
-        }
-        return byId.values.toList()
+        clearCenterOverlay(centerId)
+        return remote
     }
 
-    suspend fun assign(centerId: String, user: UserDto) {
+    private suspend fun clearCenterOverlay(centerId: String) {
         val all = loadAll().toMutableList()
-        val idx = all.indexOfFirst { it.centerId == centerId }
-        val current = if (idx >= 0) all[idx] else AdminCenterInstructorsLocal(centerId = centerId)
-        val added = current.added.filterNot { it.id == user.id }.toMutableList().apply {
-            add(
-                AdminInstructorLocal(
-                    id = user.id,
-                    email = user.email,
-                    firstName = user.firstName,
-                    lastName = user.lastName,
-                    role = user.role,
-                ),
-            )
-        }
-        val next = current.copy(
-            added = added,
-            removedIds = current.removedIds.filterNot { it == user.id },
+        val before = all.size
+        all.removeAll { it.centerId == centerId }
+        if (all.size != before) saveAll(all)
+    }
+
+    /** `POST /api/v1/dive-centers/{centerId}/instructors` then clears local overlay for [user]. */
+    suspend fun assignRemote(centerId: String, user: UserDto) {
+        graph.exploreApi().addDiveCenterInstructor(
+            centerId,
+            AddDiveCenterInstructorRequestDto(userId = user.id),
         )
-        if (idx >= 0) all[idx] = next else all.add(next)
-        saveAll(all)
+        clearLocalOverlayForUser(centerId, user.id)
     }
 
-    suspend fun unassign(centerId: String, userId: String) {
+    /** `DELETE /api/v1/dive-centers/{centerId}/instructors/{userId}` then clears local overlay. */
+    suspend fun unassignRemote(centerId: String, userId: String) {
+        graph.exploreApi().removeDiveCenterInstructor(centerId, userId)
+        clearLocalOverlayForUser(centerId, userId)
+    }
+
+    private suspend fun clearLocalOverlayForUser(centerId: String, userId: String) {
         val all = loadAll().toMutableList()
         val idx = all.indexOfFirst { it.centerId == centerId }
-        val current = if (idx >= 0) all[idx] else AdminCenterInstructorsLocal(centerId = centerId)
+        if (idx < 0) return
+        val current = all[idx]
         val next = current.copy(
             added = current.added.filterNot { it.id == userId },
-            removedIds = (current.removedIds + userId).distinct().sorted(),
+            removedIds = current.removedIds.filterNot { it == userId },
         )
-        if (idx >= 0) all[idx] = next else all.add(next)
+        if (next.added.isEmpty() && next.removedIds.isEmpty()) {
+            all.removeAt(idx)
+        } else {
+            all[idx] = next
+        }
         saveAll(all)
     }
 

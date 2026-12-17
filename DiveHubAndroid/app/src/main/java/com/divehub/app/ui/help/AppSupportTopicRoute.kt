@@ -12,18 +12,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +35,10 @@ import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.ChatRepository
 import com.divehub.app.diveHubApp
+import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.theme.iosChromePageBackground
 import kotlinx.coroutines.launch
+import com.divehub.app.util.userFacingErrorMessage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,25 +52,20 @@ fun AppSupportTopicRoute(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.support_new_topic_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.support_new_topic_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
             )
-        },
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            ) {
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -99,7 +92,7 @@ fun AppSupportTopicRoute(
                             innerNav.popBackStack()
                             ctx.diveHubApp().emitDiverTab(com.divehub.app.ui.main.DiverTabIndices.CHAT)
                         }.onFailure { e ->
-                            error = e.message ?: ctx.getString(R.string.chat_error_generic)
+                            error = ctx.userFacingErrorMessage(e)
                         }
                         loading = false
                     }
@@ -117,6 +110,7 @@ fun AppSupportTopicRoute(
                     }
                     Text(stringResource(R.string.support_open_chat_button))
                 }
+            }
             }
         }
     }

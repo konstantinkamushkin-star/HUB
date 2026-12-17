@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
@@ -26,7 +25,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,7 +33,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -56,6 +53,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.data.AdminGearRepository
 import com.divehub.app.data.AuthRepository
@@ -66,6 +65,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.util.userFacingErrorMessage
 
 private const val STATUS_ALL = "all"
 
@@ -73,9 +74,14 @@ data class AdminGearUiState(
     val loading: Boolean = true,
     val items: List<AdminGearItemLocal> = emptyList(),
     val error: String? = null,
+    /** True when a center is linked but last remote sync failed — cache must not look like live stock. */
+    val remoteStale: Boolean = false,
+    /** True when profile has a dive center (remote gear API in use). */
+    val hasRemoteCenter: Boolean = false,
 )
 
 class AdminGearViewModel(
+    private val graph: AppGraph,
     private val repo: AdminGearRepository,
     private val auth: AuthRepository,
 ) : ViewModel() {
@@ -91,26 +97,51 @@ class AdminGearViewModel(
             val prev = _state.value
             _state.value = prev.copy(loading = true, error = null)
             val centerId = auth.cachedUser()?.diveCenterId?.trim().orEmpty()
+            val hasRemote = centerId.isNotBlank()
             runCatching {
-                if (centerId.isNotBlank()) repo.syncFromRemoteOrCache(centerId) else repo.loadAll()
+                if (hasRemote) {
+                    repo.syncFromRemoteWithFallback(centerId)
+                } else {
+                    Pair(repo.loadAll(), null as String?)
+                }
             }
-                .onSuccess { list ->
-                    _state.value = _state.value.copy(loading = false, error = null, items = list)
+                .onSuccess { (list, syncErr) ->
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = syncErr,
+                        items = list,
+                        remoteStale = hasRemote && syncErr != null,
+                        hasRemoteCenter = hasRemote,
+                    )
                 }
                 .onFailure { e ->
-                    _state.value = prev.copy(loading = false, error = e.message ?: "Error")
+                    _state.value = prev.copy(
+                        loading = false,
+                        error = graph.application.userFacingErrorMessage(e),
+                        remoteStale = hasRemote,
+                        hasRemoteCenter = hasRemote,
+                    )
                 }
         }
     }
 
+    private fun blockIfRemoteStale(): Boolean {
+        if (!_state.value.remoteStale) return false
+        _state.update {
+            it.copy(error = graph.application.getString(R.string.admin_gear_mutations_blocked))
+        }
+        return true
+    }
+
     fun setStatus(itemId: String, status: String) {
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val centerId = auth.cachedUser()?.diveCenterId?.trim().orEmpty()
             if (centerId.isNotBlank()) {
                 runCatching { repo.patchStatusRemote(itemId, status, centerId) }
                     .onSuccess { refresh() }
                     .onFailure { e ->
-                        _state.update { it.copy(error = e.message ?: "Error") }
+                        _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) }
                     }
             } else {
                 _state.update { st ->
@@ -125,13 +156,14 @@ class AdminGearViewModel(
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val centerId = auth.cachedUser()?.diveCenterId?.trim().orEmpty()
             if (centerId.isNotBlank()) {
                 runCatching {
                     repo.createRemote(centerId, cleanName, category, manufacturer)
                 }.onSuccess { refresh() }
                     .onFailure { e ->
-                        _state.update { it.copy(error = e.message ?: "Error") }
+                        _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) }
                     }
             } else {
                 val item = AdminGearItemLocal(
@@ -151,7 +183,7 @@ class AdminGearViewModel(
         fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return AdminGearViewModel(AdminGearRepository(graph), AuthRepository(graph)) as T
+                return AdminGearViewModel(graph, AdminGearRepository(graph), AuthRepository(graph)) as T
             }
         }
     }
@@ -184,34 +216,31 @@ fun AdminGearManagementRoute(graph: AppGraph, innerNav: NavController) {
     val kpiMaintenance = visible.count { it.status == "maintenance" }
     val kpiScrapped = visible.count { it.status == "scrapped" }
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.admin_gear_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.admin_gear_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(onClick = { vm.refresh() }, enabled = !state.loading) {
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
                     }
-                    IconButton(onClick = { showAddSheet = true }) {
+                    IconButton(
+                        onClick = { showAddSheet = true },
+                        enabled = !state.remoteStale,
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = stringResource(R.string.admin_gear_add))
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
+            when {
             state.loading && state.items.isEmpty() -> Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
             state.error != null && state.items.isEmpty() -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -222,7 +251,7 @@ fun AdminGearManagementRoute(graph: AppGraph, innerNav: NavController) {
             else -> PullToRefreshBox(
                 isRefreshing = state.loading && state.items.isNotEmpty(),
                 onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -230,12 +259,41 @@ fun AdminGearManagementRoute(graph: AppGraph, innerNav: NavController) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item {
-                        Text(
-                            stringResource(R.string.admin_gear_local_only_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 10.dp),
-                        )
+                        if (state.remoteStale) {
+                            Text(
+                                stringResource(R.string.admin_gear_stale_banner),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Color(0xFFFFEBEE),
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .padding(12.dp),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            state.error?.takeIf { it.isNotBlank() }?.let { detail ->
+                                Text(
+                                    detail,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            TextButton(onClick = { vm.refresh() }) {
+                                Text(stringResource(R.string.common_retry))
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        } else if (!state.hasRemoteCenter) {
+                            Text(
+                                stringResource(R.string.admin_gear_local_only_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                        }
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
@@ -270,25 +328,22 @@ fun AdminGearManagementRoute(graph: AppGraph, innerNav: NavController) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             listOf(STATUS_ALL, "available", "issued", "maintenance", "scrapped").forEach { key ->
-                                FilterChip(
+                                val label = when (key) {
+                                    STATUS_ALL -> stringResource(R.string.admin_gear_status_all)
+                                    "available" -> stringResource(R.string.admin_gear_status_available)
+                                    "issued" -> stringResource(R.string.admin_gear_status_issued)
+                                    "maintenance" -> stringResource(R.string.admin_gear_status_maintenance)
+                                    else -> stringResource(R.string.admin_gear_status_scrapped)
+                                }
+                                IosCapsuleChip(
+                                    text = label,
                                     selected = statusFilter == key,
                                     onClick = { statusFilter = key },
-                                    label = {
-                                        Text(
-                                            when (key) {
-                                                STATUS_ALL -> stringResource(R.string.admin_gear_status_all)
-                                                "available" -> stringResource(R.string.admin_gear_status_available)
-                                                "issued" -> stringResource(R.string.admin_gear_status_issued)
-                                                "maintenance" -> stringResource(R.string.admin_gear_status_maintenance)
-                                                else -> stringResource(R.string.admin_gear_status_scrapped)
-                                            },
-                                        )
-                                    },
                                 )
                             }
                         }
                     }
-                    if (state.error != null) {
+                    if (state.error != null && !state.remoteStale) {
                         item {
                             Text(
                                 state.error ?: "",
@@ -306,10 +361,15 @@ fun AdminGearManagementRoute(graph: AppGraph, innerNav: NavController) {
                         }
                     } else {
                         items(visible, key = { it.id }) { item ->
-                            GearItemRow(item = item, onSetStatus = { vm.setStatus(item.id, it) })
+                            GearItemRow(
+                                item = item,
+                                mutationsEnabled = !state.remoteStale,
+                                onSetStatus = { vm.setStatus(item.id, it) },
+                            )
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -328,12 +388,13 @@ fun AdminGearManagementRoute(graph: AppGraph, innerNav: NavController) {
 @Composable
 private fun GearItemRow(
     item: AdminGearItemLocal,
+    mutationsEnabled: Boolean,
     onSetStatus: (String) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -358,7 +419,7 @@ private fun GearItemRow(
                         color = Color.White,
                     )
                 }
-                TextButton(onClick = { menu = true }) {
+                TextButton(onClick = { menu = true }, enabled = mutationsEnabled) {
                     Text(stringResource(R.string.admin_gear_change_status))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

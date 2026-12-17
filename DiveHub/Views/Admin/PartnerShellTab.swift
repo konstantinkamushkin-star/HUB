@@ -34,8 +34,10 @@ enum PartnerShellTab {
     }
 
     /// Видимые вкладки снизу: порядок из [bottomBarOrder] или по умолчанию, минус [bottomBarHiddenTabs].
-    static func visibleKeys(from layout: AdminDashboardLayoutPayload) -> [String] {
-        let hidden = Set((layout.bottomBarHiddenTabs ?? []).map { $0.lowercased() }).subtracting(["dashboard"])
+    static func visibleKeys(from layout: AdminDashboardLayoutPayload, revealed: Set<String> = []) -> [String] {
+        let hidden = Set((layout.bottomBarHiddenTabs ?? []).map { $0.lowercased() })
+            .subtracting(["dashboard"])
+            .subtracting(revealed)
         return fullBottomBarOrder(from: layout).filter { !hidden.contains($0) }
     }
 

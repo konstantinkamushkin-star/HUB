@@ -10,25 +10,57 @@ import Combine
 
 struct NotificationsView: View {
     @StateObject private var viewModel = NotificationsViewModel()
+    @StateObject private var localizationService = LocalizationService.shared
     
     var body: some View {
-        List {
-            ForEach(viewModel.notifications) { notification in
-                NotificationRow(notification: notification) { notification in
-                    viewModel.handleNotificationTap(notification)
+        Group {
+            if viewModel.isLoading && viewModel.notifications.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = viewModel.error, viewModel.notifications.isEmpty {
+                VStack(spacing: 16) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 44))
+                        .foregroundColor(.orange)
+                    Text(localizationService.localizedString("errorLoadingData", table: "errors"))
+                        .font(.headline)
+                    Text(NetworkError.userFacingMessage(error))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                    Button(localizationService.localizedString("retry")) {
+                        Task { await viewModel.loadNotifications() }
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button(role: .destructive, action: {
-                        Task {
-                            await viewModel.deleteNotification(notification.id)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    if viewModel.notifications.isEmpty {
+                        Text(localizationService.localizedString("noResults", table: "common"))
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(viewModel.notifications) { notification in
+                        NotificationRow(notification: notification) { notification in
+                            viewModel.handleNotificationTap(notification)
                         }
-                    }) {
-                        Label("ui_inventory_delete".localized, systemImage: "trash")
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive, action: {
+                                Task {
+                                    await viewModel.deleteNotification(notification.id)
+                                }
+                            }) {
+                                Label("ui_inventory_delete".localized, systemImage: "trash")
+                            }
+                        }
                     }
                 }
+                .listStyle(.insetGrouped)
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle("ui_notifications_notifications".localized)
         .diveHubNavigationChrome()
         .toolbar {
@@ -41,8 +73,26 @@ struct NotificationsView: View {
                 .disabled(viewModel.notifications.isEmpty)
             }
         }
+        .refreshable {
+            await viewModel.loadNotifications()
+        }
         .task {
             await viewModel.loadNotifications()
+        }
+        .alert(
+            localizationService.localizedString("error", table: "common"),
+            isPresented: Binding(
+                get: { viewModel.error != nil && !viewModel.notifications.isEmpty },
+                set: { if !$0 { viewModel.error = nil } }
+            )
+        ) {
+            Button(localizationService.localizedString("ok"), role: .cancel) {
+                viewModel.error = nil
+            }
+        } message: {
+            if let error = viewModel.error {
+                Text(NetworkError.userFacingMessage(error))
+            }
         }
     }
 }
@@ -50,6 +100,15 @@ struct NotificationsView: View {
 struct NotificationRow: View {
     let notification: AppNotification
     var onTap: (AppNotification) -> Void = { _ in }
+    @StateObject private var localizationService = LocalizationService.shared
+
+    private var copy: (String, String) {
+        BookingNotificationCopy.display(
+            title: notification.title,
+            message: notification.message,
+            language: localizationService.currentLanguage
+        )
+    }
     
     var body: some View {
         HStack(spacing: 12) {
@@ -59,11 +118,11 @@ struct NotificationRow: View {
                 .frame(width: 40)
             
             VStack(alignment: .leading, spacing: 4) {
-                Text(notification.title)
+                Text(copy.0)
                     .font(.headline)
                     .foregroundColor(notification.isRead ? .secondary : .primary)
                 
-                Text(notification.message)
+                Text(copy.1)
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .lineLimit(2)
@@ -92,6 +151,8 @@ struct NotificationRow: View {
 struct AppNotification: Identifiable {
     let id: String
     let type: NotificationType
+    /// Wire type string from API (e.g. `center_booking`) — used for deep-link rewrite.
+    let typeKey: String
     let title: String
     let message: String
     let icon: String
@@ -129,6 +190,7 @@ class NotificationsViewModel: ObservableObject {
             )
             
             notifications = response.notifications
+            AppIconBadgeSync.refreshAfterRead()
         } catch {
             self.error = error
         }
@@ -159,10 +221,10 @@ class NotificationsViewModel: ObservableObject {
             ) as EmptyResponse
             
             notifications = notifications.map { notification in
-                // Mark as read locally
-                return AppNotification(
+                AppNotification(
                     id: notification.id,
                     type: notification.type,
+                    typeKey: notification.typeKey,
                     title: notification.title,
                     message: notification.message,
                     icon: notification.icon,
@@ -171,18 +233,71 @@ class NotificationsViewModel: ObservableObject {
                     actionURL: notification.actionURL
                 )
             }
+            AppIconBadgeSync.refreshAfterRead()
         } catch {
             self.error = error
         }
     }
     
     func handleNotificationTap(_ notification: AppNotification) {
-        // Navigate based on notification type
-        guard notification.actionURL != nil else { return }
-        
-        // Parse action URL and navigate accordingly
-        // For now, this would be handled by a navigation coordinator
-        // Example: booking://123, message://456, etc.
+        if !notification.isRead {
+            Task { await markSingleRead(notification.id) }
+        }
+        guard let raw = notification.actionURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return }
+        // Legacy staff alerts used divehub://bookings (diver surface). Rewrite by typeKey.
+        let resolved = DiveHubPushDeepLink.resolveBookingActionURL(raw, typeKey: notification.typeKey)
+        guard let url = URL(string: resolved) else { return }
+
+        // In-app only — never open http(s)/custom schemes from inbox taps
+        // (server also strips non-divehub actionURLs; defense in depth).
+        let scheme = (url.scheme ?? "").lowercased()
+        guard scheme == "divehub" else { return }
+        openDiveHubDeepLink(url)
+    }
+
+    private func markSingleRead(_ id: String) async {
+        do {
+            _ = try await NetworkService.shared.request(
+                endpoint: "/api/notifications/\(id)/read",
+                method: .post,
+                body: Optional<String>.none
+            ) as EmptyResponse
+            if let idx = notifications.firstIndex(where: { $0.id == id }) {
+                let n = notifications[idx]
+                notifications[idx] = AppNotification(
+                    id: n.id,
+                    type: n.type,
+                    typeKey: n.typeKey,
+                    title: n.title,
+                    message: n.message,
+                    icon: n.icon,
+                    isRead: true,
+                    createdAt: n.createdAt,
+                    actionURL: n.actionURL
+                )
+            }
+            AppIconBadgeSync.refreshAfterRead()
+        } catch {
+            // Keep unread indicator; surface so mark-read failures are not silent (Android parity).
+            self.error = error
+        }
+    }
+
+    private func openDiveHubDeepLink(_ url: URL) {
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "social":
+            NotificationCenter.default.post(name: .diveHubNavigateToSocial, object: nil)
+        case "explore", "home", "map":
+            NotificationCenter.default.post(name: .diveHubNavigateToExploreDiveSitesMap, object: nil)
+        case "chat", "feed", "logbook", "profile", "trip", "trips",
+             "dive_center", "center", "shop", "shops", "user", "instructor", "search", "hashtag",
+             "bookings", "admin_bookings":
+            DiveHubDeepLinkBus.open(url)
+        default:
+            DiveHubDeepLinkBus.open(url)
+        }
     }
 }
 
@@ -202,6 +317,7 @@ extension AppNotification: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         let typeString = try container.decode(String.self, forKey: .type)
+        typeKey = typeString
         type = NotificationType(rawValue: typeString) ?? .system
         title = try container.decode(String.self, forKey: .title)
         message = try container.decode(String.self, forKey: .message)
@@ -214,7 +330,7 @@ extension AppNotification: Codable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
-        try container.encode(type.rawValue, forKey: .type)
+        try container.encode(typeKey.isEmpty ? type.rawValue : typeKey, forKey: .type)
         try container.encode(title, forKey: .title)
         try container.encode(message, forKey: .message)
         try container.encode(icon, forKey: .icon)
@@ -237,7 +353,9 @@ extension AppNotification.NotificationType: Codable {
     
     init?(rawValue: String) {
         switch rawValue {
-        case "booking": self = .booking
+        // Booking family (diver + center staff) — do not collapse to .system.
+        case "booking", "booking_reminder", "center_booking", "booking_payment_review":
+            self = .booking
         case "message": self = .message
         case "review": self = .review
         case "achievement": self = .achievement

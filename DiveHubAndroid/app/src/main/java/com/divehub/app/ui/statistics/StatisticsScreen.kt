@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -31,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -52,6 +50,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosErrorState
+import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosChromePageBackground
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,16 +62,13 @@ fun StatisticsRoute(graph: AppGraph, innerNav: NavController) {
     val vm: StatisticsViewModel = viewModel(factory = StatisticsViewModel.factory(graph, app))
     val state by vm.state.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.screen_statistics)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.screen_statistics),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(
                         onClick = { vm.refresh() },
                         enabled = !state.loading,
@@ -78,32 +77,24 @@ fun StatisticsRoute(graph: AppGraph, innerNav: NavController) {
                     }
                 },
             )
-        },
-    ) { padding ->
         when {
             state.loading && state.stats == null -> Box(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize().weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator()
             }
-            state.error != null && state.stats == null -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.error ?: stringResource(R.string.common_error))
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { vm.refresh() }) {
-                    Text(stringResource(R.string.common_retry))
-                }
-            }
+            state.error != null && state.stats == null -> IosErrorState(
+                error = state.error,
+                onRetry = { vm.refresh() },
+                modifier = Modifier.weight(1f),
+            )
             state.stats != null -> {
                 val s = state.stats!!
                 PullToRefreshBox(
                     isRefreshing = state.loading,
                     onRefresh = { vm.refresh() },
-                    modifier = Modifier.fillMaxSize().padding(padding),
+                    modifier = Modifier.fillMaxSize().weight(1f),
                 ) {
                     Column(
                         Modifier
@@ -219,6 +210,7 @@ fun StatisticsRoute(graph: AppGraph, innerNav: NavController) {
                 }
             }
         }
+        }
     }
 }
 
@@ -238,7 +230,9 @@ private fun StatCard(
 ) {
     Card(
         modifier = modifier,
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = IosDesign.Profile.groupedCard),
+        shape = IosDesign.CardCorner,
     ) {
         Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
@@ -254,7 +248,9 @@ private fun MonthBars(rows: List<Pair<String, Int>>) {
     val max = rows.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
     Card(
         modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = IosDesign.Profile.groupedCard),
+        shape = IosDesign.CardCorner,
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             rows.forEach { (month, count) ->

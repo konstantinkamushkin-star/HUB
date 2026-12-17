@@ -16,6 +16,8 @@ struct Course: Identifiable, Equatable {
     var trainingSystems: [String] // e.g., ["PADI", "SSI", "NAUI"]
     var program: [CourseModule]
     var duration: Int // in days
+    /// Max seats per enrollment booking (set when creating/editing the course).
+    var maxParticipants: Int
     var prerequisites: [String]? // Required certifications
     var diveCenterId: String? // If course belongs to a dive center
     /// Первый из списка инструкторов (совместимость со старым API).
@@ -23,6 +25,9 @@ struct Course: Identifiable, Equatable {
     /// User IDs инструкторов центра, ведущих курс (из `dive_centers.instructor_ids`).
     var instructorIds: [String]
     var photos: [String] // URLs
+    /// Quoted list price; `nil` / ≤0 means on request (never invent $0 USD).
+    var priceAmount: Double?
+    var currency: String?
     var createdAt: Date
     var updatedAt: Date
     
@@ -31,6 +36,17 @@ struct Course: Identifiable, Equatable {
         if !instructorIds.isEmpty { return instructorIds }
         if let i = instructorId { return [i] }
         return []
+    }
+
+    /// Positive quoted amount, or nil when the center must confirm price.
+    var quotedPriceOrNil: Double? {
+        guard let priceAmount, priceAmount > 0 else { return nil }
+        return priceAmount
+    }
+
+    var quotedCurrencyOrUSD: String {
+        let c = currency?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return c.isEmpty ? "USD" : c.uppercased()
     }
     
     // Computed property for localized description
@@ -51,11 +67,14 @@ struct Course: Identifiable, Equatable {
         trainingSystems: [String],
         program: [CourseModule],
         duration: Int,
+        maxParticipants: Int = 8,
         prerequisites: [String]?,
         diveCenterId: String?,
         instructorId: String?,
         instructorIds: [String] = [],
         photos: [String],
+        priceAmount: Double? = nil,
+        currency: String? = nil,
         createdAt: Date,
         updatedAt: Date
     ) {
@@ -67,6 +86,7 @@ struct Course: Identifiable, Equatable {
         self.trainingSystems = trainingSystems
         self.program = program
         self.duration = duration
+        self.maxParticipants = max(1, min(100, maxParticipants))
         self.prerequisites = prerequisites
         self.diveCenterId = diveCenterId
         let norm = !instructorIds.isEmpty
@@ -75,6 +95,14 @@ struct Course: Identifiable, Equatable {
         self.instructorIds = norm
         self.instructorId = norm.first
         self.photos = photos
+        if let priceAmount, priceAmount > 0 {
+            self.priceAmount = priceAmount
+            let c = currency?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.currency = c.isEmpty ? "USD" : c.uppercased()
+        } else {
+            self.priceAmount = nil
+            self.currency = nil
+        }
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -88,11 +116,14 @@ struct Course: Identifiable, Equatable {
         case trainingSystems
         case program = "modules" // Бэкенд использует "modules", фронтенд - "program"
         case duration
+        case maxParticipants
         case prerequisites
         case diveCenterId
         case instructorId
         case instructorIds
         case photos
+        case priceAmount
+        case currency
         case createdAt
         case updatedAt
     }
@@ -166,6 +197,8 @@ extension Course: Codable {
         trainingSystems = try c.decodeIfPresent([String].self, forKey: .trainingSystems) ?? []
         program = try c.decodeIfPresent([CourseModule].self, forKey: .program) ?? []
         duration = try c.decodeIfPresent(Int.self, forKey: .duration) ?? 0
+        let decodedMax = try c.decodeIfPresent(Int.self, forKey: .maxParticipants) ?? 8
+        maxParticipants = max(1, min(100, decodedMax))
         prerequisites = try c.decodeIfPresent([String].self, forKey: .prerequisites)
         diveCenterId = try c.decodeIfPresent(String.self, forKey: .diveCenterId)
         let decodedSingle = try c.decodeIfPresent(String.self, forKey: .instructorId)
@@ -174,6 +207,16 @@ extension Course: Codable {
         instructorIds = norm
         instructorId = norm.first
         photos = try c.decodeIfPresent([String].self, forKey: .photos) ?? []
+        let decodedPrice = try c.decodeIfPresent(Double.self, forKey: .priceAmount)
+        if let decodedPrice, decodedPrice > 0 {
+            priceAmount = decodedPrice
+            let cur = try c.decodeIfPresent(String.self, forKey: .currency)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            currency = cur.isEmpty ? "USD" : cur.uppercased()
+        } else {
+            priceAmount = nil
+            currency = nil
+        }
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
@@ -188,11 +231,19 @@ extension Course: Codable {
         try c.encode(trainingSystems, forKey: .trainingSystems)
         try c.encode(program, forKey: .program)
         try c.encode(duration, forKey: .duration)
+        try c.encode(maxParticipants, forKey: .maxParticipants)
         try c.encodeIfPresent(prerequisites, forKey: .prerequisites)
         try c.encodeIfPresent(diveCenterId, forKey: .diveCenterId)
         try c.encodeIfPresent(instructorId, forKey: .instructorId)
         try c.encode(instructorIds, forKey: .instructorIds)
         try c.encode(photos, forKey: .photos)
+        if let quoted = quotedPriceOrNil {
+            try c.encode(quoted, forKey: .priceAmount)
+            try c.encode(quotedCurrencyOrUSD, forKey: .currency)
+        } else {
+            try c.encodeNil(forKey: .priceAmount)
+            try c.encodeNil(forKey: .currency)
+        }
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
     }

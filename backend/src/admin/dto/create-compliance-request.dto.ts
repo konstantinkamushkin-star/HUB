@@ -8,9 +8,8 @@ export class CreateComplianceRequestDto {
   @IsIn(['export_data', 'delete_data'])
   type: string;
 
-  @IsOptional()
   @IsString()
   @MinLength(3)
   @MaxLength(1000)
-  reason?: string;
+  reason: string;
 }

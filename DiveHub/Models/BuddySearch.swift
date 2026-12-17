@@ -49,7 +49,27 @@ struct BuddySearchUpsertResponse: Codable {
     let matches: [BuddySearchMatch]
 }
 
-struct BuddySearchMatchesResponse: Codable {
+struct BuddySearchMatchesResponse: Decodable {
+    let mine: BuddySearchIntent?
     let matchCount: Int
     let matches: [BuddySearchMatch]
+
+    enum CodingKeys: String, CodingKey {
+        case mine, matchCount, matches
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mine = try c.decodeIfPresent(BuddySearchIntent.self, forKey: .mine)
+        matches = try c.decodeIfPresent([BuddySearchMatch].self, forKey: .matches) ?? []
+        matchCount = try c.decodeIfPresent(Int.self, forKey: .matchCount) ?? matches.count
+    }
+
+    static let empty = BuddySearchMatchesResponse(mine: nil, matchCount: 0, matches: [])
+
+    init(mine: BuddySearchIntent?, matchCount: Int, matches: [BuddySearchMatch]) {
+        self.mine = mine
+        self.matchCount = matchCount
+        self.matches = matches
+    }
 }

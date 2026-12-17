@@ -24,8 +24,8 @@ struct NewChatWithFriendView: View {
                         .foregroundColor(.red)
                         .padding()
                 } else if friends.isEmpty {
-                    ContentUnavailableView(
-                        localizationService.localizedString("noFriends", table: "social"),
+                    DiveHubContentUnavailable(
+                        title: localizationService.localizedString("noFriends", table: "social"),
                         systemImage: "person.2.slash",
                         description: Text("ui_chat_add_friends_in_the_social_tab_to_start_a_chat".localized)
                     )
@@ -37,14 +37,7 @@ struct NewChatWithFriendView: View {
                             }
                         } label: {
                             HStack {
-                                AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: friend.avatarURL) ?? "")) { image in
-                                    image.resizable().aspectRatio(contentMode: .fill)
-                                } placeholder: {
-                                    Image(systemName: "person.circle.fill")
-                                        .foregroundColor(.secondary)
-                                }
-                                .frame(width: 44, height: 44)
-                                .clipShape(Circle())
+                                DiveHubUserAvatarView(avatarURL: friend.avatarURL, size: 44)
                                 VStack(alignment: .leading) {
                                     Text(friend.displayName)
                                         .font(.headline)
@@ -81,7 +74,7 @@ struct NewChatWithFriendView: View {
         do {
             friends = try await NetworkService.shared.getFriends()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
         isLoading = false
     }
@@ -94,7 +87,7 @@ struct NewChatWithFriendView: View {
             )
             path.append(conversation)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
 }

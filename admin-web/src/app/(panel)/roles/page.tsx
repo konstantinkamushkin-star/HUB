@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { RolesClient } from "./RolesClient";
 
 export default function RolesPage() {
   return (
-    <JsonPanel
-      title="Роли и права"
-      description="Матрица ролей и разрешений. Требуется manage:roles."
-      apiPath="/admin/roles"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/roles" />
+      <RolesClient />
+    </div>
   );
 }

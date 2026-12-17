@@ -36,14 +36,33 @@ fun mediaOriginBaseUrl(apiRoot: String): String {
     return b
 }
 
+/**
+ * Unsplash/imgix (Fastly) often times out on corporate Wi‑Fi / Android emulators while
+ * Cloudflare-fronted hosts work. Route those CDNs through images.weserv.nl for Coil.
+ */
+fun rewriteBlockedCdnForLoader(url: String): String {
+    val s = url.trim()
+    if (s.isEmpty()) return s
+    val host = Uri.parse(s).host?.lowercase() ?: return s
+    val needsProxy =
+        host == "images.unsplash.com" ||
+            host.endsWith(".unsplash.com") ||
+            host.endsWith(".imgix.net")
+    if (!needsProxy) return s
+    return "https://images.weserv.nl/?url=${Uri.encode(s)}&w=1200&output=jpg"
+}
+
 /** Coil / browser: turn server paths (`/api/media/files/…`) into full URL using current API host (debug/release/override). */
 fun absoluteMediaUrl(apiRoot: String, stored: String): String {
     val s = stored.trim()
     if (s.isEmpty()) return ""
-    if (s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)) {
-        return rewriteAbsoluteUrlToCurrentApiHost(apiRoot, s)
+    // Bundled diving presets are stored as `preset:<id>` — not remote media.
+    if (s.startsWith("preset:", ignoreCase = true)) return ""
+    val absolute = if (s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)) {
+        rewriteAbsoluteUrlToCurrentApiHost(apiRoot, s)
+    } else {
+        val base = mediaOriginBaseUrl(apiRoot)
+        if (base.isEmpty()) s else if (s.startsWith("/")) "$base$s" else "$base/$s"
     }
-    val base = mediaOriginBaseUrl(apiRoot)
-    if (base.isEmpty()) return s
-    return if (s.startsWith("/")) "$base$s" else "$base/$s"
+    return rewriteBlockedCdnForLoader(absolute)
 }

@@ -11,14 +11,16 @@ struct DiveCenterDetailView: View {
     let center: DiveCenter
     var onShowOnMap: (() -> Void)? = nil
     @State private var showMessage = false
+    @State private var fullscreenPhotos: FullscreenImagePresentation?
+    @State private var galleryIndex = 0
     
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // Photo Gallery
                 if !center.photos.isEmpty {
-                    TabView {
-                        ForEach(center.photos, id: \.self) { photoURL in
+                    TabView(selection: $galleryIndex) {
+                        ForEach(Array(center.photos.enumerated()), id: \.offset) { index, photoURL in
                             AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: photoURL) ?? "")) { image in
                                 image
                                     .resizable()
@@ -27,10 +29,31 @@ struct DiveCenterDetailView: View {
                                 Rectangle()
                                     .fill(Color.gray.opacity(0.3))
                             }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            .tag(index)
                         }
                     }
                     .frame(height: 250)
                     .tabViewStyle(.page)
+                    .overlay {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(
+                                TapGesture().onEnded { openGalleryFullscreen() }
+                            )
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Button(action: openGalleryFullscreen) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.45), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(12)
+                    }
                 }
                 
                 VStack(alignment: .leading, spacing: 12) {
@@ -135,6 +158,14 @@ struct DiveCenterDetailView: View {
                 )
             }
         }
+        .fullscreenImageCover($fullscreenPhotos)
+        .toolbar(fullscreenPhotos == nil ? .automatic : .hidden, for: .navigationBar)
+    }
+
+    private func openGalleryFullscreen() {
+        guard !center.photos.isEmpty else { return }
+        let index = min(max(galleryIndex, 0), center.photos.count - 1)
+        fullscreenPhotos = .remote(center.photos, startAt: index)
     }
 }
 

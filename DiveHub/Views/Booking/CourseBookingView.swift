@@ -7,7 +7,8 @@ struct CourseBookingView: View {
     
     @StateObject private var localizationService = LocalizationService.shared
     @State private var preferredDate = Date()
-    @State private var paymentMethod: Booking.Payment.PaymentMethod = .online
+    /// Default on-site; card only when the course has a positive quote.
+    @State private var paymentMethod: Booking.Payment.PaymentMethod = .onSite
     @State private var notes = ""
     @State private var participants: [Booking.Participant] = []
     @State private var participantName = ""
@@ -22,6 +23,11 @@ struct CourseBookingView: View {
     private var assignedInstructorIds: [String] {
         course.assignedInstructorUserIds
     }
+
+    /// Card / Apple Pay / Google Pay only when the course has a positive quote.
+    private var allowsCardPayment: Bool {
+        course.quotedPriceOrNil != nil
+    }
     
     /// (userId, displayName) для выбора; если API не вернул карточки — показываем id.
     private var instructorPickerOptions: [(String, String)] {
@@ -29,6 +35,14 @@ struct CourseBookingView: View {
         let fromApi = centerInstructors.filter { set.contains($0.id) }.map { ($0.id, $0.name) }
         if !fromApi.isEmpty { return fromApi }
         return assignedInstructorIds.map { ($0, $0) }
+    }
+
+    /// Android parity: when several instructors are assigned, require an explicit pick
+    /// (never silent-default to the first option).
+    private var instructorSelectionReady: Bool {
+        let ids = assignedInstructorIds
+        if ids.count <= 1 { return true }
+        return !selectedInstructorUserId.isEmpty && ids.contains(selectedInstructorUserId)
     }
     
     var body: some View {
@@ -40,6 +54,20 @@ struct CourseBookingView: View {
                     Text(course.level.displayName)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                    if let quoted = course.quotedPriceOrNil {
+                        Text(
+                            String(
+                                format: localizationService.localizedString("priceEstimateConfirmedByCenter", table: "courses"),
+                                String(format: "%.0f %@", quoted, course.quotedCurrencyOrUSD)
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    } else {
+                        Text(localizationService.localizedString("priceOnRequest", table: "courses"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 } header: {
                     Text(localizationService.localizedString("courseDetails", table: "courses"))
                 }
@@ -47,6 +75,8 @@ struct CourseBookingView: View {
                 if assignedInstructorIds.count > 1 {
                     Section {
                         Picker(localizationService.localizedString("selectInstructorForEnrollment", table: "courses"), selection: $selectedInstructorUserId) {
+                            Text(localizationService.localizedString("selectInstructorForEnrollment", table: "courses"))
+                                .tag("")
                             ForEach(instructorPickerOptions, id: \.0) { pair in
                                 Text(pair.1).tag(pair.0)
                             }
@@ -73,6 +103,7 @@ struct CourseBookingView: View {
                         .textInputAutocapitalization(.never)
                     
                     Button(localizationService.localizedString("addParticipant", table: "trips")) {
+                        guard participants.count < course.maxParticipants else { return }
                         participants.append(
                             Booking.Participant(
                                 id: UUID().uuidString,
@@ -87,7 +118,10 @@ struct CourseBookingView: View {
                         participantName = ""
                         participantEmail = ""
                     }
-                    .disabled(participantName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(
+                        participantName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || participants.count >= course.maxParticipants
+                    )
                     
                     ForEach(Array(participants.enumerated()), id: \.element.id) { _, participant in
                         VStack(alignment: .leading, spacing: 2) {
@@ -108,10 +142,24 @@ struct CourseBookingView: View {
                 
                 Section {
                     Picker(localizationService.localizedString("payment", table: "booking"), selection: $paymentMethod) {
-                        Text(localizationService.localizedString("payOnline", table: "courses")).tag(Booking.Payment.PaymentMethod.online)
-                        Text(localizationService.localizedString("payOnSite", table: "courses")).tag(Booking.Payment.PaymentMethod.onSite)
-                        Text(localizationService.localizedString("payApplePay", table: "courses")).tag(Booking.Payment.PaymentMethod.applePay)
-                        Text(localizationService.localizedString("payGooglePay", table: "courses")).tag(Booking.Payment.PaymentMethod.googlePay)
+                        Text(localizationService.localizedString("payOnSite", table: "courses"))
+                            .tag(Booking.Payment.PaymentMethod.onSite)
+                        if allowsCardPayment {
+                            Text(localizationService.localizedString("payOnline", table: "courses"))
+                                .tag(Booking.Payment.PaymentMethod.online)
+                            Text(localizationService.localizedString("payApplePay", table: "courses"))
+                                .tag(Booking.Payment.PaymentMethod.applePay)
+                            Text(localizationService.localizedString("payGooglePay", table: "courses"))
+                                .tag(Booking.Payment.PaymentMethod.googlePay)
+                        }
+                    }
+                    .onValueChange(of: allowsCardPayment) { _, allowed in
+                        if !allowed { paymentMethod = .onSite }
+                    }
+                    if !allowsCardPayment {
+                        Text(localizationService.localizedString("tripPayOnSiteOnly", table: "trips"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
                 
@@ -138,7 +186,7 @@ struct CourseBookingView: View {
                     Button(localizationService.localizedString("confirm", table: "trips")) {
                         Task { await confirmBooking() }
                     }
-                    .disabled(isLoading || participants.isEmpty)
+                    .disabled(isLoading || participants.isEmpty || !instructorSelectionReady)
                 }
             }
             .fullScreenCover(item: $completedBooking) { booking in
@@ -149,10 +197,12 @@ struct CourseBookingView: View {
             .task {
                 await loadInstructorsForCourse()
                 let ids = assignedInstructorIds
-                if ids.count > 1, let first = instructorPickerOptions.first?.0 {
-                    selectedInstructorUserId = first
-                } else if let only = ids.first {
+                // Only auto-pick when exactly one assigned instructor (Android CourseBooking parity).
+                // Multiple → leave empty until the user chooses; never silent-first.
+                if ids.count == 1, let only = ids.first {
                     selectedInstructorUserId = only
+                } else if ids.count > 1 {
+                    selectedInstructorUserId = ""
                 }
             }
         }
@@ -166,15 +216,23 @@ struct CourseBookingView: View {
         do {
             centerInstructors = try await NetworkService.shared.getDiveCenterInstructors(diveCenterId: dc)
         } catch {
+            // Do not pretend a failed instructor catalog is an empty assignment list.
             centerInstructors = []
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
     
     private func confirmBooking() async {
+        guard instructorSelectionReady else {
+            errorMessage = localizationService.localizedString("mustSelectInstructor", table: "courses")
+            return
+        }
         isLoading = true
         errorMessage = nil
         do {
-            let instructorArg: String? = assignedInstructorIds.count > 1 ? selectedInstructorUserId : nil
+            let instructorArg: String? = assignedInstructorIds.count > 1
+                ? selectedInstructorUserId.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                : nil
             let booking = try await courseViewModel.bookCourse(
                 course,
                 preferredDate: preferredDate,
@@ -185,7 +243,7 @@ struct CourseBookingView: View {
             )
             completedBooking = booking
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
         isLoading = false
     }
@@ -211,4 +269,10 @@ struct CourseBookingView: View {
         ),
         courseViewModel: CourseViewModel()
     )
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
 }

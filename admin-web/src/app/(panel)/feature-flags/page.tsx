@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { FeatureFlagsClient } from "./FeatureFlagsClient";
 
 export default function FeatureFlagsPage() {
   return (
-    <JsonPanel
-      title="Feature flags"
-      description="Флаги функциональности. Требуется manage:settings."
-      apiPath="/admin/feature-flags"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/feature-flags" />
+      <FeatureFlagsClient />
+    </div>
   );
 }

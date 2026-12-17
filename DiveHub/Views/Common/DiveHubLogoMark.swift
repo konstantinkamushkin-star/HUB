@@ -40,10 +40,13 @@ struct DiveHubSystemIcon: View {
     var size: CGFloat = 20
 
     var body: some View {
-        if name == "water.waves" || name == "divehub.logo" {
+        let symbol = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if symbol.isEmpty {
+            Color.clear.frame(width: size, height: size)
+        } else if symbol == "water.waves" || symbol == "divehub.logo" {
             DiveHubBrandIcon(size: size, color: color)
         } else {
-            Image(systemName: name)
+            Image(systemName: symbol)
                 .foregroundStyle(color)
                 .font(.system(size: size * 0.85, weight: .medium))
                 .frame(width: size, height: size)

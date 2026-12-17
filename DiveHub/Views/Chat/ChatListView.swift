@@ -49,21 +49,52 @@ struct ChatListView: View {
     @State private var showNewChat = false
     
     var body: some View {
-        List {
-            ForEach(viewModel.rows) { row in
-                switch row {
-                case .supportHub(let threads):
-                    NavigationLink(destination: SupportThreadsListView(threads: threads)) {
-                        SupportHubRow(threads: threads)
+        Group {
+            if viewModel.isLoading && viewModel.rows.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = viewModel.error, viewModel.rows.isEmpty {
+                VStack(spacing: 16) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 44))
+                        .foregroundColor(.orange)
+                    Text(localizationService.localizedString("errorLoadingData", table: "errors"))
+                        .font(.headline)
+                    Text(NetworkError.userFacingMessage(error))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                    Button(localizationService.localizedString("retry")) {
+                        Task { await viewModel.loadConversations() }
                     }
-                case .direct(let conversation):
-                    NavigationLink(destination: ChatDetailView(conversation: conversation)) {
-                        ChatRow(conversation: conversation)
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    if viewModel.rows.isEmpty {
+                        Text(localizationService.localizedString("noResults", table: "common"))
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(viewModel.rows) { row in
+                        switch row {
+                        case .supportHub(let threads):
+                            NavigationLink(destination: SupportThreadsListView(threads: threads)) {
+                                SupportHubRow(threads: threads)
+                            }
+                        case .direct(let conversation):
+                            NavigationLink(destination: ChatDetailView(conversation: conversation)) {
+                                ChatRow(conversation: conversation)
+                            }
+                        }
                     }
                 }
+                .listStyle(.insetGrouped)
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(localizationService.localizedString("messages"))
         .diveHubNavigationChrome()
         .toolbar {
@@ -78,6 +109,9 @@ struct ChatListView: View {
             Task { await viewModel.loadConversations() }
         }) {
             NewChatWithFriendView()
+        }
+        .refreshable {
+            await viewModel.loadConversations()
         }
         .task {
             await viewModel.loadConversations()
@@ -147,15 +181,11 @@ struct ChatRow: View {
     
     var body: some View {
         HStack {
-            // Avatar
-            Circle()
-                .fill(Color.divePrimary.opacity(0.3))
-                .frame(width: 50, height: 50)
-                .overlay(
-                    Text(conversation.displayTitle.prefix(1).uppercased())
-                        .font(.headline)
-                        .foregroundColor(.divePrimary)
-                )
+            ChatPeerAvatarView(
+                avatarURL: conversation.peerAvatarUrl,
+                title: conversation.displayTitle,
+                systemFallback: conversation.isGroupTripChat ? "person.3.fill" : nil
+            )
             
             VStack(alignment: .leading, spacing: 4) {
                 Text(conversation.displayTitle)
@@ -189,6 +219,18 @@ struct ChatRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+struct ChatPeerAvatarView: View {
+    let avatarURL: String?
+    let title: String
+    var size: CGFloat = 50
+    var systemFallback: String?
+
+    var body: some View {
+        // Prefer brand logo / presets over letter initials when there is no photo.
+        DiveHubUserAvatarView(avatarURL: avatarURL, size: size)
     }
 }
 
@@ -227,6 +269,14 @@ class ChatListViewModel: ObservableObject {
     func loadConversations() async {
         isLoading = true
         error = nil
+
+        #if DEBUG
+        if AppStoreScreenshot.isActive {
+            rows = AppStoreFixtures.chatConversations.map { ChatListRow.direct($0) }
+            isLoading = false
+            return
+        }
+        #endif
 
         do {
             let all = try await NetworkService.shared.getChatConversations()

@@ -118,7 +118,7 @@ struct ManageInstructorsView: View {
             instructors = try await NetworkService.shared.getDiveCenterInstructors(diveCenterId: center.id)
             
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
         
         isLoading = false
@@ -130,7 +130,7 @@ struct ManageInstructorsView: View {
                 try await NetworkService.shared.removeInstructorFromDiveCenter(instructorId: instructor.id, diveCenterId: center.id)
                 await loadInstructors()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
             }
         }
     }
@@ -154,7 +154,7 @@ struct AddInstructorView: View {
                 Section {
                     TextField(localizationService.localizedString("searchByName", table: "admin"), text: $searchText)
                         .textFieldStyle(.roundedBorder)
-                        .onChange(of: searchText) { oldValue, newValue in
+                        .onValueChange(of: searchText) { oldValue, newValue in
                             if newValue.count >= 2 {
                                 searchUsers(query: newValue)
                             } else {
@@ -190,7 +190,7 @@ struct AddInstructorView: View {
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                     if let certification = user.certificationLevel {
-                                        Text(certification)
+                                        Text(DiverProfileCatalogLabels.certificationLevelLabel(for: certification))
                                             .font(.caption2)
                                             .foregroundColor(.divePrimary)
                                     }
@@ -258,7 +258,7 @@ struct AddInstructorView: View {
                 searchResults = results
                 
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
                 searchResults = []
             }
             
@@ -276,7 +276,7 @@ struct AddInstructorView: View {
                 onInstructorAdded(instructor)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
             }
         }
     }

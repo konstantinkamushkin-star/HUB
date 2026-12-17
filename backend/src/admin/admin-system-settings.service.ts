@@ -13,8 +13,16 @@ export class AdminSystemSettingsService {
     private readonly auditLogService: AuditLogService,
   ) {}
 
-  list() {
-    return this.settingsRepo.find({ order: { key: 'ASC' } });
+  async list() {
+    const rows = await this.settingsRepo.find({ order: { key: 'ASC' } });
+    return rows.map((row) =>
+      row.isSensitive
+        ? {
+            ...row,
+            value: { redacted: true },
+          }
+        : row,
+    );
   }
 
   async upsert(dto: UpsertSystemSettingDto, actor: any) {
@@ -37,18 +45,31 @@ export class AdminSystemSettingsService {
     }
 
     const saved = await this.settingsRepo.save(row);
+    const redact = (v: Record<string, unknown> | null | undefined, sensitive: boolean) =>
+      sensitive ? { redacted: true } : v;
+
     await this.auditLogService.write({
       adminId: actor?.adminId ?? null,
       action: 'admin.system_setting.upsert',
       targetType: 'system_setting',
       targetId: saved.key,
-      before,
-      after: { value: saved.value, isSensitive: saved.isSensitive },
+      before: before
+        ? {
+            value: redact(before.value as Record<string, unknown>, before.isSensitive),
+            isSensitive: before.isSensitive,
+          }
+        : null,
+      after: {
+        value: redact(saved.value as Record<string, unknown>, saved.isSensitive),
+        isSensitive: saved.isSensitive,
+      },
       reason: dto.reason,
       ip: actor?.ip ?? null,
       device: actor?.userAgent ?? null,
       correlationId: actor?.correlationId ?? null,
     });
-    return saved;
+    return saved.isSensitive
+      ? { ...saved, value: { redacted: true } }
+      : saved;
   }
 }

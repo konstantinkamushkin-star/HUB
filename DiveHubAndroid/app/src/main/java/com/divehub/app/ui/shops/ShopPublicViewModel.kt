@@ -15,6 +15,7 @@ data class ShopPublicUiState(
     val loading: Boolean = true,
     val shop: ShopV1DetailDto? = null,
     val error: String? = null,
+    val imageApiRoot: String = "",
 )
 
 class ShopPublicViewModel(
@@ -30,13 +31,29 @@ class ShopPublicViewModel(
 
     fun refresh() {
         viewModelScope.launch {
-            _state.value = ShopPublicUiState(loading = true, error = null)
+            val root = graph.tokenStore.getRootBaseUrl()
+            _state.value = ShopPublicUiState(
+                loading = true,
+                error = null,
+                imageApiRoot = root.ifBlank { _state.value.imageApiRoot },
+                shop = _state.value.shop,
+            )
             runCatching { ShopRepository(graph).getShop(shopId) }
                 .onSuccess { shop ->
-                    _state.value = ShopPublicUiState(loading = false, shop = shop, error = null)
+                    _state.value = ShopPublicUiState(
+                        loading = false,
+                        shop = shop,
+                        error = null,
+                        imageApiRoot = root.ifBlank { _state.value.imageApiRoot },
+                    )
                 }
                 .onFailure {
-                    _state.value = ShopPublicUiState(loading = false, shop = null, error = "not_found")
+                    _state.value = ShopPublicUiState(
+                        loading = false,
+                        shop = null,
+                        error = "not_found",
+                        imageApiRoot = root.ifBlank { _state.value.imageApiRoot },
+                    )
                 }
         }
     }

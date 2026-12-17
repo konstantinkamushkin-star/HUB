@@ -19,6 +19,15 @@ export class PaymentWebhookEventEntity {
   @Column({ type: 'varchar', length: 128, nullable: true, name: 'event_type' })
   eventType: string | null;
 
+  /** Provider event id (Stripe `evt_…`) for delivery idempotency. */
+  @Column({
+    type: 'varchar',
+    length: 128,
+    nullable: true,
+    name: 'external_event_id',
+  })
+  externalEventId: string | null;
+
   @Column({ type: 'jsonb' })
   payload: Record<string, unknown>;
 

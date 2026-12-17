@@ -7,7 +7,8 @@
     "build": "next build",
     "build:turbo": "next build --turbopack",
     "start": "node scripts/next-start.mjs",
-    "lint": "eslint"
+    "lint": "eslint",
+    "publish:apk": "node scripts/publish-android-apk.mjs"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

@@ -2,12 +2,17 @@ import {
   Controller,
   Get,
   Query,
+  Param,
   HttpCode,
   HttpStatus,
+  NotFoundException,
   ParseArrayPipe,
   UsePipes,
   ValidationPipe,
+  Res,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { DiveSitesService } from './dive-sites.service';
 import {
   SearchDiveSitesDto,
@@ -35,6 +40,22 @@ export class DiveSitesController {
   async getCountries(): Promise<{ success: boolean; data: string[] }> {
     const countries = await this.diveSitesService.getCountries();
     return { success: true, data: countries };
+  }
+
+  @Get('regions')
+  @HttpCode(HttpStatus.OK)
+  async getRegions(
+    @Query('country') country: string,
+  ): Promise<{ success: boolean; data: string[] }> {
+    const regions = await this.diveSitesService.getRegions(country ?? '');
+    return { success: true, data: regions };
+  }
+
+  @Get('site-types')
+  @HttpCode(HttpStatus.OK)
+  async getSiteTypes(): Promise<{ success: boolean; data: string[] }> {
+    const types = await this.diveSitesService.getSiteTypes();
+    return { success: true, data: types };
   }
 
   /** Paginated explore (same body as `GET /api/dive-sites/explore`). Prefer this path on clients. */
@@ -127,8 +148,15 @@ export class DiveSitesController {
     const searchDto = new SearchDiveSitesDto();
     searchDto.lat = parseFloat(rawQuery.lat) || 0;
     searchDto.lng = parseFloat(rawQuery.lng) || 0;
-    searchDto.radius = rawQuery.radius ? parseFloat(rawQuery.radius) : 50000;
-    searchDto.limit = rawQuery.limit ? parseInt(rawQuery.limit) : 20;
+    const parsedRadius = rawQuery.radius ? parseFloat(rawQuery.radius) : 50000;
+    const parsedLimit = rawQuery.limit ? parseInt(rawQuery.limit, 10) : 20;
+    // Cap abuse: max 500km radius, max 100 results.
+    searchDto.radius = Number.isFinite(parsedRadius)
+      ? Math.min(Math.max(parsedRadius, 1), 500_000)
+      : 50000;
+    searchDto.limit = Number.isFinite(parsedLimit)
+      ? Math.min(Math.max(parsedLimit, 1), 100)
+      : 20;
     searchDto.sort = rawQuery.sort || 'distance';
     searchDto.cursor = rawQuery.cursor;
     searchDto.difficulty = rawQuery.difficulty ? parseInt(rawQuery.difficulty) : undefined;
@@ -241,5 +269,35 @@ export class DiveSitesController {
       console.error('Error in clusters endpoint:', error);
       throw error;
     }
+  }
+
+  /** GEBCO bathymetry dive chart (SVG) when no licensed dive plan is stored. */
+  @SkipThrottle()
+  @Get(':id/dive-map.svg')
+  async diveMapSvg(
+    @Param('id') id: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const svg = await this.diveSitesService.getDiveMapSvg(id);
+    if (!svg) {
+      throw new NotFoundException('Dive site not found');
+    }
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.status(HttpStatus.OK).send(svg);
+  }
+
+  /** Full site including photoUrls — used by detail screens (must be after static routes). */
+  @Get(':id')
+  @HttpCode(HttpStatus.OK)
+  async getOne(
+    @Param('id') id: string,
+    @Query('language') _language?: string,
+  ): Promise<{ success: boolean; data: Record<string, unknown> }> {
+    const row = await this.diveSitesService.findOneIosPayload(id);
+    if (!row) {
+      throw new NotFoundException('Dive site not found');
+    }
+    return { success: true, data: row };
   }
 }

@@ -8,6 +8,7 @@
 import Foundation
 import SwiftUI
 import CoreLocation
+import UIKit
 
 // MARK: - Date Extensions
 
@@ -53,10 +54,30 @@ extension Color {
     static let divePrimary = Color(red: 0.0, green: 0.5, blue: 0.8)
     static let diveSecondary = Color(red: 0.0, green: 0.7, blue: 0.9)
     static let diveAccent = Color(red: 1.0, green: 0.6, blue: 0.0)
-    static let diveBackground = Color(red: 0.95, green: 0.95, blue: 0.97)
-    static let diveCard = Color.white
-    static let diveText = Color(red: 0.1, green: 0.1, blue: 0.1)
-    static let diveTextSecondary = Color(red: 0.5, green: 0.5, blue: 0.5)
+
+    /// Светлая/тёмная тема (настройка приложения + системная).
+    private static func diveAdaptive(light: UIColor, dark: UIColor) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
+
+    static let diveBackground = diveAdaptive(
+        light: UIColor(red: 0.95, green: 0.95, blue: 0.97, alpha: 1),
+        dark: UIColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1)
+    )
+    static let diveCard = diveAdaptive(
+        light: .white,
+        dark: UIColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 1)
+    )
+    static let diveText = diveAdaptive(
+        light: UIColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1),
+        dark: UIColor(white: 0.95, alpha: 1)
+    )
+    static let diveTextSecondary = diveAdaptive(
+        light: UIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1),
+        dark: UIColor(white: 0.62, alpha: 1)
+    )
 }
 
 // MARK: - View Extensions
@@ -66,7 +87,7 @@ extension View {
         self
             .background(Color.diveCard)
             .cornerRadius(12)
-            .shadow(color: Color.black.opacity(0.1), radius: 5, x: 0, y: 2)
+            .shadow(color: Color.primary.opacity(0.12), radius: 5, x: 0, y: 2)
     }
     
     func hideKeyboard() {

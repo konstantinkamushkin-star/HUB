@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
-import { apiRequest } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { apiGet, apiRequest } from "@/lib/api";
+import { tripImportCopy } from "@/lib/trip-import-copy";
 
 type ImportOneResult = {
   tripId: string;
@@ -17,8 +19,19 @@ type ImportListingResult = {
   pickedUrls: string[];
 };
 
+type CenterOption = {
+  id: string;
+  name?: string | null;
+  city?: string | null;
+  country?: string | null;
+};
+
 export default function TripImportPage() {
+  const { lang } = usePublicLocale();
+  const t = tripImportCopy(lang);
   const [diveCenterId, setDiveCenterId] = useState("");
+  const [centers, setCenters] = useState<CenterOption[]>([]);
+  const [centersFailed, setCentersFailed] = useState(false);
   const [tripUrl, setTripUrl] = useState("");
   const [listingUrl, setListingUrl] = useState("");
   const [maxTrips, setMaxTrips] = useState(8);
@@ -27,6 +40,26 @@ export default function TripImportPage() {
   const [error, setError] = useState<string | null>(null);
   const [oneResult, setOneResult] = useState<ImportOneResult | null>(null);
   const [listResult, setListResult] = useState<ImportListingResult | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const res = await apiGet<{ items?: CenterOption[] } | CenterOption[]>(
+        "/admin/registry/dive-centers?limit=100",
+      );
+      if (!res.ok) {
+        setCentersFailed(true);
+        return;
+      }
+      const data = res.data;
+      const items = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.items)
+          ? data.items
+          : [];
+      setCenters(items.filter((center) => center.id));
+      setCentersFailed(items.length === 0);
+    })();
+  }, []);
 
   const runImportOne = async () => {
     setError(null);
@@ -43,7 +76,7 @@ export default function TripImportPage() {
     });
     setLoadingOne(false);
     if (!res.ok) {
-      setError(res.errorMessage || "Ошибка импорта");
+      setError(res.errorMessage || t.importError);
       return;
     }
     if (res.data) setOneResult(res.data);
@@ -64,7 +97,7 @@ export default function TripImportPage() {
     });
     setLoadingList(false);
     if (!res.ok) {
-      setError(res.errorMessage || "Ошибка импорта списка");
+      setError(res.errorMessage || t.listError);
       return;
     }
     if (res.data) setListResult(res.data);
@@ -73,30 +106,39 @@ export default function TripImportPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-8">
       <div>
-        <h1 className="text-xl font-semibold text-white">Импорт поездок с сайта</h1>
-        <p className="mt-2 text-sm text-zinc-400">
-          Backend загружает HTML, извлекает текст и картинки, вызывает{" "}
-          <strong className="text-zinc-300">OpenAI</strong> (нужен{" "}
-          <code className="rounded bg-zinc-800 px-1">OPENAI_API_KEY</code> в{" "}
-          <code className="rounded bg-zinc-800 px-1">backend/.env</code>), сохраняет поездку в{" "}
-          <code className="rounded bg-zinc-800 px-1">trips</code> для выбранного дайв-центра и
-          зеркалирует выбранные фото в <code className="rounded bg-zinc-800 px-1">/api/media/files/…</code>.
-          Право: <code className="rounded bg-zinc-800 px-1">moderate:content</code>.
-        </p>
-        <p className="mt-2 text-xs text-amber-200/90">
-          Убедитесь, что у вас есть право на парсинг целевого сайта. Страницы только с JS без HTML
-          (SPA без SSR) могут не импортироваться.
-        </p>
+        <h1 className="text-xl font-semibold text-white">{t.title}</h1>
+        <p className="mt-2 text-sm text-zinc-400">{t.intro}</p>
+        <p className="mt-2 text-xs text-amber-200/90">{t.warning}</p>
       </div>
 
       <label className="block text-sm text-zinc-300">
-        UUID дайв-центра (organizer)
-        <input
-          value={diveCenterId}
-          onChange={(e) => setDiveCenterId(e.target.value)}
-          placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-          className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm text-white outline-none focus:border-sky-600"
-        />
+        {t.centerId}
+        {centers.length > 0 ? (
+          <select
+            value={diveCenterId}
+            onChange={(e) => setDiveCenterId(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white outline-none focus:border-sky-600"
+          >
+            <option value="">{t.chooseCenter}</option>
+            {centers.map((center) => {
+              const place = [center.city, center.country].filter(Boolean).join(", ");
+              const label = center.name?.trim() || center.id;
+              return (
+                <option key={center.id} value={center.id}>
+                  {place ? `${label} — ${place}` : label}
+                </option>
+              );
+            })}
+          </select>
+        ) : (
+          <input
+            value={diveCenterId}
+            onChange={(e) => setDiveCenterId(e.target.value)}
+            placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+            className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm text-white outline-none focus:border-sky-600"
+          />
+        )}
+        {centersFailed ? <span className="mt-1 block text-xs text-amber-200/90">{t.centersError}</span> : null}
       </label>
 
       {error ? (
@@ -106,10 +148,8 @@ export default function TripImportPage() {
       ) : null}
 
       <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-        <h2 className="text-lg font-medium text-white">Одна поездка — прямая ссылка</h2>
-        <p className="text-sm text-zinc-500">
-          URL страницы конкретного тура / сафари / поездки.
-        </p>
+        <h2 className="text-lg font-medium text-white">{t.oneTitle}</h2>
+        <p className="text-sm text-zinc-500">{t.oneHint}</p>
         <input
           value={tripUrl}
           onChange={(e) => setTripUrl(e.target.value)}
@@ -122,21 +162,35 @@ export default function TripImportPage() {
           onClick={() => void runImportOne()}
           className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
         >
-          {loadingOne ? "Импорт…" : "Импортировать"}
+          {loadingOne ? t.importing : t.importOne}
         </button>
         {oneResult ? (
-          <pre className="max-h-80 overflow-auto rounded-lg bg-zinc-950 p-3 text-xs text-zinc-300">
-            {JSON.stringify(oneResult, null, 2)}
-          </pre>
+          <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-sm text-zinc-300">
+            <p>
+              <span className="text-zinc-500">{t.tripId}:</span>{" "}
+              <code className="text-zinc-100">{oneResult.tripId}</code>
+            </p>
+            <p className="text-xs text-zinc-500">{oneResult.sourceUrl}</p>
+            {oneResult.warnings.length > 0 ? (
+              <ul className="list-disc pl-5 text-xs text-amber-200/90">
+                {oneResult.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            ) : null}
+            <p className="text-xs text-zinc-500">
+              {t.photos(
+                oneResult.mirroredPhotoUrls.length,
+                oneResult.externalPhotoUrlsKept.length,
+              )}
+            </p>
+          </div>
         ) : null}
       </section>
 
       <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-        <h2 className="text-lg font-medium text-white">Несколько поездок — страница каталога</h2>
-        <p className="text-sm text-zinc-500">
-          Укажите URL списка туров на том же домене. Модель выберет ссылки на карточки туров, затем
-          каждая страница импортируется как отдельная поездка.
-        </p>
+        <h2 className="text-lg font-medium text-white">{t.listTitle}</h2>
+        <p className="text-sm text-zinc-500">{t.listHint}</p>
         <input
           value={listingUrl}
           onChange={(e) => setListingUrl(e.target.value)}
@@ -144,7 +198,7 @@ export default function TripImportPage() {
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-sky-600"
         />
         <label className="flex items-center gap-2 text-sm text-zinc-400">
-          Макс. туров
+          {t.maxTrips}
           <input
             type="number"
             min={1}
@@ -160,12 +214,35 @@ export default function TripImportPage() {
           onClick={() => void runImportListing()}
           className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
         >
-          {loadingList ? "Импорт списка…" : "Импортировать каталог"}
+          {loadingList ? t.importingList : t.importList}
         </button>
         {listResult ? (
-          <pre className="max-h-96 overflow-auto rounded-lg bg-zinc-950 p-3 text-xs text-zinc-300">
-            {JSON.stringify(listResult, null, 2)}
-          </pre>
+          <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-sm text-zinc-300">
+            <p className="text-xs text-zinc-500">
+              {t.summary(
+                listResult.results.length,
+                listResult.skipped.length,
+                listResult.pickedUrls.length,
+              )}
+            </p>
+            <ul className="space-y-2">
+              {listResult.results.map((r) => (
+                <li
+                  key={r.tripId}
+                  className="rounded border border-zinc-800 px-2 py-1.5 text-xs"
+                >
+                  <span className="text-zinc-500">{t.tripId}: </span>
+                  <code className="text-zinc-100">{r.tripId}</code>
+                  <span className="text-zinc-500"> · {r.sourceUrl}</span>
+                </li>
+              ))}
+            </ul>
+            {listResult.skipped.length > 0 ? (
+              <p className="text-xs text-amber-200/90">
+                {t.skipped(listResult.skipped.join(", "))}
+              </p>
+            ) : null}
+          </div>
         ) : null}
       </section>
     </div>

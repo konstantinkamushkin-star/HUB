@@ -1,6 +1,5 @@
 package com.divehub.app.ui.theme
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -15,21 +14,50 @@ fun ProvideDiveHubDarkTheme(darkTheme: Boolean, content: @Composable () -> Unit)
 
 @Composable
 fun iosChromePageBackground(): Color =
-    if (LocalDiveHubDarkTheme.current) Color(0xFF121212) else Color(0xFFF2F2F7)
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.pageBackground else IosDesign.Profile.pageBackground
 
 @Composable
 fun iosGroupedFormPageBackground(): Color = iosChromePageBackground()
 
 @Composable
 fun iosGroupedCardColor(): Color =
-    if (LocalDiveHubDarkTheme.current) Color(0xFF1E1E1E) else Color.White
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.groupedCard else IosDesign.Profile.groupedCard
 
 @Composable
-fun iosAccentLinkColor(): Color = Color(0xFF007AFF)
+fun iosAccentLinkColor(): Color =
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.systemBlue else IosDesign.Profile.linkBlue
 
 @Composable
 fun iosSecondaryMutedTextColor(): Color =
-    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (LocalDiveHubDarkTheme.current) 0.72f else 0.65f)
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.secondaryLabel else IosDesign.Profile.secondaryLabel
+
+@Composable
+fun iosLabelPrimaryColor(): Color =
+    if (LocalDiveHubDarkTheme.current) Color.White else IosDesign.Explore.labelPrimary
+
+@Composable
+fun iosLabelSecondaryColor(): Color =
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.secondaryLabel else IosDesign.Explore.labelSecondary
+
+@Composable
+fun iosSegmentTrackColor(): Color =
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.segmentTrack else IosDesign.Explore.segmentTrack
+
+@Composable
+fun iosSearchFillColor(): Color =
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.segmentTrack else IosDesign.Explore.searchFill
+
+@Composable
+fun iosFilterInactiveFillColor(): Color =
+    if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.segmentTrack else IosDesign.Explore.filterInactiveFill
+
+@Composable
+fun iosHairlineStrokeColor(alpha: Float = 0.12f): Color =
+    if (LocalDiveHubDarkTheme.current) Color.White.copy(alpha = alpha) else Color.Black.copy(alpha = alpha)
+
+@Composable
+fun iosSegmentThumbColor(): Color =
+    if (LocalDiveHubDarkTheme.current) Color(0xFF3A3A3C) else IosDesign.Explore.segmentThumb
 
 object DarkChrome {
     val pageBackground = Color(0xFF121212)
@@ -44,8 +72,9 @@ object Chat {
 
 @Composable
 fun exploreChromeColors(): ExploreChromeColors = ExploreChromeColors(
-    pageBackground = if (LocalDiveHubDarkTheme.current) Color(0xFF121212) else IosDesign.Explore.pageBackground,
-    listBackground = if (LocalDiveHubDarkTheme.current) Color(0xFF1E1E1E) else IosDesign.Explore.listBackground,
+    pageBackground = if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.pageBackground else IosDesign.Explore.pageBackground,
+    /** iOS list canvas: grouped page bg; cards sit on secondarySystemBackground. */
+    listBackground = if (LocalDiveHubDarkTheme.current) IosDesign.DarkChrome.pageBackground else IosDesign.Explore.listBackground,
 )
 
 data class ExploreChromeColors(

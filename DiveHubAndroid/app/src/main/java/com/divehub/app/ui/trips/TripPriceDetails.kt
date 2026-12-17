@@ -120,3 +120,87 @@ fun JsonObject?.rootNonDivingPrice(): Double? {
         else -> null
     }
 }
+
+/** Mirrors backend `tripHasPositiveCatalogPrice` — catalog units only. */
+fun JsonObject?.tripHasPositivePrice(): Boolean {
+    val pd = this ?: return false
+    fun positive(n: Double?): Boolean = n != null && n > 0.0
+    if (positive(pd.rootDivingPrice()) || positive(pd.rootNonDivingPrice())) return true
+    for (row in parseRoomPrices(pd)) {
+        if (row.divingPrice > 0.0 || row.nonDivingPrice > 0.0) return true
+    }
+    for (row in parseCabinPrices(pd)) {
+        if (row.divingPrice > 0.0 || row.nonDivingPrice > 0.0) return true
+    }
+    return false
+}
+
+/** True when additional_expenses includes a positive cost. */
+fun JsonArray?.hasPositiveAdditionalExpenses(): Boolean {
+    if (this == null || size() == 0) return false
+    for (i in 0 until size()) {
+        val el = get(i)
+        if (!el.isJsonObject) continue
+        val costPrim = el.asJsonObject.get("cost") ?: continue
+        if (costPrim.isJsonNull) continue
+        val cost = when {
+            costPrim.isJsonPrimitive && costPrim.asJsonPrimitive.isNumber -> costPrim.asDouble
+            costPrim.isJsonPrimitive && costPrim.asJsonPrimitive.isString ->
+                costPrim.asString.trim().toDoubleOrNull()
+            else -> null
+        }
+        if (cost != null && cost > 0.0) return true
+    }
+    return false
+}
+
+/** Mirrors backend `tripRequiresPayment` — free trips use join, priced use book. */
+fun tripRequiresPayment(priceDetails: JsonObject?, additionalExpenses: JsonArray?): Boolean =
+    priceDetails.tripHasPositivePrice() || additionalExpenses.hasPositiveAdditionalExpenses()
+
+/** True when room/yacht catalog has positive prices (selection required to quote). */
+fun JsonObject?.requiresPriceOptionSelection(): Boolean {
+    val pd = this ?: return false
+    return parseRoomPrices(pd).any { it.divingPrice > 0.0 || it.nonDivingPrice > 0.0 } ||
+        parseCabinPrices(pd).any { it.divingPrice > 0.0 || it.nonDivingPrice > 0.0 }
+}
+
+/**
+ * Room/yacht catalog without a selected option cannot be quoted honestly.
+ * When [selectedOptionId] is set, the option row supplies unit prices.
+ */
+fun JsonObject?.hasUnquotableRoomYachtPrices(selectedOptionId: String? = null): Boolean {
+    val pd = this ?: return false
+    if (!pd.requiresPriceOptionSelection()) return false
+    if (!selectedOptionId.isNullOrBlank()) {
+        val rooms = parseRoomPrices(pd)
+        val cabins = parseCabinPrices(pd)
+        val opt =
+            rooms.find { it.id == selectedOptionId }
+                ?: cabins.find { it.id == selectedOptionId }
+        return opt == null
+    }
+    return true
+}
+
+/** Diving / non-diving units from selected cabin/room option, or root prices. */
+fun JsonObject?.guestUnitPrices(selectedOptionId: String?): Pair<Double, Double>? {
+    val pd = this ?: return null
+    if (pd.requiresPriceOptionSelection()) {
+        val id = selectedOptionId?.trim().orEmpty()
+        if (id.isEmpty()) return null
+        parseRoomPrices(pd).find { it.id == id }?.let {
+            return it.divingPrice to it.nonDivingPrice
+        }
+        parseCabinPrices(pd).find { it.id == id }?.let {
+            return it.divingPrice to it.nonDivingPrice
+        }
+        return null
+    }
+    val dive = pd.rootDivingPrice()
+    val non = pd.rootNonDivingPrice()
+    // Both root units absent → $0 catalog (expense-only). Partial null = on request.
+    if (dive == null && non == null) return 0.0 to 0.0
+    if (dive == null || non == null) return null
+    return dive to non
+}

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
+import { User } from '../users/entities/user.entity';
 import { DiveLogEntity } from '../dive-logs/entities/dive-log.entity';
 import { FeedPost } from '../feed/entities/feed-post.entity';
 import { FeedPostComment } from '../feed/entities/feed-post-comment.entity';
@@ -31,7 +32,28 @@ export class AdminRegistryService {
     private readonly shops: Repository<ShopEntity>,
     @InjectRepository(DiveSiteEntity)
     private readonly sites: Repository<DiveSiteEntity>,
+    @InjectRepository(User)
+    private readonly users: Repository<User>,
   ) {}
+
+  private async withAuthors<T extends { userId?: string | null }>(items: T[]) {
+    const ids = [...new Set(items.map((item) => item.userId).filter((id): id is string => !!id))];
+    const names = new Map<string, string>();
+    if (ids.length > 0) {
+      const users = await this.users.find({
+        where: { id: In(ids) },
+        select: { id: true, firstName: true, lastName: true, email: true },
+      });
+      for (const user of users) {
+        const name = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
+        if (name || user.email) names.set(user.id, name || user.email);
+      }
+    }
+    return items.map((item) => ({
+      ...item,
+      authorName: item.userId ? (names.get(item.userId) ?? null) : null,
+    }));
+  }
 
   async listDiveLogs(params: {
     limit?: number;
@@ -52,7 +74,8 @@ export class AdminRegistryService {
     if (params.userId) {
       qb.andWhere('l.userId = :uid', { uid: params.userId });
     }
-    const [items, total] = await qb.getManyAndCount();
+    const [rows, total] = await qb.getManyAndCount();
+    const items = await this.withAuthors(rows);
     return { items, total, limit, offset };
   }
 
@@ -79,7 +102,8 @@ export class AdminRegistryService {
     if (params.userId) {
       qb.andWhere('p.userId = :uid', { uid: params.userId });
     }
-    const [items, total] = await qb.getManyAndCount();
+    const [rows, total] = await qb.getManyAndCount();
+    const items = await this.withAuthors(rows);
     return { items, total, limit, offset };
   }
 
@@ -110,7 +134,8 @@ export class AdminRegistryService {
     if (params.userId) {
       qb.andWhere('c.userId = :uid', { uid: params.userId });
     }
-    const [items, total] = await qb.getManyAndCount();
+    const [rows, total] = await qb.getManyAndCount();
+    const items = await this.withAuthors(rows);
     return { items, total, limit, offset };
   }
 

@@ -21,6 +21,11 @@ export class UpdateTripDto {
 
   @IsString()
   @MinLength(2)
+  @MaxLength(200)
+  name: string;
+
+  @IsString()
+  @MinLength(2)
   @MaxLength(100)
   country: string;
 

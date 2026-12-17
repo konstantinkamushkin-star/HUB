@@ -75,6 +75,8 @@ export class AdminCmsPagesController {
 
   @Patch(':id')
   @RequirePermissions(Permission.MANAGE_CMS)
+  @DangerousAction('cms-page-update')
+  @UseGuards(DangerousActionGuard)
   update(
     @Param('id') id: string,
     @Body() dto: UpdateCmsPageDto,
@@ -82,10 +84,12 @@ export class AdminCmsPagesController {
     @Headers('x-forwarded-for') forwardedFor?: string,
     @Headers('user-agent') userAgent?: string,
   ) {
-    return this.service.update(id, dto, {
+    const { reason, ...patch } = dto;
+    return this.service.update(id, patch, {
       adminId: req.user?.sub,
       ip: forwardedFor ?? null,
       userAgent: userAgent ?? null,
+      reason,
     });
   }
 

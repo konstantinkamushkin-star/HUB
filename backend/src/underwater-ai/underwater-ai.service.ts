@@ -2,7 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
 import FormData from 'form-data';
+import { createReadStream } from 'node:fs';
 import { MediaBrandingService } from '../branding/media-branding.service';
+
+export type UnderwaterImageSource =
+  | Buffer
+  | { path: string; size?: number; contentType?: string };
 
 export interface ProcessUnderwaterOptions {
   depthMeters?: number;
@@ -46,8 +51,30 @@ export class UnderwaterAiService {
     return !!this.baseUrl;
   }
 
+  private appendImageToForm(
+    form: FormData,
+    source: UnderwaterImageSource,
+  ): void {
+    if (Buffer.isBuffer(source)) {
+      form.append('image', source, {
+        filename: 'image.jpg',
+        contentType: 'image/jpeg',
+      });
+      return;
+    }
+    const opts: { filename: string; contentType: string; knownLength?: number } =
+      {
+        filename: 'image.jpg',
+        contentType: source.contentType || 'image/jpeg',
+      };
+    if (source.size != null && source.size > 0) {
+      opts.knownLength = source.size;
+    }
+    form.append('image', createReadStream(source.path), opts);
+  }
+
   async processImage(
-    imageBuffer: Buffer,
+    imageSource: UnderwaterImageSource,
     options: ProcessUnderwaterOptions = {},
   ): Promise<Buffer> {
     if (!this.baseUrl) {
@@ -55,10 +82,7 @@ export class UnderwaterAiService {
     }
 
     const form = new FormData();
-    form.append('image', imageBuffer, {
-      filename: 'image.jpg',
-      contentType: 'image/jpeg',
-    });
+    this.appendImageToForm(form, imageSource);
     form.append('depth_m', String(options.depthMeters ?? 10));
     form.append('strength', String(options.strength ?? 0.7));
     form.append('use_ai', options.useAi !== false ? 'true' : 'false');
@@ -104,10 +128,7 @@ export class UnderwaterAiService {
         try {
           const uvmUrl = `${base}/v1/process/photo/ai1`;
           const fd = new FormData();
-          fd.append('image', imageBuffer, {
-            filename: 'image.jpg',
-            contentType: 'image/jpeg',
-          });
+          this.appendImageToForm(fd, imageSource);
           const uvmResp = await this.client.post<{ image_jpeg_base64: string }>(
             uvmUrl,
             fd,

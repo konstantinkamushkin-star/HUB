@@ -107,4 +107,14 @@ actor ExploreCacheService {
         diveCentersCacheEntries.removeAll()
         shopsCacheEntries.removeAll()
     }
+
+    func clearShopsCache() {
+        shopsCacheEntries.removeAll()
+        shopsCache.removeAll()
+    }
+
+    func clearDiveCentersCache() {
+        diveCentersCacheEntries.removeAll()
+        diveCentersCache.removeAll()
+    }
 }

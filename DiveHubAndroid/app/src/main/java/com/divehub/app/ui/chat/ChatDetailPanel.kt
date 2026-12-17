@@ -14,19 +14,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -61,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -72,9 +76,16 @@ import android.graphics.Color as AndroidColor
 import coil.compose.AsyncImage
 import com.divehub.app.R
 import com.divehub.app.data.remote.dto.ChatMessageDto
+import com.divehub.app.ui.components.DiveHubUserAvatar
+import com.divehub.app.ui.components.FullscreenImageViewer
+import com.divehub.app.ui.components.IosErrorState
+import com.divehub.app.ui.components.IosInlineErrorText
+import com.divehub.app.ui.main.diveHubImeVisible
+import com.divehub.app.ui.main.diveHubIosScrollTabBarBottomInset
 import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.LocalDiveHubDarkTheme
 import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
 import com.divehub.app.util.absoluteMediaUrl
 import com.divehub.app.ui.util.fileProviderImageUri
 import java.io.File
@@ -92,13 +103,16 @@ fun ChatDetailPanel(
     hasMore: Boolean,
     detailError: String?,
     sendingMedia: Boolean,
+    canSendMessages: Boolean = true,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
     onPickedImageOrVideo: (Uri) -> Unit,
     onPickedVoiceFile: (Uri) -> Unit,
     onLoadOlder: () -> Unit,
     onRetry: (String) -> Unit,
+    onReloadMessages: () -> Unit = {},
 ) {
+    val composerEnabled = canSendMessages && !sendingMedia
     var input by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
@@ -107,8 +121,9 @@ fun ChatDetailPanel(
     val listBackground = iosChromePageBackground()
     val incomingBubbleBackground = if (dark) IosDesign.DarkChrome.groupedSurface else IosDesign.Chat.bubbleIncoming
     val incomingTextColor = if (dark) MaterialTheme.colorScheme.onSurface else IosDesign.Explore.labelPrimary
-    val composerBackground = if (dark) IosDesign.DarkChrome.groupedSurface else MaterialTheme.colorScheme.surface
-    val inputBackground = if (dark) IosDesign.DarkChrome.segmentTrack else Color(AndroidColor.WHITE)
+    val composerBackground = if (dark) IosDesign.DarkChrome.pageBackground else MaterialTheme.colorScheme.surface
+    val inputBackground = if (dark) Color(0xFF3A3A3C) else Color(AndroidColor.WHITE)
+    val actionTint = if (dark) IosDesign.DarkChrome.systemBlue else IosDesign.Profile.linkBlue
     val listState = rememberLazyListState()
     var showJumpToLatest by remember { mutableStateOf(false) }
     var didInitialScroll by remember { mutableStateOf(false) }
@@ -159,9 +174,22 @@ fun ChatDetailPanel(
         }
     }
 
+    val tabBarClearance = diveHubIosScrollTabBarBottomInset()
+    val density = LocalDensity.current
+    val imeVisible = diveHubImeVisible()
+    // Prefer shell hiding the tab bar; fall back to zero clearance while typing.
+    val composerBottomInset = if (imeVisible) {
+        0.dp
+    } else {
+        tabBarClearance
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(onClick = onBack) { Text(stringResource(R.string.chat_back)) }
@@ -185,15 +213,14 @@ fun ChatDetailPanel(
                 verticalArrangement = Arrangement.Center,
             ) { CircularProgressIndicator() }
         } else if (!detailError.isNullOrBlank() && messages.isEmpty()) {
-            Column(
+            IosErrorState(
+                error = detailError,
+                onRetry = onReloadMessages,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(listBackground)
-                    .padding(horizontal = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) { Text(detailError, color = MaterialTheme.colorScheme.error) }
+                    .background(listBackground),
+            )
         } else if (messages.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -214,6 +241,14 @@ fun ChatDetailPanel(
                     .padding(horizontal = IosDesign.ScreenPadding),
                 verticalArrangement = Arrangement.spacedBy(IosDesign.SectionSpacing),
             ) {
+                if (!detailError.isNullOrBlank()) {
+                    item {
+                        IosInlineErrorText(
+                            error = detailError,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                }
                 if (hasMore) {
                     item {
                         Row(
@@ -381,93 +416,112 @@ fun ChatDetailPanel(
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(composerBackground)
-                .imePadding()
-                .padding(IosDesign.ScreenPadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(
-                onClick = {
-                    pickVisual.launch(
-                        PickVisualMediaRequest(
-                            mediaType = ActivityResultContracts.PickVisualMedia.ImageAndVideo,
-                        ),
-                    )
-                },
-                enabled = !sendingMedia,
-            ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = stringResource(R.string.chat_attach_media)) }
-            IconButton(
-                onClick = {
-                    val f = File(ctx.cacheDir, "chat_cap_${System.currentTimeMillis()}.jpg")
-                    f.parentFile?.mkdirs()
-                    val u = fileProviderImageUri(ctx, f)
-                    chatCameraTarget = u
-                    runCatching { takeChatPhoto.launch(u) }
-                },
-                enabled = !sendingMedia,
-            ) { Icon(Icons.Filled.PhotoCamera, contentDescription = stringResource(R.string.photo_choose_camera)) }
-            val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
+        if (!canSendMessages) {
+            Text(
+                stringResource(R.string.chat_buddy_closed_readonly),
+                style = MaterialTheme.typography.bodySmall,
+                color = iosSecondaryMutedTextColor(),
                 modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minWidth = 80.dp, minHeight = 48.dp)
-                    .heightIn(min = 48.dp, max = 120.dp),
-                // Label + narrow `weight(1f)` bar causes Russian "Сообщение" to wrap into two lines; use placeholder.
-                singleLine = false,
-                minLines = 1,
-                maxLines = 3,
-                placeholder = { Text(stringResource(R.string.chat_message_label)) },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = inputBackground,
-                    unfocusedContainerColor = inputBackground,
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    focusedPlaceholderColor = placeholderColor,
-                    unfocusedPlaceholderColor = placeholderColor,
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                ),
+                    .fillMaxWidth()
+                    .padding(bottom = composerBottomInset)
+                    .background(composerBackground)
+                    .padding(IosDesign.ScreenPadding),
             )
-            if (input.isBlank()) {
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = composerBottomInset)
+                    .background(composerBackground)
+                    .padding(IosDesign.ScreenPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 IconButton(
                     onClick = {
-                        if (isRecording) {
-                            isRecording = false
-                            val uri = voice.stopAndReset()
-                            if (uri != null) onPickedVoiceFile(uri)
-                        } else {
-                            if (audioGranted) {
-                                isRecording = voice.start()
-                            } else {
-                                requestAudio.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
+                        pickVisual.launch(
+                            PickVisualMediaRequest(
+                                mediaType = ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+                            ),
+                        )
                     },
-                    enabled = !sendingMedia,
-                ) {
-                    Icon(
-                        if (isRecording) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        contentDescription = stringResource(R.string.chat_record_voice),
-                    )
-                }
-            } else {
-                FilledIconButton(
+                    enabled = composerEnabled,
+                ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = stringResource(R.string.chat_attach_media), tint = actionTint) }
+                IconButton(
                     onClick = {
-                        onSend(input)
-                        input = ""
+                        val f = File(ctx.cacheDir, "chat_cap_${System.currentTimeMillis()}.jpg")
+                        f.parentFile?.mkdirs()
+                        val u = fileProviderImageUri(ctx, f)
+                        chatCameraTarget = u
+                        runCatching { takeChatPhoto.launch(u) }
                     },
-                    enabled = !sendingMedia,
-                    modifier = Modifier.defaultMinSize(minWidth = 50.dp, minHeight = 50.dp),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.chat_send),
-                    )
+                    enabled = composerEnabled,
+                ) { Icon(Icons.Filled.PhotoCamera, contentDescription = stringResource(R.string.photo_choose_camera), tint = actionTint) }
+                val placeholderColor = if (dark) Color(0xFF8E8E93) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minWidth = 80.dp, minHeight = 40.dp)
+                        .heightIn(min = 40.dp, max = 120.dp),
+                    // Label + narrow `weight(1f)` bar causes Russian "Сообщение" to wrap into two lines; use placeholder.
+                    enabled = composerEnabled,
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(18.dp),
+                    placeholder = { Text(stringResource(R.string.chat_message_label)) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = inputBackground,
+                        unfocusedContainerColor = inputBackground,
+                        disabledContainerColor = inputBackground,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = if (dark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = if (dark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        focusedPlaceholderColor = placeholderColor,
+                        unfocusedPlaceholderColor = placeholderColor,
+                        cursorColor = actionTint,
+                    ),
+                )
+                if (input.isBlank()) {
+                    IconButton(
+                        onClick = {
+                            if (isRecording) {
+                                isRecording = false
+                                val uri = voice.stopAndReset()
+                                if (uri != null) onPickedVoiceFile(uri)
+                            } else {
+                                if (audioGranted) {
+                                    isRecording = voice.start()
+                                } else {
+                                    requestAudio.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        enabled = composerEnabled,
+                    ) {
+                        Icon(
+                            if (isRecording) Icons.Filled.MicOff else Icons.Filled.Mic,
+                            contentDescription = stringResource(R.string.chat_record_voice),
+                            tint = if (isRecording) IosDesign.destructiveRed else actionTint,
+                        )
+                    }
+                } else {
+                    FilledIconButton(
+                        onClick = {
+                            onSend(input)
+                            input = ""
+                        },
+                        enabled = composerEnabled,
+                        modifier = Modifier.defaultMinSize(minWidth = 50.dp, minHeight = 50.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(R.string.chat_send),
+                        )
+                    }
                 }
             }
         }
@@ -481,83 +535,69 @@ private fun ChatMessageAvatar(
     apiRoot: String,
     size: Dp = 36.dp,
 ) {
-    if (avatarKey.isNullOrBlank()) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                (nameHint ?: "?").trim().ifEmpty { "?" }.take(1).uppercase(),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        return
-    }
-    val full = absoluteMediaUrl(apiRoot, avatarKey)
-    if (full.startsWith("http", ignoreCase = true)) {
-        AsyncImage(
-            model = full,
-            contentDescription = nameHint,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape),
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                (nameHint ?: "?").trim().ifEmpty { "?" }.take(1).uppercase(),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
+    DiveHubUserAvatar(
+        avatarUrl = avatarKey,
+        apiRoot = apiRoot,
+        size = size,
+    )
 }
 
 @Composable
-private fun ChatMessageBody(
+internal fun ChatMessageBody(
     msg: ChatMessageDto,
     isMine: Boolean,
     apiRoot: String,
     incomingTextColor: Color,
 ) {
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val t = (msg.messageType ?: "text").lowercase()
+    val onPrimary = if (isMine) Color.White else incomingTextColor
+    val attachmentUrl = msg.attachments?.firstOrNull()?.url?.trim().orEmpty()
+    val declaredType = (msg.messageType ?: "text").lowercase()
+    val looksLikePhoto = declaredType == "photo" ||
+        (attachmentUrl.isNotBlank() &&
+            (attachmentUrl.contains("/media/") ||
+                attachmentUrl.endsWith(".jpg", true) ||
+                attachmentUrl.endsWith(".jpeg", true) ||
+                attachmentUrl.endsWith(".png", true) ||
+                attachmentUrl.endsWith(".webp", true) ||
+                msg.attachments?.firstOrNull()?.type.equals("photo", ignoreCase = true)))
+    val t = when {
+        looksLikePhoto -> "photo"
+        else -> declaredType
+    }
     when (t) {
         "photo" -> {
-            val u = msg.attachments?.firstOrNull()?.url
+            val u = attachmentUrl.ifBlank { null }
             if (!u.isNullOrBlank()) {
                 val full = absoluteMediaUrl(apiRoot, u)
                 if (full.startsWith("http", ignoreCase = true)) {
+                    var showFullscreen by remember(full) { mutableStateOf(false) }
+                    if (showFullscreen) {
+                        FullscreenImageViewer(
+                            urls = listOf(full),
+                            onDismiss = { showFullscreen = false },
+                        )
+                    }
                     AsyncImage(
                         model = full,
                         contentDescription = null,
-                        // Crop in a fixed max box to avoid huge empty padding in the bubble
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .fillMaxWidth()
                             .widthIn(max = 260.dp)
-                            .heightIn(max = 220.dp)
-                            .clip(IosDesign.BubbleCorner),
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 220.dp)
+                            .clip(IosDesign.BubbleCorner)
+                            .clickable { showFullscreen = true },
                     )
                 } else {
-                    Text("📷", color = if (isMine) onPrimary else incomingTextColor)
+                    Text("📷", color = onPrimary)
                 }
+            } else {
+                Text("📷", color = onPrimary)
             }
             val c = msg.content?.trim().orEmpty()
-            if (c.isNotEmpty() && c != " " && c.isNotBlank()) {
+            if (c.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                Text(c, color = if (isMine) onPrimary else incomingTextColor)
+                Text(c, color = onPrimary)
             }
         }
         "video" -> {
@@ -565,7 +605,7 @@ private fun ChatMessageBody(
             val vctx = LocalContext.current
             Text(
                 stringResource(R.string.chat_tap_to_open_video),
-                color = if (isMine) onPrimary else MaterialTheme.colorScheme.tertiary,
+                color = if (isMine) Color.White else MaterialTheme.colorScheme.tertiary,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier
                     .clip(IosDesign.BubbleCorner)
@@ -590,7 +630,7 @@ private fun ChatMessageBody(
             val vctx = LocalContext.current
             Text(
                 "🎤 $label",
-                color = if (isMine) onPrimary else incomingTextColor,
+                color = onPrimary,
                 modifier = Modifier.clickable {
                     u?.let { rel ->
                         val open = absoluteMediaUrl(apiRoot, rel)
@@ -612,7 +652,7 @@ private fun ChatMessageBody(
                 Text(
                     trimmed,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (isMine) onPrimary else incomingTextColor,
+                    color = onPrimary,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

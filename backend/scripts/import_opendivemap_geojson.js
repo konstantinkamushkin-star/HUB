@@ -122,7 +122,12 @@ function featureToRow(feature) {
   }
 
   const photo_urls = [];
-  if (tags.thumbnail) photo_urls.push(String(tags.thumbnail).substring(0, 2000));
+  if (tags.thumbnail && !String(tags.thumbnail).includes('default-dive-sites')) {
+    photo_urls.push(String(tags.thumbnail).substring(0, 2000));
+  }
+
+  const topologies = Array.isArray(p.topologies) ? p.topologies.map((t) => String(t)) : [];
+  const siteTypes = topologies.length ? topologies.slice(0, 8) : mapSiteTypes(p);
 
   return {
     name,
@@ -131,7 +136,7 @@ function featureToRow(feature) {
     longitude: parseFloat(lon.toFixed(7)),
     country: country || null,
     region,
-    site_types: mapSiteTypes(p),
+    site_types: siteTypes,
     difficulty_level: guessDifficulty(p, tags),
     depth_min: depthMin,
     depth_max: depthMax != null && Number.isFinite(depthMax) ? depthMax : null,
@@ -140,19 +145,37 @@ function featureToRow(feature) {
     marine_life: marineLife,
     photo_urls,
     status: 'published',
+    source: p.source ? String(p.source).substring(0, 64) : null,
+    external_id: p.external_id ? String(p.external_id).substring(0, 160) : null,
+    source_url: p.source_url ? String(p.source_url).substring(0, 2000) : null,
+    dive_map_url: p.dive_map_url ? String(p.dive_map_url).substring(0, 2000) : null,
+    dive_map_attribution: p.dive_map_attribution
+      ? String(p.dive_map_attribution).substring(0, 500)
+      : null,
+    data_attribution: p.data_attribution ? String(p.data_attribution).substring(0, 4000) : null,
   };
 }
 
-async function siteExists(lat, lng, name) {
+async function siteExists(row) {
+  if (row.source && row.external_id) {
+    const bySource = await pool.query(
+      `SELECT id FROM dive_sites
+       WHERE source = $1 AND external_id = $2 AND deleted_at IS NULL
+       LIMIT 1`,
+      [row.source, row.external_id],
+    );
+    if (bySource.rows.length > 0) return bySource.rows[0].id;
+  }
   const result = await pool.query(
     `SELECT id FROM dive_sites 
      WHERE ABS(latitude - $1) < 0.0001 
        AND ABS(longitude - $2) < 0.0001
        AND LOWER(name) = LOWER($3)
+       AND deleted_at IS NULL
      LIMIT 1`,
-    [lat, lng, name],
+    [row.latitude, row.longitude, row.name],
   );
-  return result.rows.length > 0;
+  return result.rows.length > 0 ? result.rows[0].id : null;
 }
 
 async function insertRow(row) {
@@ -165,6 +188,8 @@ async function insertRow(row) {
       average_rating, review_count,
       marine_life, photo_urls,
       is_active, status,
+      source, external_id, source_url,
+      dive_map_url, dive_map_attribution, data_attribution,
       created_at, updated_at
     ) VALUES (
       $1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
@@ -174,6 +199,8 @@ async function insertRow(row) {
       $11, $12,
       $13, $14,
       true, $15,
+      $16, $17, $18,
+      $19, $20, $21,
       NOW(), NOW()
     )
     RETURNING id
@@ -194,6 +221,12 @@ async function insertRow(row) {
     row.marine_life,
     row.photo_urls,
     row.status,
+    row.source,
+    row.external_id,
+    row.source_url,
+    row.dive_map_url,
+    row.dive_map_attribution,
+    row.data_attribution,
   ];
   const r = await pool.query(q, values);
   return r.rows[0];
@@ -256,8 +289,19 @@ async function main() {
       continue;
     }
     try {
-      const ex = await siteExists(row.latitude, row.longitude, row.name);
+      const ex = await siteExists(row);
       if (ex) {
+        if (row.dive_map_url) {
+          await pool.query(
+            `UPDATE dive_sites
+             SET dive_map_url = $1,
+                 dive_map_attribution = COALESCE(dive_map_attribution, $2),
+                 updated_at = NOW()
+             WHERE id = $3
+               AND (dive_map_url IS NULL OR dive_map_url = '')`,
+            [row.dive_map_url, row.dive_map_attribution, ex],
+          );
+        }
         dup++;
         continue;
       }

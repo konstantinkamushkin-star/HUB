@@ -3,18 +3,29 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LandingView } from "@/components/landing/LandingView";
-import { getToken } from "@/lib/auth";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { probeSession } from "@/lib/auth";
+import { siteChromeCopy } from "@/lib/site-chrome-copy";
 
 export default function Home() {
   const router = useRouter();
+  const { lang } = usePublicLocale();
+  const t = siteChromeCopy(lang);
   const [checking, setChecking] = useState(true);
 
   useEffect(() => {
-    if (getToken()) {
-      router.replace("/dashboard");
-      return;
-    }
-    setChecking(false);
+    let cancelled = false;
+    void probeSession().then((ok) => {
+      if (cancelled) return;
+      if (ok) {
+        router.replace("/dashboard");
+        return;
+      }
+      setChecking(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   /* Инлайн-фон: без CSS (битые чанки / кэш) иначе «белый экран» */
@@ -32,7 +43,7 @@ export default function Home() {
           fontFamily: "system-ui, sans-serif",
         }}
       >
-        Загрузка…
+        {t.loading}
       </div>
     );
   }

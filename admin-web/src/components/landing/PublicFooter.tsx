@@ -1,6 +1,10 @@
+"use client";
+
 import Link from "next/link";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
 
 export function PublicFooter() {
+  const { copy } = usePublicLocale();
   const linkClass =
     "text-sm text-slate-600 transition-colors hover:text-sky-700";
 
@@ -12,10 +16,10 @@ export function PublicFooter() {
         </p>
         <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
           <Link href="/register" className={linkClass}>
-            Анкета партнера
+            {copy.footerPartner}
           </Link>
           <Link href="/#download" className={linkClass}>
-            Скачать приложение
+            {copy.footerDownload}
           </Link>
         </div>
       </div>

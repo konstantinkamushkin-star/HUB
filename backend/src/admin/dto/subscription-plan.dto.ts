@@ -36,6 +36,11 @@ export class CreateSubscriptionPlanDto {
   @IsOptional()
   @IsObject()
   features?: Record<string, unknown>;
+
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason: string;
 }
 
 export class UpdateSubscriptionPlanDto {
@@ -71,4 +76,9 @@ export class UpdateSubscriptionPlanDto {
   @IsOptional()
   @IsObject()
   features?: Record<string, unknown> | null;
+
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason: string;
 }

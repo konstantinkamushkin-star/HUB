@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -13,6 +14,7 @@ ICON_DST = REPO / "DiveHubAndroid" / "PlayStore" / "icon-1024.png"
 
 
 def main() -> None:
+    optional = "--if-present" in sys.argv
     if not SRC.is_dir():
         alt = REPO / "AppStore" / "iphone-6_5-marketing-ru"
         if alt.is_dir():
@@ -20,7 +22,11 @@ def main() -> None:
             import subprocess
             subprocess.check_call(["python3", str(REPO / "AppStore" / "sync_play_upload_from_iphone.py")])
         else:
-            raise SystemExit(f"Missing {SRC} — run AppStore/generate_appstore_screenshots.py first")
+            msg = f"Missing {SRC} — run AppStore/generate_appstore_screenshots.py first"
+            if optional:
+                print(f"Skipping Play Store screenshot sync: {msg}")
+                return
+            raise SystemExit(msg)
     DST.mkdir(parents=True, exist_ok=True)
     count = 0
     for png in sorted(SRC.glob("*.png")):

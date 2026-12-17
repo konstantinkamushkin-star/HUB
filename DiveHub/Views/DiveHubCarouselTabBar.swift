@@ -13,6 +13,8 @@ struct CarouselTabItem: Identifiable {
     let title: String
     let systemImage: String
     let accessibilityLabel: String?
+    /// Unread count shown as a red badge on the tab icon (nil / 0 = hidden).
+    var badgeCount: Int? = nil
 }
 
 enum DiveHubTabBarStyle {
@@ -30,10 +32,10 @@ enum DiveHubTabBarStyle {
     static let slotInterItem: CGFloat = 6
     static let slotMin: CGFloat = 54
     static let slotMax: CGFloat = 70
-    static let topVignetteHeight: CGFloat = 28
-    static let shadowRadius: CGFloat = 18
-    static let shadowYOffset: CGFloat = -10
-    static let contentBottomExtra: CGFloat = 18
+    /// Доп. зазор между контентом и таб-баром.
+    static let contentBottomExtra: CGFloat = 14
+    /// Доля нижнего safe area (home indicator), учитываемая в отступах.
+    static let bottomSafeAreaFactor: CGFloat = 0.5
 }
 
 private struct SystemChromeTabBarBlur: UIViewRepresentable {
@@ -67,17 +69,31 @@ struct DiveHubCarouselTabBar: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
 
-    static func contentBottomInset(displayScale: CGFloat) -> CGFloat {
-        let hairline = 1 / max(displayScale, 1)
-        return hairline + DiveHubTabBarStyle.rowHeight + DiveHubTabBarStyle.contentBottomExtra
+    /// Home indicator / нижний safe area активного окна.
+    static func bottomSafeAreaInset() -> CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
+        return max(window?.safeAreaInsets.bottom ?? 0, 0)
     }
 
-    private var hairlineHeight: CGFloat {
-        1 / max(displayScale, 1)
+    private static func effectiveBottomSafeArea() -> CGFloat {
+        bottomSafeAreaInset() * DiveHubTabBarStyle.bottomSafeAreaFactor
+    }
+
+    static func contentBottomInset(displayScale: CGFloat) -> CGFloat {
+        _ = displayScale
+        return DiveHubTabBarStyle.rowHeight
+            + DiveHubTabBarStyle.contentBottomExtra
+            + effectiveBottomSafeArea()
     }
 
     private var tabBarChromeHeight: CGFloat {
-        hairlineHeight + DiveHubTabBarStyle.rowHeight
+        DiveHubTabBarStyle.rowHeight + Self.effectiveBottomSafeArea()
+    }
+
+    private var tabBarBottomSafePadding: CGFloat {
+        Self.effectiveBottomSafeArea()
     }
 
     private var resolvedColumnBasis: CGFloat {
@@ -97,23 +113,6 @@ struct DiveHubCarouselTabBar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color.divePrimary.opacity(colorScheme == .dark ? 0.22 : 0.14),
-                        Color.divePrimary.opacity(0.04)
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: hairlineHeight)
-                Rectangle()
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.35 : 0.12))
-                    .frame(height: hairlineHeight)
-                    .blendMode(.overlay)
-            }
-            .frame(maxWidth: .infinity)
-
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .center, spacing: DiveHubTabBarStyle.hStackSpacing) {
@@ -127,48 +126,30 @@ struct DiveHubCarouselTabBar: View {
                     .frame(height: DiveHubTabBarStyle.rowHeight)
                 }
                 .scrollContentBackground(.hidden)
-                .contentMargins(.horizontal, DiveHubTabBarStyle.scrollContentMarginH, for: .scrollContent)
+                .diveHubHorizontalScrollContentMargins(DiveHubTabBarStyle.scrollContentMarginH)
                 .frame(height: DiveHubTabBarStyle.rowHeight)
                 .onAppear {
                     proxy.scrollTo(selectedTab, anchor: .center)
                 }
-                .onChange(of: selectedTab) { _, new in
+                .onValueChange(of: selectedTab) { _, new in
                     withAnimation(.easeInOut(duration: 0.24)) {
                         proxy.scrollTo(new, anchor: .center)
                     }
                 }
-                .onChange(of: scrollAnchorNonce) { _, _ in
+                .onValueChange(of: scrollAnchorNonce) { _, _ in
                     withAnimation(.easeInOut(duration: 0.24)) {
                         proxy.scrollTo(selectedTab, anchor: .center)
                     }
                 }
             }
+            .padding(.bottom, tabBarBottomSafePadding)
         }
         .frame(maxWidth: .infinity)
         .frame(height: tabBarChromeHeight)
         .background {
-            ZStack(alignment: .top) {
-                SystemChromeTabBarBlur()
-                LinearGradient(
-                    colors: [
-                        Color.primary.opacity(colorScheme == .dark ? 0.2 : 0.06),
-                        Color.clear
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: DiveHubTabBarStyle.topVignetteHeight)
-                .allowsHitTesting(false)
-            }
-            .ignoresSafeArea(edges: .bottom)
+            SystemChromeTabBarBlur()
+                .ignoresSafeArea(edges: .bottom)
         }
-        .compositingGroup()
-        .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.12),
-            radius: DiveHubTabBarStyle.shadowRadius,
-            x: 0,
-            y: DiveHubTabBarStyle.shadowYOffset
-        )
     }
 
     private func tabItemButton(item: CarouselTabItem, isSelected: Bool) -> some View {
@@ -178,11 +159,23 @@ struct DiveHubCarouselTabBar: View {
             }
         } label: {
             VStack(spacing: DiveHubTabBarStyle.iconLabelSpacing) {
-                Image(systemName: item.systemImage)
-                    .font(.system(size: DiveHubTabBarStyle.iconSize, weight: isSelected ? .semibold : .medium))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isSelected ? Color.divePrimary : Color.primary.opacity(0.42))
-                    .frame(width: DiveHubTabBarStyle.iconSquare, height: DiveHubTabBarStyle.iconSquare, alignment: .center)
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: item.systemImage)
+                        .font(.system(size: DiveHubTabBarStyle.iconSize, weight: isSelected ? .semibold : .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(isSelected ? Color.divePrimary : Color.primary.opacity(0.42))
+                        .frame(width: DiveHubTabBarStyle.iconSquare, height: DiveHubTabBarStyle.iconSquare, alignment: .center)
+                    if let badge = item.badgeCount, badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, badge > 9 ? 4 : 5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.red))
+                            .offset(x: 8, y: -6)
+                            .accessibilityLabel("\(badge) unread")
+                    }
+                }
                 Text(item.title)
                     .font(.caption2)
                     .fontWeight(isSelected ? .semibold : .medium)
@@ -211,7 +204,13 @@ struct DiveHubCarouselTabBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(DiveHubTabBarButtonStyle())
-        .accessibilityLabel(item.accessibilityLabel ?? item.title)
+        .accessibilityLabel({
+            let base = item.accessibilityLabel ?? item.title
+            if let badge = item.badgeCount, badge > 0 {
+                return "\(base), \(badge) unread"
+            }
+            return base
+        }())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

@@ -25,6 +25,14 @@ class SocialViewModel: ObservableObject {
     @Published var error: Error?
     
     func loadFriends() async {
+        #if DEBUG
+        if AppStoreScreenshot.isActive {
+            friends = AppStoreFixtures.friendUsers
+            isLoading = false
+            error = nil
+            return
+        }
+        #endif
         // Validate authentication state first
         AuthenticationService.shared.validateAuthentication()
         
@@ -56,12 +64,13 @@ class SocialViewModel: ObservableObject {
     func loadGroupTrips() async {
         isLoading = true
         error = nil
-        
-        // TODO: Replace with actual API call when backend is ready
-        // groupTrips = try await NetworkService.shared.getGroupTrips()
-        
-        // Mock data for now
-        groupTrips = []
+        do {
+            let apiTrips = try await NetworkService.shared.getGroupTrips()
+            groupTrips = apiTrips.map { Self.mapGroupTrip($0) }
+        } catch {
+            self.error = error
+            groupTrips = []
+        }
         isLoading = false
     }
     
@@ -77,12 +86,92 @@ class SocialViewModel: ObservableObject {
         await loadFriends()
         // Also reload received requests to remove the accepted one
         await loadReceivedFriendRequests()
+        Task { await AchievementRefreshService.shared.reevaluate(showPopups: true) }
     }
     
-    func createGroupTrip(name: String, description: String, startDate: Date, destination: String) async throws -> GroupTrip {
-        // TODO: Implement API call
-        // return try await NetworkService.shared.createGroupTrip(...)
-        throw NSError(domain: "NotImplemented", code: -1)
+    func createGroupTrip(
+        name: String,
+        description: String,
+        startDate: Date,
+        destination: String,
+        memberUserIds: [String] = []
+    ) async throws -> GroupTrip {
+        let api = try await NetworkService.shared.createGroupTrip(
+            name: name,
+            description: description.isEmpty ? nil : description,
+            destination: destination.isEmpty ? nil : destination,
+            startDate: startDate,
+            endDate: nil,
+            memberUserIds: memberUserIds
+        )
+        let trip = Self.mapGroupTrip(api, fallbackStart: startDate, fallbackDestination: destination)
+        groupTrips.insert(trip, at: 0)
+        return trip
+    }
+
+    func acceptGroupTripInvite(tripId: String) async throws {
+        let api = try await NetworkService.shared.acceptGroupTripInvite(tripId: tripId)
+        let trip = Self.mapGroupTrip(api)
+        if let idx = groupTrips.firstIndex(where: { $0.id == tripId }) {
+            groupTrips[idx] = trip
+        } else {
+            groupTrips.insert(trip, at: 0)
+        }
+    }
+
+    func declineGroupTripInvite(tripId: String) async throws {
+        try await NetworkService.shared.declineGroupTripInvite(tripId: tripId)
+        groupTrips.removeAll { $0.id == tripId }
+    }
+
+    func leaveGroupTrip(tripId: String) async throws {
+        try await NetworkService.shared.leaveGroupTrip(tripId: tripId)
+        groupTrips.removeAll { $0.id == tripId }
+    }
+
+    func removeGroupTripMember(tripId: String, userId: String) async throws {
+        let api = try await NetworkService.shared.removeGroupTripMember(tripId: tripId, userId: userId)
+        let trip = Self.mapGroupTrip(api)
+        if let idx = groupTrips.firstIndex(where: { $0.id == tripId }) {
+            groupTrips[idx] = trip
+        }
+    }
+
+    private static func mapGroupTrip(
+        _ api: GroupTripAPI,
+        fallbackStart: Date? = nil,
+        fallbackDestination: String = ""
+    ) -> GroupTrip {
+        GroupTrip(
+            id: api.id,
+            name: api.name,
+            description: api.description,
+            organizerId: api.organizerId,
+            participants: api.participants,
+            pendingInvites: api.pendingInvites ?? [],
+            myStatus: api.myStatus ?? "accepted",
+            itinerary: (api.itinerary ?? []).map { item in
+                GroupTrip.ItineraryItem(
+                    id: item.id,
+                    date: ISO8601DateFormatter().date(from: item.date + "T00:00:00Z") ?? Date(),
+                    time: item.time,
+                    activity: item.activity,
+                    diveSiteId: item.diveSiteId,
+                    diveCenterId: item.diveCenterId,
+                    bookingId: nil
+                )
+            },
+            chatId: api.chatId,
+            startDate: api.startDate.flatMap { ISO8601DateFormatter().date(from: $0 + "T00:00:00Z") }
+                ?? fallbackStart
+                ?? api.createdAt,
+            endDate: api.endDate.flatMap { ISO8601DateFormatter().date(from: $0 + "T00:00:00Z") }
+                ?? fallbackStart
+                ?? api.createdAt,
+            destination: api.destination ?? fallbackDestination,
+            createdAt: api.createdAt,
+            updatedAt: api.updatedAt
+        )
     }
     
     func loadSentFriendRequests() async {
@@ -116,6 +205,12 @@ class SocialViewModel: ObservableObject {
     func declineFriendRequest(friendshipId: String) async throws {
         try await NetworkService.shared.declineFriendRequest(friendshipId: friendshipId)
         await loadReceivedFriendRequests()
+    }
+
+    func unfriend(userId: String) async throws {
+        try await NetworkService.shared.unfriend(userId: userId)
+        friends.removeAll { $0.id == userId }
+        await loadFriends()
     }
     
     func shareDiveToFeed(diveLog: DiveLog, message: String) async throws {

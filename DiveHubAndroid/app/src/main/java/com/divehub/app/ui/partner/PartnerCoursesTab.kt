@@ -14,21 +14,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.divehub.app.ui.centers.courseLevelDisplayName
+import com.divehub.app.ui.components.IosBorderedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,10 +53,12 @@ import com.divehub.app.data.PartnerCoursesRepository
 import com.divehub.app.data.remote.dto.AdminCourseLocal
 import com.divehub.app.data.remote.dto.CourseWriteRequestDto
 import com.divehub.app.data.repository.TripsRepository
+import com.divehub.app.ui.components.IosCapsuleChip
 import com.divehub.app.ui.navigation.InnerRoutes
 import com.divehub.app.ui.theme.IosDesign
 import kotlinx.coroutines.launch
 import java.time.Instant
+import com.divehub.app.util.userFacingErrorMessage
 
 private enum class CourseFilter(val value: String) {
     ALL("all"),
@@ -77,6 +82,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
     var filter by remember { mutableStateOf(CourseFilter.ALL) }
     var editor by remember { mutableStateOf<AdminCourseLocal?>(null) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<AdminCourseLocal?>(null) }
 
     fun filteredCourses(): List<AdminCourseLocal> {
         val q = query.trim().lowercase()
@@ -111,7 +117,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
             }.onSuccess { merged ->
                 courses = merged
             }.onFailure { e ->
-                error = e.message
+                error = graph.application.userFacingErrorMessage(e)
             }
             loading = false
         }
@@ -179,10 +185,10 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             CourseFilter.entries.forEach { item ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = filterLabel(item),
                     selected = filter == item,
                     onClick = { filter = item },
-                    label = { Text(filterLabel(item)) },
                 )
             }
         }
@@ -237,7 +243,11 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                                 StatusBadge(status = c.status)
                             }
                             c.level.takeIf { !it.isNullOrBlank() }?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    courseLevelDisplayName(it),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                             c.description.takeIf { !it.isNullOrBlank() }?.let {
                                 Text(
@@ -257,34 +267,15 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { innerNav.navigate(InnerRoutes.partnerCourseEditor(c.id)) }) {
+                                IosBorderedButton(onClick = { innerNav.navigate(InnerRoutes.partnerCourseEditor(c.id)) }) {
                                     Icon(Icons.Default.Edit, contentDescription = null)
                                     Text(stringResource(R.string.common_edit), modifier = Modifier.padding(start = 6.dp))
                                 }
-                                if (c.status.equals("archived", ignoreCase = true)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                localRepo.upsert(c.copy(status = "active"))
-                                                refresh()
-                                            }
-                                        },
-                                    ) {
-                                        Icon(Icons.Default.Unarchive, contentDescription = null)
-                                        Text(stringResource(R.string.partner_courses_unarchive), modifier = Modifier.padding(start = 6.dp))
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                localRepo.upsert(c.copy(status = "archived"))
-                                                refresh()
-                                            }
-                                        },
-                                    ) {
-                                        Icon(Icons.Default.Archive, contentDescription = null)
-                                        Text(stringResource(R.string.partner_courses_archive), modifier = Modifier.padding(start = 6.dp))
-                                    }
+                                IosBorderedButton(
+                                    onClick = { pendingDelete = c },
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null)
+                                    Text(stringResource(R.string.common_delete), modifier = Modifier.padding(start = 6.dp))
                                 }
                             }
                         }
@@ -295,13 +286,52 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
         }
     }
 
+    pendingDelete?.let { course ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.partner_courses_delete_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.partner_courses_delete_confirm_body,
+                        course.name,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        scope.launch {
+                            saveError = null
+                            runCatching {
+                                remoteRepo.deleteCourse(course.id)
+                                localRepo.removeCourse(course.id, course.diveCenterId)
+                            }.onSuccess {
+                                refresh()
+                            }.onFailure { e ->
+                                saveError = graph.application.userFacingErrorMessage(e)
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.common_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
     if (showCreateSheet) {
         CourseEditorSheet(
             title = stringResource(R.string.partner_courses_create),
             initial = null,
-            showDraftStatus = false,
+            // Server has no course status field — never fake archive/draft on create.
+            showStatusPicker = false,
             onDismiss = { showCreateSheet = false },
-            onSave = { name, level, description, status, durationMinutes ->
+            onSave = { name, level, description, _, durationMinutes ->
                 val cId = centerId ?: return@CourseEditorSheet
                 scope.launch {
                     saveError = null
@@ -321,7 +351,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                                 name = created.name,
                                 level = created.level,
                                 description = created.description,
-                                status = status,
+                                status = "active",
                                 updatedAt = created.updatedAt ?: Instant.now().toString(),
                                 durationMinutes = created.duration ?: durationMinutes,
                             ),
@@ -330,7 +360,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                         showCreateSheet = false
                         refresh()
                     }.onFailure { e ->
-                        saveError = e.message ?: e::class.java.simpleName
+                        saveError = graph.application.userFacingErrorMessage(e)
                     }
                 }
             },
@@ -341,9 +371,10 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
         CourseEditorSheet(
             title = stringResource(R.string.partner_courses_edit),
             initial = selected,
-            showDraftStatus = selected.id.startsWith("local_"),
+            // No server status field — editing never offers archive/draft (would fake-succeed).
+            showStatusPicker = false,
             onDismiss = { editor = null },
-            onSave = { name, level, description, status, durationMinutes ->
+            onSave = { name, level, description, _, durationMinutes ->
                 val cId = centerId ?: return@CourseEditorSheet
                 scope.launch {
                     saveError = null
@@ -367,7 +398,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                                     name = created.name,
                                     level = created.level,
                                     description = created.description,
-                                    status = status,
+                                    status = "active",
                                     updatedAt = created.updatedAt ?: Instant.now().toString(),
                                     durationMinutes = created.duration ?: durationMinutes,
                                 ),
@@ -379,7 +410,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                                     name = updated.name,
                                     level = updated.level,
                                     description = updated.description,
-                                    status = status,
+                                    status = "active",
                                     durationMinutes = updated.duration ?: durationMinutes,
                                     updatedAt = updated.updatedAt ?: Instant.now().toString(),
                                 ),
@@ -389,7 +420,7 @@ fun PartnerCoursesTab(graph: AppGraph, innerNav: androidx.navigation.NavControll
                         editor = null
                         refresh()
                     }.onFailure { e ->
-                        saveError = e.message ?: e::class.java.simpleName
+                        saveError = graph.application.userFacingErrorMessage(e)
                     }
                 }
             },
@@ -419,17 +450,30 @@ private fun StatusBadge(status: String) {
     )
 }
 
+private data class LocalCourseLevel(val api: String, val labelRes: Int)
+
+private val localCourseLevels = listOf(
+    LocalCourseLevel("basic", R.string.partner_courses_level_basic),
+    LocalCourseLevel("advanced", R.string.partner_courses_level_advanced),
+    LocalCourseLevel("professional", R.string.partner_courses_level_professional),
+    LocalCourseLevel("technical", R.string.partner_courses_level_technical),
+    LocalCourseLevel("specialization", R.string.partner_courses_level_specialization),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CourseEditorSheet(
     title: String,
     initial: AdminCourseLocal?,
-    showDraftStatus: Boolean = true,
+    showStatusPicker: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (name: String, level: String?, description: String?, status: String, durationMinutes: Int) -> Unit,
 ) {
     var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
-    var level by remember(initial?.id) { mutableStateOf(initial?.level.orEmpty()) }
+    var level by remember(initial?.id) {
+        mutableStateOf(initial?.level?.trim().orEmpty().ifBlank { "basic" })
+    }
+    var levelMenu by remember(initial?.id) { mutableStateOf(false) }
     var description by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }
     var durationText by remember(initial?.id) {
         mutableStateOf(initial?.durationMinutes?.takeIf { it > 0 }?.toString() ?: "120")
@@ -451,13 +495,37 @@ private fun CourseEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
-            OutlinedTextField(
-                value = level,
-                onValueChange = { level = it },
-                label = { Text(stringResource(R.string.partner_courses_field_level)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
+            ExposedDropdownMenuBox(
+                expanded = levelMenu,
+                onExpandedChange = { levelMenu = it },
+            ) {
+                val known = localCourseLevels.find { it.api.equals(level, ignoreCase = true) }
+                OutlinedTextField(
+                    value = if (known != null) stringResource(known.labelRes) else level,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.partner_courses_field_level)) },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = levelMenu) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(),
+                    singleLine = true,
+                )
+                ExposedDropdownMenu(
+                    expanded = levelMenu,
+                    onDismissRequest = { levelMenu = false },
+                ) {
+                    localCourseLevels.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(option.labelRes)) },
+                            onClick = {
+                                level = option.api
+                                levelMenu = false
+                            },
+                        )
+                    }
+                }
+            }
             OutlinedTextField(
                 value = description,
                 onValueChange = { description = it },
@@ -473,17 +541,23 @@ private fun CourseEditorSheet(
                 singleLine = true,
                 supportingText = { Text(stringResource(R.string.partner_courses_field_duration_hint)) },
             )
-            Text(stringResource(R.string.partner_courses_field_status), fontWeight = FontWeight.Medium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CourseFilter.entries
-                    .filter { it != CourseFilter.ALL }
-                    .filter { showDraftStatus || it != CourseFilter.DRAFT }
-                    .forEach { option ->
-                    FilterChip(
-                        selected = status.equals(option.value, ignoreCase = true),
-                        onClick = { status = option.value },
-                        label = { Text(filterLabel(option)) },
-                    )
+            if (showStatusPicker) {
+                Text(stringResource(R.string.partner_courses_field_status), fontWeight = FontWeight.Medium)
+                Text(
+                    stringResource(R.string.partner_courses_status_local_only),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CourseFilter.entries
+                        .filter { it != CourseFilter.ALL }
+                        .forEach { option ->
+                            IosCapsuleChip(
+                                text = filterLabel(option),
+                                selected = status.equals(option.value, ignoreCase = true),
+                                onClick = { status = option.value },
+                            )
+                        }
                 }
             }
             Row(
@@ -498,7 +572,7 @@ private fun CourseEditorSheet(
                             name.trim(),
                             level.trim().ifBlank { null },
                             description.trim().ifBlank { null },
-                            status,
+                            if (showStatusPicker) status else "active",
                             dm,
                         )
                     },

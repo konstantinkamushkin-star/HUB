@@ -10,14 +10,45 @@ data class BookingServiceOption(
     val currency: String,
     val durationMin: Int,
     val subtitleExtra: String? = null,
+    /** iOS `DiveCenterService.pricingUnit` — drives quote multipliers. */
+    val pricingUnit: String = "per_person",
+    val serviceType: String? = null,
+    val ownGearDiscountPercent: Double? = null,
+    val groupDiscountThreshold: Int? = null,
+    val groupDiscountPercent: Double? = null,
+    val nightDiveSurchargeAmount: Double? = null,
+    val privateInstructorSurchargeAmount: Double? = null,
 )
 
-/** Gear rental line item when a catalog exists (no public diver catalog API yet — list may be empty). */
+/** Gear rental line from `GET /v1/dive-centers/:id/rental-gear`. */
 data class BookingGearOption(
     val id: String,
     val name: String,
     val size: String,
-    val price: Double,
+    /** Positive quoted rental rate; null/≤0 = on request. */
+    val price: Double?,
+    val currency: String? = null,
+)
+
+/** Public rental-gear row from dive-centers API. */
+data class CenterRentalGearDto(
+    @SerializedName("id") val id: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("category") val category: String? = null,
+    @SerializedName("size") val size: String? = null,
+    @SerializedName("price") val price: Double? = null,
+    @SerializedName("currency") val currency: String? = null,
+    @SerializedName("status") val status: String? = null,
+)
+
+fun CenterRentalGearDto.toBookingGearOption(): BookingGearOption = BookingGearOption(
+    id = id,
+    name = name,
+    size = size?.trim()?.takeIf { it.isNotEmpty() }
+        ?: category?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "—",
+    price = price?.takeIf { it > 0.0 },
+    currency = currency?.trim()?.takeIf { it.isNotEmpty() },
 )
 
 data class CenterServicePriceDto(
@@ -92,4 +123,11 @@ fun CenterServiceDto.toBookingServiceOption(): BookingServiceOption = BookingSer
     currency = price?.currency?.trim()?.takeIf { it.isNotEmpty() } ?: "USD",
     durationMin = duration,
     subtitleExtra = description?.trim()?.takeIf { it.isNotEmpty() },
+    pricingUnit = pricingUnit?.trim()?.takeIf { it.isNotEmpty() } ?: "per_person",
+    serviceType = type?.trim()?.takeIf { it.isNotEmpty() },
+    ownGearDiscountPercent = ownGearDiscountPercent,
+    groupDiscountThreshold = groupDiscountThreshold,
+    groupDiscountPercent = groupDiscountPercent,
+    nightDiveSurchargeAmount = nightDiveSurchargeAmount,
+    privateInstructorSurchargeAmount = privateInstructorSurchargeAmount,
 )

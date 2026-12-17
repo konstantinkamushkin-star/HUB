@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -11,6 +12,7 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { BookingsService } from './bookings.service';
+import { CompleteInstructorBookingDto } from './dto/complete-instructor-booking.dto';
 
 @ApiTags('instructor-bookings')
 @Controller('instructor/bookings')
@@ -35,15 +37,25 @@ export class BookingsInstructorController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Mark booking as completed by instructor' })
+  @ApiOperation({
+    summary: 'Mark booking as completed by instructor',
+    description:
+      'Optional finalPriceAmount / manualVerificationNote override (same honesty rules as admin status PATCH). Price override requires center owner / trip organizer / MANAGE_BILLING.',
+  })
   async completeBooking(
     @Request() req: { user: { sub: string; role?: string } },
     @Param('bookingId') bookingId: string,
+    @Body() dto?: CompleteInstructorBookingDto,
   ) {
     return this.bookingsService.markCompletedByInstructor(
       bookingId,
       req.user.sub,
       req.user.role,
+      {
+        finalPriceAmount: dto?.finalPriceAmount,
+        finalPriceCurrency: dto?.finalPriceCurrency,
+        manualVerificationNote: dto?.manualVerificationNote,
+      },
     );
   }
 }

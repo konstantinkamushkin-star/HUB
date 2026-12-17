@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,13 +30,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.divehub.app.R
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import com.divehub.app.AppGraph
 import com.divehub.app.ui.components.AuthScaffold
+import com.divehub.app.ui.components.IosProminentButton
 import com.divehub.app.ui.theme.IosDesign
 
 @Composable
@@ -60,8 +62,8 @@ fun ForgotPasswordRoute(nav: NavHostController, graph: AppGraph) {
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) {
         AuthScaffold(
-            title = "Восстановление пароля",
-            subtitle = "Введите email, подтвердите код и установите новый пароль.",
+            title = stringResource(R.string.auth_reset_title),
+            subtitle = stringResource(R.string.auth_reset_subtitle),
         ) {
             StepProgress(step = state.step)
             Spacer(modifier = Modifier.height(16.dp))
@@ -71,40 +73,47 @@ fun ForgotPasswordRoute(nav: NavHostController, graph: AppGraph) {
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
-                        label = { Text("Email") },
+                        label = { Text(stringResource(R.string.auth_email_label)) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    ActionButton(state.loading, "Отправить код") { vm.sendCode(email) }
+                    ActionButton(state.loading, stringResource(R.string.auth_send_code)) { vm.sendCode(email) }
                 }
 
                 PasswordResetStep.VERIFICATION_CODE -> {
                     OutlinedTextField(
                         value = code,
                         onValueChange = { code = it.filter(Char::isDigit).take(6) },
-                        label = { Text("Код подтверждения") },
+                        label = { Text(stringResource(R.string.auth_verification_code)) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     if (state.countdown > 0) {
-                        Text("Повторная отправка через ${state.countdown} сек.", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            stringResource(R.string.auth_resend_countdown, state.countdown),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     } else {
-                        TextButton(onClick = { vm.sendCode(email) }) { Text("Отправить код повторно") }
+                        TextButton(onClick = { vm.sendCode(email) }) {
+                            Text(stringResource(R.string.auth_send_code_again))
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    ActionButton(state.loading, "Проверить код") { vm.verifyCode(email, code) }
-                    TextButton(onClick = { vm.setStep(PasswordResetStep.EMAIL) }) { Text("Назад") }
+                    ActionButton(state.loading, stringResource(R.string.auth_verify_code)) { vm.verifyCode(email, code) }
+                    TextButton(onClick = { vm.setStep(PasswordResetStep.EMAIL) }) {
+                        Text(stringResource(R.string.common_back))
+                    }
                 }
 
                 PasswordResetStep.NEW_PASSWORD -> {
                     OutlinedTextField(
                         value = newPassword,
                         onValueChange = { newPassword = it },
-                        label = { Text("Новый пароль") },
+                        label = { Text(stringResource(R.string.auth_new_password_label)) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -114,19 +123,21 @@ fun ForgotPasswordRoute(nav: NavHostController, graph: AppGraph) {
                     OutlinedTextField(
                         value = confirmPassword,
                         onValueChange = { confirmPassword = it },
-                        label = { Text("Повторите пароль") },
+                        label = { Text(stringResource(R.string.auth_confirm_password_label)) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    ActionButton(state.loading, "Сохранить пароль") {
+                    ActionButton(state.loading, stringResource(R.string.auth_save_new_password)) {
                         vm.resetPassword(email, code, newPassword, confirmPassword) {
                             nav.popBackStack()
                         }
                     }
-                    TextButton(onClick = { vm.setStep(PasswordResetStep.VERIFICATION_CODE) }) { Text("Назад") }
+                    TextButton(onClick = { vm.setStep(PasswordResetStep.VERIFICATION_CODE) }) {
+                        Text(stringResource(R.string.common_back))
+                    }
                 }
             }
         }
@@ -169,13 +180,13 @@ private fun StepProgress(step: PasswordResetStep) {
 
 @Composable
 private fun ActionButton(loading: Boolean, text: String, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        enabled = !loading,
-        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
-        shape = IosDesign.CardCorner,
-    ) {
-        if (loading) CircularProgressIndicator(strokeWidth = 2.dp)
-        else Text(text)
+    if (loading) {
+        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(vertical = 12.dp))
+    } else {
+        IosProminentButton(
+            text = text,
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
+        )
     }
 }

@@ -103,24 +103,43 @@ class CenterInstructorsViewModel(
 
     fun assign(user: UserDto) {
         viewModelScope.launch {
-            localRepo.assign(centerId, user)
-            _state.update {
-                val merged = (it.instructors + user).distinctBy { u -> u.id }
-                it.copy(
-                    instructors = merged,
-                    candidates = it.candidates.filterNot { c -> c.id == user.id },
-                    assignError = null,
-                )
-            }
+            _state.update { it.copy(assigning = true, assignError = null) }
+            runCatching { localRepo.assignRemote(centerId, user) }
+                .onSuccess {
+                    _state.update {
+                        val merged = (it.instructors + user).distinctBy { u -> u.id }
+                        it.copy(
+                            assigning = false,
+                            instructors = merged,
+                            candidates = it.candidates.filterNot { c -> c.id == user.id },
+                            assignError = null,
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(assigning = false, assignError = authRepo.parseErrorMessage(e))
+                    }
+                }
         }
     }
 
     fun unassign(user: UserDto) {
         viewModelScope.launch {
-            localRepo.unassign(centerId, user.id)
-            _state.update {
-                it.copy(instructors = it.instructors.filterNot { i -> i.id == user.id })
-            }
+            _state.update { it.copy(assignError = null) }
+            runCatching { localRepo.unassignRemote(centerId, user.id) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(instructors = it.instructors.filterNot { i -> i.id == user.id })
+                    }
+                    refresh()
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(assignError = authRepo.parseErrorMessage(e))
+                    }
+                }
         }
     }
 

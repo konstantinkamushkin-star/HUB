@@ -5,26 +5,25 @@ import com.divehub.app.data.remote.dto.ShopOrderLocal
 import com.divehub.app.data.remote.dto.ShopOrderRemoteDto
 import com.divehub.app.data.remote.dto.ShopProductLocal
 import com.divehub.app.data.remote.dto.ShopProductRemoteDto
+import com.divehub.app.util.userFacingErrorMessage
+import com.google.gson.JsonSyntaxException
 import com.google.gson.reflect.TypeToken
 import java.time.Instant
 
 class ShopSellRepository(private val graph: AppGraph) {
     private val gson get() = graph.gson
+    private val productListType = object : TypeToken<List<ShopProductLocal>>() {}.type
+    private val orderListType = object : TypeToken<List<ShopOrderLocal>>() {}.type
 
     suspend fun loadProducts(shopId: String): List<ShopProductLocal> {
         val raw = graph.tokenStore.getShopProductsJson().orEmpty()
         if (raw.isBlank()) return emptyList()
-        return try {
-            val type = object : TypeToken<List<ShopProductLocal>>() {}.type
-            val all = gson.fromJson<List<ShopProductLocal>>(raw, type).orEmpty()
-            val cleaned = all.filterNot { isLegacySeedProductId(it.id) }
-            if (cleaned.size != all.size) {
-                graph.tokenStore.setShopProductsJson(gson.toJson(cleaned))
-            }
-            cleaned.filter { it.shopId == shopId }
-        } catch (_: Exception) {
-            emptyList()
+        val all = parseProductsOrThrow(raw)
+        val cleaned = all.filterNot { isLegacySeedProductId(it.id) }
+        if (cleaned.size != all.size) {
+            graph.tokenStore.setShopProductsJson(gson.toJson(cleaned))
         }
+        return cleaned.filter { it.shopId == shopId }
     }
 
     suspend fun saveProducts(shopId: String, items: List<ShopProductLocal>) {
@@ -50,15 +49,33 @@ class ShopSellRepository(private val graph: AppGraph) {
         graph.tokenStore.setShopOrdersJson(gson.toJson(allO))
     }
 
+    /**
+     * Tries server sync; returns a user-facing error when remote fails so callers
+     * do not treat a TokenStore-only cache as a successful refresh.
+     */
+    suspend fun syncFromRemoteWithFallback(shopId: String): String? {
+        return try {
+            syncFromRemote(shopId)
+            null
+        } catch (e: Exception) {
+            graph.application.userFacingErrorMessage(e)
+        }
+    }
+
+    @Deprecated("Use syncFromRemoteWithFallback so callers can surface sync errors")
     suspend fun syncFromRemoteOrCache(shopId: String) {
-        runCatching { syncFromRemote(shopId) }
+        syncFromRemoteWithFallback(shopId)
     }
 
     suspend fun upsertProduct(product: ShopProductLocal) {
         val api = graph.shopsApi()
         val body = product.toRemoteDto()
         val env = api.saveShopProduct(product.shopId, body)
-        val saved = env.data ?: return syncFromRemote(product.shopId)
+        // Null/`!success` used to fall through to syncFromRemote and look like a successful save.
+        val saved = env.data
+        if (!env.success || saved == null) {
+            throw IllegalStateException("Shop product save returned no data")
+        }
         mergeOneProduct(saved.toLocal(product.shopId))
     }
 
@@ -79,8 +96,11 @@ class ShopSellRepository(private val graph: AppGraph) {
             status = status,
             updatedAt = null,
         )
-        val saved = api.saveShopProduct(shopId, body).data
-            ?: throw IllegalStateException("Shop product save returned no data")
+        val env = api.saveShopProduct(shopId, body)
+        val saved = env.data
+        if (!env.success || saved == null) {
+            throw IllegalStateException("Shop product save returned no data")
+        }
         val local = saved.toLocal(shopId)
         mergeOneProduct(local)
         return local
@@ -89,17 +109,12 @@ class ShopSellRepository(private val graph: AppGraph) {
     suspend fun loadOrders(shopId: String): List<ShopOrderLocal> {
         val raw = graph.tokenStore.getShopOrdersJson().orEmpty()
         if (raw.isBlank()) return emptyList()
-        return try {
-            val type = object : TypeToken<List<ShopOrderLocal>>() {}.type
-            val all = gson.fromJson<List<ShopOrderLocal>>(raw, type).orEmpty()
-            val cleaned = all.filterNot { isLegacySeedOrderId(it.id) }
-            if (cleaned.size != all.size) {
-                graph.tokenStore.setShopOrdersJson(gson.toJson(cleaned))
-            }
-            cleaned.filter { it.shopId == shopId }
-        } catch (_: Exception) {
-            emptyList()
+        val all = parseOrdersOrThrow(raw)
+        val cleaned = all.filterNot { isLegacySeedOrderId(it.id) }
+        if (cleaned.size != all.size) {
+            graph.tokenStore.setShopOrdersJson(gson.toJson(cleaned))
         }
+        return cleaned.filter { it.shopId == shopId }
     }
 
     suspend fun saveOrders(shopId: String, items: List<ShopOrderLocal>) {
@@ -113,7 +128,10 @@ class ShopSellRepository(private val graph: AppGraph) {
         val api = graph.shopsApi()
         val body = order.toRemoteDto()
         val env = api.saveShopOrder(order.shopId, body)
-        val saved = env.data ?: return syncFromRemote(order.shopId)
+        val saved = env.data
+        if (!env.success || saved == null) {
+            throw IllegalStateException("Shop order save returned no data")
+        }
         mergeOneOrder(saved.toLocal(order.shopId))
     }
 
@@ -134,8 +152,11 @@ class ShopSellRepository(private val graph: AppGraph) {
             status = status,
             createdAt = null,
         )
-        val saved = api.saveShopOrder(shopId, body).data
-            ?: throw IllegalStateException("Shop order save returned no data")
+        val env = api.saveShopOrder(shopId, body)
+        val saved = env.data
+        if (!env.success || saved == null) {
+            throw IllegalStateException("Shop order save returned no data")
+        }
         val local = saved.toLocal(shopId)
         mergeOneOrder(local)
         return local
@@ -158,22 +179,36 @@ class ShopSellRepository(private val graph: AppGraph) {
     private suspend fun loadAllProductsMutable(): MutableList<ShopProductLocal> {
         val raw = graph.tokenStore.getShopProductsJson().orEmpty()
         if (raw.isBlank()) return mutableListOf()
-        return try {
-            val type = object : TypeToken<List<ShopProductLocal>>() {}.type
-            gson.fromJson<List<ShopProductLocal>>(raw, type).orEmpty().toMutableList()
-        } catch (_: Exception) {
-            mutableListOf()
-        }
+        return parseProductsOrThrow(raw).toMutableList()
     }
 
     private suspend fun loadAllOrdersMutable(): MutableList<ShopOrderLocal> {
         val raw = graph.tokenStore.getShopOrdersJson().orEmpty()
         if (raw.isBlank()) return mutableListOf()
+        return parseOrdersOrThrow(raw).toMutableList()
+    }
+
+    /**
+     * Missing / blank → empty. Corrupt JSON → throw so callers cannot
+     * read-modify-write `[]` over a full local cache.
+     */
+    private fun parseProductsOrThrow(raw: String): List<ShopProductLocal> {
         return try {
-            val type = object : TypeToken<List<ShopOrderLocal>>() {}.type
-            gson.fromJson<List<ShopOrderLocal>>(raw, type).orEmpty().toMutableList()
-        } catch (_: Exception) {
-            mutableListOf()
+            gson.fromJson<List<ShopProductLocal>>(raw, productListType) ?: emptyList()
+        } catch (e: JsonSyntaxException) {
+            throw IllegalStateException("Corrupt shop products cache", e)
+        } catch (e: Exception) {
+            throw IllegalStateException("Corrupt shop products cache", e)
+        }
+    }
+
+    private fun parseOrdersOrThrow(raw: String): List<ShopOrderLocal> {
+        return try {
+            gson.fromJson<List<ShopOrderLocal>>(raw, orderListType) ?: emptyList()
+        } catch (e: JsonSyntaxException) {
+            throw IllegalStateException("Corrupt shop orders cache", e)
+        } catch (e: Exception) {
+            throw IllegalStateException("Corrupt shop orders cache", e)
         }
     }
 

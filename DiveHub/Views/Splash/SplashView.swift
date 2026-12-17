@@ -45,7 +45,7 @@ struct SplashView: View {
                         .opacity(opacity)
                         .accessibilityLabel("DiveHub")
                     
-                    Text("ui_splash_divehub".localized)
+                    Text(AppBrand.name)
                         .font(.system(size: 40, weight: .bold))
                         .foregroundColor(.white)
                         .opacity(opacity)
@@ -86,6 +86,9 @@ struct SplashView: View {
         #if DEBUG
         if appStoreScreenshotBypass {
             MainTabView()
+                .onAppear {
+                    AppStoreScreenshot.bootstrap(auth: authService)
+                }
         } else {
             standardPostSplashFlow
         }
@@ -100,8 +103,6 @@ struct SplashView: View {
             Group {
                 if authService.requiresPasswordReset {
                     ForcePasswordChangeView()
-                } else if authService.currentUser?.needsDiverProfileOnboarding == true {
-                    ProfileOnboardingView()
                 } else {
                     MainTabView()
                 }

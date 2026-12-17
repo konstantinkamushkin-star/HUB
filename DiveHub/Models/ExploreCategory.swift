@@ -14,19 +14,28 @@ enum ExploreCategory: String, CaseIterable, Identifiable {
     
     var id: String { rawValue }
     
-    var displayName: String {
+    var displayNameKey: String {
         switch self {
-        case .diveSites: return "Dive Sites"
-        case .diveCenters: return "Dive Centers"
-        case .shops: return "Shops"
+        case .diveSites: return "diveSites"
+        case .diveCenters: return "diveCenters"
+        case .shops: return "shops"
+        }
+    }
+
+    /// Короткие подписи для сегментов в шапке Explore.
+    var tabNameKey: String {
+        switch self {
+        case .diveSites: return "diveSitesTab"
+        case .diveCenters: return "diveCentersTab"
+        case .shops: return "shopsTab"
         }
     }
     
-    var searchPlaceholder: String {
+    var searchPlaceholderKey: String {
         switch self {
-        case .diveSites: return "Search dive sites..."
-        case .diveCenters: return "Search dive centers..."
-        case .shops: return "Search shops..."
+        case .diveSites: return "searchDiveSites"
+        case .diveCenters: return "searchDiveCenters"
+        case .shops: return "searchShops"
         }
     }
     

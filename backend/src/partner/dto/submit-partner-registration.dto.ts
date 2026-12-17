@@ -56,16 +56,27 @@ export class SubmitPartnerRegistrationDto {
   @MaxLength(255)
   website?: string;
 
-  @ValidateIf((o: SubmitPartnerRegistrationDto) => o.kind === 'shop')
+  /**
+   * Honeypot (captcha-lite): real UIs leave this empty. Bots that fill
+   * "company website" / fax fields get a fake success without creating rows.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  companyUrl?: string;
+
+  @ValidateIf((o: SubmitPartnerRegistrationDto) => o.kind === 'shop' && !o.claimShopId)
   @IsOptional()
   @IsIn(['offline', 'online'])
   shopType?: 'offline' | 'online';
 
   @ValidateIf(
     (o: SubmitPartnerRegistrationDto) =>
-      o.kind === 'dive_center' ||
-      (o.kind === 'shop' &&
-        (o.shopType === 'offline' || o.shopType === undefined)),
+      !o.claimDiveCenterId &&
+      !o.claimShopId &&
+      (o.kind === 'dive_center' ||
+        (o.kind === 'shop' &&
+          (o.shopType === 'offline' || o.shopType === undefined))),
   )
   @Type(() => Number)
   @IsNumber()
@@ -75,9 +86,11 @@ export class SubmitPartnerRegistrationDto {
 
   @ValidateIf(
     (o: SubmitPartnerRegistrationDto) =>
-      o.kind === 'dive_center' ||
-      (o.kind === 'shop' &&
-        (o.shopType === 'offline' || o.shopType === undefined)),
+      !o.claimDiveCenterId &&
+      !o.claimShopId &&
+      (o.kind === 'dive_center' ||
+        (o.kind === 'shop' &&
+          (o.shopType === 'offline' || o.shopType === undefined))),
   )
   @Type(() => Number)
   @IsNumber()
@@ -93,4 +106,35 @@ export class SubmitPartnerRegistrationDto {
   @MinLength(20)
   @MaxLength(2000)
   personalDataConsentText: string;
+
+  /** Claim an existing catalog listing instead of creating a new entity. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  claimDiveCenterId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  claimShopId?: string;
+
+  /**
+   * Uploaded ownership proof path.
+   * Preferred: `/api/v1/partner-registrations/proofs/<uuid>.ext` (private).
+   * Legacy: `/api/media/files/<uuid>.ext` (older clients) — migrated to private on submit.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  proofDocumentUrl?: string;
+
+  /**
+   * Short-lived token from POST /v1/partner-registrations/session (email required).
+   * Session email OTP must be verified and match contactEmail on every submit.
+   * Claims additionally require proofDocumentUrl bound to this session.
+   */
+  @IsString()
+  @MinLength(20)
+  @MaxLength(500)
+  registrationSessionToken: string;
 }

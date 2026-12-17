@@ -43,7 +43,7 @@ struct DiveCenterProfileHubView: View {
     private func loadDiveCenter() async {
         guard let user = authService.currentUser,
               let centerId = user.diveCenterId else {
-            errorMessage = "No dive center associated with your account"
+            errorMessage = "ui_profile_no_dive_center_associated_with_your_account".localized
             return
         }
 
@@ -54,10 +54,10 @@ struct DiveCenterProfileHubView: View {
             let centers = try await NetworkService.shared.getDiveCenters()
             diveCenter = centers.first { $0.id == centerId }
             if diveCenter == nil {
-                errorMessage = "Dive center not found"
+                errorMessage = "ui_admin_dive_center_not_found_for_current_user".localized
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
 
         isLoading = false

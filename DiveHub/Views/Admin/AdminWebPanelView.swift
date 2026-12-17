@@ -17,11 +17,16 @@ struct AdminWebPanelView: View {
     var body: some View {
         Group {
             if !authService.isAuthenticated || KeychainService.shared.getAccessToken() == nil {
-                ContentUnavailableView(
-                    localizationService.localizedString("webPanelNoSession", table: "admin"),
+                DiveHubContentUnavailableWithActions(
+                    title: localizationService.localizedString("webPanelNoSession", table: "admin"),
                     systemImage: "lock.shield",
                     description: Text(localizationService.localizedString("webPanelNoSessionHint", table: "admin"))
-                )
+                ) {
+                    Button(localizationService.localizedString("signIn", table: "auth")) {
+                        authService.signOut()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             } else {
                 NavigationStack {
                     VStack(spacing: 0) {
@@ -121,11 +126,26 @@ struct AdminWebPanelRepresentable: UIViewRepresentable {
             (function(){
               try {
                 var p = JSON.parse(atob('\(payloadB64)'));
-                localStorage.setItem('divehub_admin_token', p.accessToken);
-                if (p.refreshToken) { localStorage.setItem('divehub_admin_refresh', p.refreshToken); }
-                else { localStorage.removeItem('divehub_admin_refresh'); }
+                localStorage.removeItem('divehub_admin_token');
+                localStorage.removeItem('divehub_admin_refresh');
                 localStorage.setItem('divehub_admin_user', JSON.stringify(p.user));
-                window.location.replace(p.redirect);
+                fetch('/api/auth/session', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'x-divehub-session': '1'
+                  },
+                  body: JSON.stringify({
+                    accessToken: p.accessToken,
+                    refreshToken: p.refreshToken || null
+                  })
+                }).then(function(r) {
+                  if (!r.ok) throw new Error('session HTTP ' + r.status);
+                  window.location.replace(p.redirect);
+                }).catch(function(e) {
+                  document.body.innerHTML = '<pre style="color:#f87171;white-space:pre-wrap">' + String(e) + '</pre>';
+                });
               } catch (e) {
                 document.body.innerHTML = '<pre style="color:#f87171;white-space:pre-wrap">' + String(e) + '</pre>';
               }
@@ -134,6 +154,33 @@ struct AdminWebPanelRepresentable: UIViewRepresentable {
             """
 
             webView.loadHTMLString(html, baseURL: baseOrigin)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            let allowedHost = URL(string: NetworkService.shared.adminWebBaseURL)?.host?.lowercased()
+            let host = url.host?.lowercased()
+            // Allow only about:blank bootstrap; block data:/blob: and other about: URLs.
+            if url.absoluteString == "about:blank" || url.absoluteString.hasPrefix("about:blank#") {
+                decisionHandler(.allow)
+                return
+            }
+            if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" {
+                decisionHandler(.cancel)
+                return
+            }
+            if let allowedHost, let host, host == allowedHost {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

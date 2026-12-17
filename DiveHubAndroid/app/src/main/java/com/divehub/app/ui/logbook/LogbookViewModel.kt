@@ -6,9 +6,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.divehub.app.AppGraph
+import com.divehub.app.R
+import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.FeedRepository
 import com.divehub.app.data.LogbookRepository
 import com.divehub.app.data.remote.dto.DiveLogDto
+import com.divehub.app.util.DiveLogTitle
+import com.divehub.app.util.UserFacingError
+import com.divehub.app.util.userFacingErrorMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +39,8 @@ enum class LogbookSortOption {
 data class LogbookUiState(
     val loading: Boolean = true,
     val error: String? = null,
+    /** Flush/sync failure for offline queue — surfaced separately from list load errors. */
+    val syncError: String? = null,
     val logs: List<DiveLogDto> = emptyList(),
     val searchText: String = "",
     val sortOption: LogbookSortOption = LogbookSortOption.NEWEST_FIRST,
@@ -90,9 +97,38 @@ class LogbookViewModel(
     }
 
     fun displayTitle(log: DiveLogDto): String {
-        val name = log.locationName?.trim().orEmpty()
-        if (name.isNotEmpty()) return name
-        return "Dive 1"
+        val date = runCatching { LocalDate.parse(log.date.take(10)) }.getOrNull() ?: LocalDate.now()
+        return DiveLogTitle.resolve(
+            customTitle = log.title,
+            reefOrSite = log.locationName,
+            date = date,
+            diveNumber = 1,
+            fallbackFormat = graph.application.getString(R.string.logbook_dive_fallback_title),
+        )
+    }
+
+    private fun applyLogs(
+        prev: LogbookUiState,
+        logs: List<DiveLogDto>,
+        error: String?,
+        syncError: String?,
+        imageApiRoot: String,
+        loading: Boolean = false,
+    ): LogbookUiState {
+        val sorted = logs.sortedByDescending { it.date }
+        return prev.copy(
+            loading = loading,
+            error = error,
+            syncError = syncError,
+            logs = sorted,
+            displayedLogs = computeDisplayed(sorted, prev.searchText, prev.sortOption),
+            stats = LogbookStats(
+                totalDives = sorted.size,
+                totalBottomTime = sorted.sumOf { it.duration },
+                deepestDive = sorted.maxOfOrNull { it.maxDepth } ?: 0.0,
+            ),
+            imageApiRoot = imageApiRoot,
+        )
     }
 
     fun refresh() {
@@ -100,44 +136,82 @@ class LogbookViewModel(
             val imgRoot = graph.tokenStore.getRootBaseUrl()
             val prev = _state.value
             _state.value = prev.copy(loading = true, error = null, imageApiRoot = imgRoot)
+
+            val flush = runCatching {
+                repo.flushOfflineQueue(graph.application)
+            }.getOrElse {
+                com.divehub.app.data.OfflineFlushResult(
+                    failedCount = 1,
+                    syncError = graph.application.getString(R.string.logbook_offline_sync_failed),
+                )
+            }
+            val syncMsg = when {
+                flush.failedCount > 0 ->
+                    flush.syncError?.takeIf { it.isNotBlank() }
+                        ?: graph.application.getString(R.string.logbook_offline_sync_failed)
+                flush.feedPublishWarning != null -> flush.feedPublishWarning
+                else -> null
+            }
+
+            val offline = runCatching { repo.loadOfflinePendingDtos() }.getOrDefault(emptyList())
+
             runCatching { repo.list() }
-                .onSuccess { logs ->
-                    val sorted = logs.sortedByDescending { it.date }
-                    _state.value = prev.copy(
-                        loading = false,
+                .onSuccess { remote ->
+                    val merged = repo.mergeWithOffline(remote, offline)
+                    _state.value = applyLogs(
+                        prev = prev,
+                        logs = merged,
                         error = null,
-                        logs = sorted,
-                        displayedLogs = computeDisplayed(sorted, prev.searchText, prev.sortOption),
-                        stats = LogbookStats(
-                            totalDives = sorted.size,
-                            totalBottomTime = sorted.sumOf { it.duration },
-                            deepestDive = sorted.maxOfOrNull { it.maxDepth } ?: 0.0,
-                        ),
+                        syncError = syncMsg,
                         imageApiRoot = imgRoot,
                     )
                 }
                 .onFailure { e ->
-                    _state.value = prev.copy(
-                        loading = false,
-                        error = e.message ?: "Load error",
+                    // Merge offline into whatever we already have — never replace a full
+                    // in-memory list with a tiny offline snapshot (prior wipe bug).
+                    val base = if (prev.logs.isEmpty()) emptyList() else prev.logs
+                    val merged = repo.mergeWithOffline(base, offline)
+                    _state.value = applyLogs(
+                        prev = prev,
+                        logs = merged,
+                        error = AuthRepository(graph).parseErrorMessage(e),
+                        syncError = syncMsg,
                         imageApiRoot = imgRoot,
                     )
                 }
         }
     }
 
-    fun deleteLog(logId: String) {
-        _state.update { s ->
-            val updated = s.logs.filterNot { it.id == logId }
-            s.copy(
-                logs = updated,
-                displayedLogs = computeDisplayed(updated, s.searchText, s.sortOption),
-                stats = LogbookStats(
-                    totalDives = updated.size,
-                    totalBottomTime = updated.sumOf { it.duration },
-                    deepestDive = updated.maxOfOrNull { it.maxDepth } ?: 0.0,
-                ),
-            )
+    fun clearSyncError() {
+        _state.update { it.copy(syncError = null) }
+    }
+
+    fun deleteLog(
+        logId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            runCatching { repo.delete(logId) }
+                .onSuccess {
+                    _state.update { s ->
+                        val updated = s.logs.filterNot { it.id == logId }
+                        s.copy(
+                            logs = updated,
+                            displayedLogs = computeDisplayed(updated, s.searchText, s.sortOption),
+                            stats = LogbookStats(
+                                totalDives = updated.size,
+                                totalBottomTime = updated.sumOf { it.duration },
+                                deepestDive = updated.maxOfOrNull { it.maxDepth } ?: 0.0,
+                            ),
+                            error = null,
+                        )
+                    }
+                    onSuccess()
+                }
+                .onFailure { e ->
+                    onError(graph.application.userFacingErrorMessage(e))
+                }
         }
     }
 
@@ -151,12 +225,12 @@ class LogbookViewModel(
             runCatching {
                 feedRepo.create(
                     content = shareText.ifBlank { null },
-                    type = "dive_log",
+                    type = "dive",
                     photos = log.photoUrls.orEmpty(),
                     diveLogId = log.id,
                 )
             }.onSuccess { onSuccess() }
-                .onFailure { e -> onError(e.message ?: "Share failed") }
+                .onFailure { e -> onError(graph.application.userFacingErrorMessage(e)) }
         }
     }
 
@@ -173,12 +247,16 @@ class LogbookViewModel(
         notes: String?,
         photoUris: List<Uri>,
         startTime: String? = null,
+        title: String? = null,
         locationName: String? = null,
         diveSiteId: String? = null,
         diveCenterId: String? = null,
         fishSpecies: List<String> = emptyList(),
         publishToFeed: Boolean = false,
-        onDone: () -> Unit,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        onDone: (warningMessage: String?) -> Unit,
+        onError: (String) -> Unit = {},
     ) {
         viewModelScope.launch {
             runCatching {
@@ -186,7 +264,7 @@ class LogbookViewModel(
                     date = date,
                     durationMin = durationMin,
                     maxDepth = maxDepth,
-                    avgDepth = avgDepth,
+                    avgDepth = avgDepth?.takeIf { it > 0.0 },
                     temp = temp,
                     visibility = visibility,
                     current = current,
@@ -195,15 +273,60 @@ class LogbookViewModel(
                     photoUris = photoUris,
                     context = context,
                     startTime = startTime,
+                    title = title,
                     locationName = locationName,
                     diveSiteId = diveSiteId,
                     diveCenterId = diveCenterId,
                     fishSpecies = fishSpecies,
                     isPublished = publishToFeed,
+                    latitude = latitude,
+                    longitude = longitude,
                 )
-            }.onSuccess {
+            }.onSuccess { result ->
                 refresh()
-                onDone()
+                val warning = when {
+                    result.savedOffline -> context.getString(R.string.logbook_saved_offline)
+                    else -> result.feedPublishWarning
+                }
+                onDone(warning)
+            }.onFailure { e ->
+                // Prefer API body so whitelist/validation failures are actionable (not generic).
+                val parsed = AuthRepository(graph).parseErrorMessage(e)
+                val raw = (e as? retrofit2.HttpException)
+                    ?.response()
+                    ?.errorBody()
+                    ?.string()
+                    ?.trim()
+                    .orEmpty()
+                val detail = raw
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { body ->
+                        runCatching {
+                            val el = com.google.gson.JsonParser.parseString(body).asJsonObject
+                            when {
+                                el.has("message") && el.get("message").isJsonArray ->
+                                    el.getAsJsonArray("message").joinToString("; ") { it.asString }
+                                el.has("message") && el.get("message").isJsonPrimitive ->
+                                    el.get("message").asString
+                                else -> null
+                            }
+                        }.getOrNull()
+                    }
+                onError(
+                    when {
+                        detail != null &&
+                            (
+                                detail.contains("should not exist", ignoreCase = true) ||
+                                    detail.contains("must be", ignoreCase = true) ||
+                                    detail.contains("bottomTimeMin") ||
+                                    detail.contains("maxDepthMin")
+                                ) -> detail
+                        UserFacingError.isNetworkLike(e) ->
+                            // Persist path should have handled network; surface if queue failed.
+                            graph.application.userFacingErrorMessage(e)
+                        else -> parsed
+                    },
+                )
             }
         }
     }

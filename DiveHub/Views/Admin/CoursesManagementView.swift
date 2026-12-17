@@ -19,6 +19,7 @@ struct CoursesManagementView: View {
     @EnvironmentObject var authService: AuthenticationService
     @State private var showCreateCourse = false
     @State private var selectedCourse: Course?
+    @State private var actionError: String?
     
     var body: some View {
         NavigationView {
@@ -35,6 +36,19 @@ struct CoursesManagementView: View {
                     }
                 }
             }
+            .alert(
+                localizationService.localizedString("error", table: "common"),
+                isPresented: Binding(
+                    get: { actionError != nil },
+                    set: { if !$0 { actionError = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    actionError = nil
+                }
+            } message: {
+                Text(actionError ?? "")
+            }
             .sheet(isPresented: $showCreateCourse) {
                 CreateCourseView(viewModel: viewModel)
             }
@@ -50,14 +64,14 @@ struct CoursesManagementView: View {
                 await loadCoursesIfNeeded()
             }
         }
-        .onChange(of: showCreateCourse) { oldValue, newValue in
+        .onValueChange(of: showCreateCourse) { oldValue, newValue in
             if oldValue == true && newValue == false {
                 Task {
                     await loadCoursesIfNeeded()
                 }
             }
         }
-        .onChange(of: authService.currentUser?.diveCenterId) { _, _ in
+        .onValueChange(of: authService.currentUser?.diveCenterId) { _, _ in
             Task {
                 await loadCoursesIfNeeded()
             }
@@ -67,6 +81,13 @@ struct CoursesManagementView: View {
     @ViewBuilder
     private var contentView: some View {
         VStack {
+            if let err = viewModel.errorMessage, !err.isEmpty, viewModel.courses.isEmpty {
+                Text(err)
+                    .foregroundColor(.red)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .padding()
+            }
             if viewModel.isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -99,27 +120,37 @@ struct CoursesManagementView: View {
     }
     
     private func loadCoursesIfNeeded() async {
-        // Try to get diveCenterId - if it's nil, try to find dive center by email
-        var diveCenterId = authService.currentUser?.diveCenterId
-        if diveCenterId == nil && authService.currentUser?.role == .diveCenterAdmin {
-            do {
-                let diveCenters = try await NetworkService.shared.getDiveCenters()
-                if let matchingCenter = diveCenters.first(where: { $0.contactInfo.email.lowercased() == authService.currentUser?.email.lowercased() }) {
-                    diveCenterId = matchingCenter.id
-                    // Update user with diveCenterId
-                    if var user = authService.currentUser {
-                        user.diveCenterId = matchingCenter.id
-                        authService.updateUser(user)
-                    }
+        do {
+            let diveCenterId = try await resolveManagedDiveCenterId()
+            await viewModel.loadCourses(diveCenterId: diveCenterId)
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
+        }
+    }
+
+    /// Profile `diveCenterId`, else first managed center (Android / inventory parity).
+    /// Never bind a center by spoofable public contact-email match.
+    private func resolveManagedDiveCenterId() async throws -> String {
+        if let id = authService.currentUser?.diveCenterId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !id.isEmpty {
+            return id
+        }
+        let managed = try await NetworkService.shared.listManagedDiveCenters()
+        if let first = managed.first {
+            let id = first.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty {
+                if var user = authService.currentUser {
+                    user.diveCenterId = id
+                    authService.updateUser(user)
                 }
-            } catch {
-                print("Error fetching dive centers: \(error)")
+                return id
             }
         }
-        
-        if let diveCenterId = diveCenterId {
-            await viewModel.loadCourses(diveCenterId: diveCenterId)
-        }
+        throw NetworkError.serverErrorWithDetail(
+            400,
+            localizationService.localizedString("noManagedCenters", table: "trips")
+        )
     }
     
     private func deleteCourses(at offsets: IndexSet) {
@@ -128,10 +159,9 @@ struct CoursesManagementView: View {
             Task {
                 do {
                     try await viewModel.deleteCourse(courseId: course.id)
-                    // Reload courses after deletion
                     await loadCoursesIfNeeded()
                 } catch {
-                    print("Error deleting course: \(error)")
+                    actionError = NetworkError.userFacingMessage(error)
                 }
             }
         }
@@ -167,7 +197,7 @@ struct CourseRowView: View {
                     .font(.caption)
                 Spacer()
                 if !course.trainingSystems.isEmpty {
-                    Label(course.trainingSystems.joined(separator: ", "), systemImage: "certificate")
+                    Label(course.trainingSystems.joined(separator: ", "), systemImage: "checkmark.seal")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -319,13 +349,13 @@ struct CourseDetailView: View {
             .sheet(isPresented: $showBooking) {
                 CourseBookingView(course: currentCourse, courseViewModel: viewModel)
             }
-            .onChange(of: showEdit) { oldValue, newValue in
+            .onValueChange(of: showEdit) { oldValue, newValue in
                 // Reload course data when edit sheet is dismissed
                 if oldValue == true && newValue == false {
                     updateCurrentCourse()
                 }
             }
-            .onChange(of: viewModel.courses) { oldCourses, newCourses in
+            .onValueChange(of: viewModel.courses) { oldCourses, newCourses in
                 // Update currentCourse when viewModel.courses changes
                 updateCurrentCourse()
             }
@@ -354,6 +384,16 @@ struct CreateCourseView: View {
     @State private var description: String = ""
     @State private var trainingSystems: [String] = []
     @State private var duration: Int = 1
+    @State private var maxParticipants: Int = 8
+    @State private var priceAmountText: String = ""
+    @State private var priceCurrency: String = "USD"
+
+    private var courseCurrencyChoices: [String] {
+        let known = ["USD", "EUR", "RUB"]
+        let current = priceCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if current.isEmpty || known.contains(current) { return known }
+        return known + [current]
+    }
     @State private var prerequisites: [String] = []
     @State private var modules: [Course.CourseModule] = []
     @State private var selectedTrainingSystem: String = ""
@@ -372,6 +412,7 @@ struct CreateCourseView: View {
     @State private var centerInstructors: [Instructor] = []
     @State private var selectedInstructorUserIds: Set<String> = []
     @State private var loadingInstructors = false
+    @State private var saveError: String?
     
     let availableTrainingSystems = ["PADI", "SSI", "NAUI", "CMAS", "BSAC", "SDI", "TDI"]
     
@@ -383,6 +424,13 @@ struct CreateCourseView: View {
     var body: some View {
         NavigationView {
             List {
+                if let saveError, !saveError.isEmpty {
+                    Section {
+                        Text(saveError)
+                            .foregroundColor(.red)
+                            .font(.subheadline)
+                    }
+                }
                 Section {
                     TextField(localizationService.localizedString("courseName", table: "courses"), text: $name)
                     Picker(localizationService.localizedString("level", table: "courses"), selection: $level) {
@@ -393,6 +441,20 @@ struct CreateCourseView: View {
                     TextEditor(text: $description)
                         .frame(height: 100)
                     Stepper("\(localizationService.localizedString("duration", table: "courses")): \(duration) \(localizationService.localizedString("days", table: "courses"))", value: $duration, in: 1...30)
+                    Stepper("\(localizationService.localizedString("maxParticipants", table: "courses")): \(maxParticipants) \(localizationService.localizedString("seats", table: "courses"))", value: $maxParticipants, in: 1...100)
+                    TextField(localizationService.localizedString("coursePriceOptional", table: "courses"), text: $priceAmountText)
+                        .keyboardType(.decimalPad)
+                    Picker(localizationService.localizedString("courseCurrency", table: "courses"), selection: Binding(
+                        get: { priceCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() },
+                        set: { priceCurrency = $0 }
+                    )) {
+                        ForEach(courseCurrencyChoices, id: \.self) { code in
+                            Text(code).tag(code)
+                        }
+                    }
+                    Text(localizationService.localizedString("coursePriceHint", table: "courses"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 } header: {
                     Text(localizationService.localizedString("courseSectionBasic", table: "courses"))
                 }
@@ -417,7 +479,7 @@ struct CreateCourseView: View {
                             Text(system).tag(system)
                         }
                     }
-                    .onChange(of: selectedTrainingSystem) { oldValue, newValue in
+                    .onValueChange(of: selectedTrainingSystem) { oldValue, newValue in
                         if !newValue.isEmpty && !trainingSystems.contains(newValue) {
                             trainingSystems.append(newValue)
                             selectedTrainingSystem = ""
@@ -686,6 +748,14 @@ struct CreateCourseView: View {
         description = course.description
         trainingSystems = course.trainingSystems
         duration = course.duration
+        maxParticipants = course.maxParticipants
+        if let quoted = course.quotedPriceOrNil {
+            priceAmountText = String(format: "%.2f", quoted)
+            priceCurrency = course.quotedCurrencyOrUSD
+        } else {
+            priceAmountText = ""
+            priceCurrency = "USD"
+        }
         prerequisites = course.prerequisites ?? []
         modules = course.program.sorted(by: { $0.order < $1.order })
         syncModuleOrdersFromIndices()
@@ -693,44 +763,53 @@ struct CreateCourseView: View {
     }
     
     private func saveCourse() async {
-        guard let user = authService.currentUser else {
+        guard authService.currentUser != nil else {
             return
         }
-        
-        // Try to get diveCenterId - if it's nil, try to fetch updated user info or find dive center by email
-        var diveCenterId = user.diveCenterId
-        if diveCenterId == nil {
-            do {
-                let updatedUser = try await NetworkService.shared.getUser(userId: user.id)
-                diveCenterId = updatedUser.diveCenterId
-                // Update current user in auth service
+
+        let finalDiveCenterId: String
+        do {
+            // Prefer profile / refreshed user, then partner-managed centers (never email match).
+            if let id = authService.currentUser?.diveCenterId?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !id.isEmpty {
+                finalDiveCenterId = id
+            } else if let userId = authService.currentUser?.id {
+                let updatedUser = try await NetworkService.shared.getUser(userId: userId)
                 authService.updateUser(updatedUser)
-            } catch {
-                print("Error fetching user: \(error)")
-            }
-        }
-        
-        // If still no diveCenterId, try to find dive center by user email (for DIVE_CENTER_ADMIN)
-        if diveCenterId == nil && user.role == .diveCenterAdmin {
-            do {
-                let diveCenters = try await NetworkService.shared.getDiveCenters()
-                // Find dive center where contact email matches user email
-                if let matchingCenter = diveCenters.first(where: { $0.contactInfo.email.lowercased() == user.email.lowercased() }) {
-                    diveCenterId = matchingCenter.id
-                    // Update user with diveCenterId
-                    var updatedUser = user
-                    updatedUser.diveCenterId = matchingCenter.id
-                    authService.updateUser(updatedUser)
+                if let id = updatedUser.diveCenterId?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !id.isEmpty {
+                    finalDiveCenterId = id
+                } else {
+                    let managed = try await NetworkService.shared.listManagedDiveCenters()
+                    guard let first = managed.first else {
+                        throw NetworkError.serverErrorWithDetail(
+                            400,
+                            localizationService.localizedString("noManagedCenters", table: "trips")
+                        )
+                    }
+                    let id = first.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !id.isEmpty else {
+                        throw NetworkError.serverErrorWithDetail(
+                            400,
+                            localizationService.localizedString("noManagedCenters", table: "trips")
+                        )
+                    }
+                    if var current = authService.currentUser {
+                        current.diveCenterId = id
+                        authService.updateUser(current)
+                    }
+                    finalDiveCenterId = id
                 }
-            } catch {
-                print("Error fetching dive centers: \(error)")
+            } else {
+                throw NetworkError.serverErrorWithDetail(
+                    400,
+                    localizationService.localizedString("noManagedCenters", table: "trips")
+                )
             }
-        }
-        
-        // If still no diveCenterId, we can't create a course
-        guard let finalDiveCenterId = diveCenterId else {
-            print("Error: Cannot create course without diveCenterId. User role: \(user.role.rawValue), email: \(user.email)")
-            // TODO: Show error alert to user
+        } catch {
+            saveError = NetworkError.userFacingMessage(error)
             return
         }
         
@@ -744,6 +823,9 @@ struct CreateCourseView: View {
         }
 
         let instructorList = Array(selectedInstructorUserIds).sorted()
+        let parsedPrice = Double(priceAmountText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines))
+        let quoted = parsedPrice.flatMap { $0 > 0 ? $0 : nil }
+        let currencyTrimmed = priceCurrency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let courseToSave = Course(
             id: course?.id ?? UUID().uuidString,
             name: name,
@@ -752,11 +834,14 @@ struct CreateCourseView: View {
             trainingSystems: trainingSystems,
             program: cleanedModules,
             duration: duration,
+            maxParticipants: maxParticipants,
             prerequisites: prerequisites.isEmpty ? nil : prerequisites,
             diveCenterId: finalDiveCenterId,
             instructorId: instructorList.first,
             instructorIds: instructorList,
             photos: course?.photos ?? [],
+            priceAmount: quoted,
+            currency: quoted != nil ? (currencyTrimmed.isEmpty ? "USD" : currencyTrimmed) : nil,
             createdAt: course?.createdAt ?? Date(),
             updatedAt: Date()
         )
@@ -777,7 +862,7 @@ struct CreateCourseView: View {
             }
             dismiss()
         } catch {
-            print("Error saving course: \(error)")
+            saveError = NetworkError.userFacingMessage(error)
         }
     }
 }

@@ -1,0 +1,8 @@
+appId: com.divehub.app
+---
+- runFlow: helpers/reach_login.yaml
+- tapOn:
+    text: "Войти"
+- assertVisible:
+    text: ".*Войти.*|.*email.*|.*Email.*|.*почт.*|.*парол.*|.*Password.*"
+- takeScreenshot: android_auth_login_empty_tap

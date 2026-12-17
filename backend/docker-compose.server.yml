@@ -1,0 +1,35 @@
+# Memory caps so the API stack leaves RAM for Outline / Amnezia / WireGuard.
+# Ports stay on 127.0.0.1 via API_PUBLISH_PORT and POSTGRES_PUBLISH_PORT in .env.
+# ru-db-tunnel is an outbound SSH forward to the RU account database. It publishes
+# nothing on the host, so Outline/Amnezia ports stay untouched.
+services:
+  postgres:
+    mem_limit: 2g
+  redis:
+    mem_limit: 256m
+  uvm:
+    mem_limit: 4g
+  api:
+    mem_limit: 1536m
+    depends_on:
+      ru-db-tunnel:
+        condition: service_started
+  ru-db-tunnel:
+    image: divehub-ssh-tunnel:local
+    restart: unless-stopped
+    mem_limit: 64m
+    command: >
+      ssh -N
+      -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile=/run/ru-tunnel/known_hosts
+      -o ExitOnForwardFailure=yes
+      -o ServerAliveInterval=30
+      -o ServerAliveCountMax=3
+      -i /run/ru-tunnel/id_ru_accounts
+      -L 0.0.0.0:15432:127.0.0.1:5432
+      -p ${RU_DB_SSH_PORT:-22}
+      ${RU_DB_SSH_USER:-root}@${RU_DB_SSH_HOST:?set RU_DB_SSH_HOST}
+    volumes:
+      - /opt/divehub/ru-tunnel:/run/ru-tunnel:ro
+    expose:
+      - "15432"

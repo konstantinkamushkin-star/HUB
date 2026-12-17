@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Delete,
   Body,
   Param,
   Query,
@@ -76,6 +77,17 @@ export class FeedController {
     @Body() dto: CreateFeedPostDto,
   ) {
     return this.feedService.createPost(req.user.sub, dto);
+  }
+
+  @Delete('posts/:postId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Delete own feed post' })
+  @ApiResponse({ status: 200, description: 'Post soft-deleted' })
+  async deletePost(
+    @Request() req: { user: { sub: string } },
+    @Param('postId') postId: string,
+  ) {
+    return this.feedService.deletePost(req.user.sub, postId);
   }
 
   @Post('posts/:postId/like')

@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, SelectQueryBuilder } from 'typeorm';
 import { User } from './entities/user.entity';
 import { DiveLogEntity } from '../dive-logs/entities/dive-log.entity';
 import { DiveSiteEntity } from '../dive-sites/entities/dive-site.entity';
@@ -9,7 +9,10 @@ import {
   diverProfileRecord,
   privacyAllows,
 } from '../common/diver-profile.util';
-import { UserAccountStatus } from '../common/statuses';
+import {
+  DiveLogModerationStatus,
+  UserAccountStatus,
+} from '../common/statuses';
 
 export type UserProfileSummaryDto = {
   userId: string;
@@ -97,12 +100,16 @@ export class UserProfileSummaryService {
       isSelf || (isFriend && privacyAllows(user, 'showLogbook', false));
 
     if (canSeeLogbook) {
-      const countries = await this.logsRepo
+      // Friends (showLogbook) must only see published + moderation-public logs.
+      // Self retains full private logbook aggregates (including drafts).
+      const countriesQb = this.logsRepo
         .createQueryBuilder('dl')
         .leftJoin(DiveSiteEntity, 'ds', 'ds.id = dl."diveSiteId"')
         .where('dl."userId" = :uid', { uid: targetUserId })
         .andWhere('dl."deletedAt" IS NULL')
-        .andWhere('ds.country IS NOT NULL')
+        .andWhere('ds.country IS NOT NULL');
+      this.applyFriendVisibleLogFilters(countriesQb, isSelf);
+      const countries = await countriesQb
         .select('DISTINCT ds.country', 'country')
         .getRawMany<{ country: string }>();
 
@@ -111,10 +118,12 @@ export class UserProfileSummaryService {
         .filter(Boolean)
         .sort();
 
-      const stats = await this.logsRepo
+      const statsQb = this.logsRepo
         .createQueryBuilder('dl')
         .where('dl."userId" = :uid', { uid: targetUserId })
-        .andWhere('dl."deletedAt" IS NULL')
+        .andWhere('dl."deletedAt" IS NULL');
+      this.applyFriendVisibleLogFilters(statsQb, isSelf);
+      const stats = await statsQb
         .select('COUNT(DISTINCT dl."diveSiteId")', 'sites')
         .addSelect('MAX(dl."maxDepth")', 'deepest')
         .getRawOne<{ sites: string; deepest: string | null }>();
@@ -126,5 +135,26 @@ export class UserProfileSummaryService {
     }
 
     return base;
+  }
+
+  /**
+   * Non-self viewers with showLogbook must not infer private/unpublished dives
+   * from site/country/depth aggregates (parity with public-by-site listing).
+   */
+  private applyFriendVisibleLogFilters(
+    qb: SelectQueryBuilder<DiveLogEntity>,
+    isSelf: boolean,
+  ): void {
+    if (isSelf) return;
+    qb.andWhere('dl."isPublished" = true').andWhere(
+      'LOWER(COALESCE(dl."moderationStatus", :pub)) IN (:...ok)',
+      {
+        pub: DiveLogModerationStatus.PUBLISHED,
+        ok: [
+          DiveLogModerationStatus.PUBLISHED,
+          DiveLogModerationStatus.RESTORED,
+        ],
+      },
+    );
   }
 }

@@ -1,0 +1,196 @@
+package com.divehub.app.ui.notifications
+
+import com.divehub.app.localization.AppLocale
+
+/**
+ * Inbox rows store the English template written by the server.
+ * Known booking templates are shown in the in-app language. Custom admin pushes stay as written.
+ */
+fun localizedNotificationText(title: String, message: String): Pair<String, String> {
+    val pack = bookingNotificationCopy[message.trim()] ?: return title to message
+    val lang = AppLocale.languageTag.substringBefore('-').lowercase()
+    return pack[lang] ?: pack["en"] ?: (title to message)
+}
+
+private val bookingNotificationCopy: Map<String, Map<String, Pair<String, String>>> = mapOf(
+    "Your dive booking has a new quote. Open the app to review." to pack(
+        "Booking quote ready" to "Your dive booking has a new quote. Open the app to review.",
+        "Предложение по брони готово" to "По вашей брони появилась новая цена. Откройте приложение, чтобы посмотреть.",
+        "Presupuesto de la reserva listo" to "Tu reserva de buceo tiene un presupuesto nuevo. Ábrelo en la app.",
+        "Angebot zur Buchung bereit" to "Für deine Tauchbuchung liegt ein neues Angebot vor. Öffne die App.",
+        "Devis de réservation prêt" to "Votre réservation a un nouveau devis. Ouvrez l’application pour le voir.",
+        "预订报价已就绪" to "您的潜水预订有了新报价。请打开应用查看。",
+        "عرض سعر الحجز جاهز" to "لحجز الغوص عرض سعر جديد. افتح التطبيق للمراجعة.",
+    ),
+    "Your dive booking is confirmed. See you underwater!" to pack(
+        "Booking confirmed" to "Your dive booking is confirmed. See you underwater!",
+        "Бронь подтверждена" to "Ваша бронь подтверждена. До встречи под водой!",
+        "Reserva confirmada" to "Tu reserva de buceo está confirmada. ¡Nos vemos bajo el agua!",
+        "Buchung bestätigt" to "Deine Tauchbuchung ist bestätigt. Bis unter Wasser!",
+        "Réservation confirmée" to "Votre réservation est confirmée. À bientôt sous l’eau !",
+        "预订已确认" to "您的潜水预订已确认。水下见！",
+        "تم تأكيد الحجز" to "تم تأكيد حجز الغوص. نراك تحت الماء!",
+    ),
+    "Your dive booking was marked completed. Thanks for diving with us." to pack(
+        "Booking completed" to "Your dive booking was marked completed. Thanks for diving with us.",
+        "Погружение завершено" to "Бронь отмечена как завершённая. Спасибо, что ныряли с нами.",
+        "Reserva completada" to "Tu reserva se marcó como completada. Gracias por bucear con nosotros.",
+        "Buchung abgeschlossen" to "Deine Tauchbuchung wurde abgeschlossen. Danke fürs Tauchen mit uns.",
+        "Réservation terminée" to "Votre réservation est marquée comme terminée. Merci d’avoir plongé avec nous.",
+        "预订已完成" to "您的潜水预订已标记为完成。感谢与我们一起潜水。",
+        "اكتمل الحجز" to "تم تعليم حجز الغوص كمكتمل. شكراً لغوصك معنا.",
+    ),
+    "Your dive booking was cancelled. Check the app for details." to pack(
+        "Booking cancelled" to "Your dive booking was cancelled. Check the app for details.",
+        "Бронь отменена" to "Ваша бронь отменена. Подробности в приложении.",
+        "Reserva cancelada" to "Tu reserva de buceo fue cancelada. Revisa los detalles en la app.",
+        "Buchung storniert" to "Deine Tauchbuchung wurde storniert. Details findest du in der App.",
+        "Réservation annulée" to "Votre réservation a été annulée. Consultez l’application pour les détails.",
+        "预订已取消" to "您的潜水预订已取消。请在应用中查看详情。",
+        "أُلغي الحجز" to "أُلغي حجز الغوص. راجع التفاصيل في التطبيق.",
+    ),
+    "Your dive booking payment was refunded. Check the app for details." to pack(
+        "Booking refunded" to "Your dive booking payment was refunded. Check the app for details.",
+        "Возврат по брони" to "Оплата брони возвращена. Подробности в приложении.",
+        "Reserva reembolsada" to "Se reembolsó el pago de tu reserva. Revisa la app.",
+        "Buchung erstattet" to "Die Zahlung deiner Tauchbuchung wurde erstattet. Details in der App.",
+        "Réservation remboursée" to "Le paiement de votre réservation a été remboursé. Consultez l’application.",
+        "预订已退款" to "您的潜水预订款项已退回。请在应用中查看详情。",
+        "تم رد مبلغ الحجز" to "أُعيد مبلغ حجز الغوص. راجع التفاصيل في التطبيق.",
+    ),
+    "Your dive booking payment was received. Open the app for details." to pack(
+        "Payment received" to "Your dive booking payment was received. Open the app for details.",
+        "Оплата получена" to "Оплата брони получена. Подробности в приложении.",
+        "Pago recibido" to "Recibimos el pago de tu reserva. Ábrela en la app.",
+        "Zahlung eingegangen" to "Die Zahlung für deine Tauchbuchung ist eingegangen. Details in der App.",
+        "Paiement reçu" to "Le paiement de votre réservation a été reçu. Ouvrez l’application.",
+        "已收到付款" to "已收到您的潜水预订付款。请打开应用查看详情。",
+        "تم استلام الدفع" to "استلمنا دفعة حجز الغوص. افتح التطبيق للتفاصيل.",
+    ),
+    "Your dive booking is about 24 hours away. Check the app for details." to pack(
+        "Dive tomorrow" to "Your dive booking is about 24 hours away. Check the app for details.",
+        "Погружение завтра" to "До брони около суток. Подробности в приложении.",
+        "Buceo mañana" to "Tu reserva es dentro de unas 24 horas. Revisa la app.",
+        "Tauchgang morgen" to "Deine Buchung ist in etwa 24 Stunden. Details in der App.",
+        "Plongée demain" to "Votre réservation est dans environ 24 heures. Consultez l’application.",
+        "明天潜水" to "距离您的预订大约还有 24 小时。请在应用中查看详情。",
+        "الغوص غداً" to "حجزك بعد نحو 24 ساعة. راجع التفاصيل في التطبيق.",
+    ),
+    "Your dive booking is today. Open the app for time and details." to pack(
+        "Dive today" to "Your dive booking is today. Open the app for time and details.",
+        "Погружение сегодня" to "Ваша бронь на сегодня. Время и подробности в приложении.",
+        "Buceo hoy" to "Tu reserva es hoy. Abre la app para la hora y los detalles.",
+        "Tauchgang heute" to "Deine Buchung ist heute. Uhrzeit und Details in der App.",
+        "Plongée aujourd’hui" to "Votre réservation est aujourd’hui. Ouvrez l’application pour l’heure et les détails.",
+        "今天潜水" to "您的预订是今天。请打开应用查看时间和详情。",
+        "الغوص اليوم" to "حجزك اليوم. افتح التطبيق للوقت والتفاصيل.",
+    ),
+    "A payment dispute was opened on your dive booking. Open the app or contact support." to pack(
+        "Payment dispute" to "A payment dispute was opened on your dive booking. Open the app or contact support.",
+        "Спор по оплате" to "По оплате брони открыт спор. Откройте приложение или напишите в поддержку.",
+        "Disputa de pago" to "Se abrió una disputa sobre el pago de tu reserva. Abre la app o contacta con soporte.",
+        "Zahlungsstreit" to "Zu deiner Buchungszahlung wurde ein Streit eröffnet. Öffne die App oder kontaktiere den Support.",
+        "Litige de paiement" to "Un litige a été ouvert sur le paiement de votre réservation. Ouvrez l’application ou contactez le support.",
+        "付款争议" to "您的潜水预订付款出现争议。请打开应用或联系支持。",
+        "نزاع على الدفع" to "فُتح نزاع على دفعة حجز الغوص. افتح التطبيق أو تواصل مع الدعم.",
+    ),
+    "Your dive booking payment needs review. Open the app for details or contact support." to pack(
+        "Payment needs review" to "Your dive booking payment needs review. Open the app for details or contact support.",
+        "Оплату нужно проверить" to "Оплату брони нужно проверить. Подробности в приложении или в поддержке.",
+        "El pago necesita revisión" to "El pago de tu reserva necesita revisión. Abre la app o contacta con soporte.",
+        "Zahlung muss geprüft werden" to "Die Zahlung deiner Buchung muss geprüft werden. Details in der App oder beim Support.",
+        "Paiement à vérifier" to "Le paiement de votre réservation doit être vérifié. Ouvrez l’application ou contactez le support.",
+        "付款需要审核" to "您的潜水预订付款需要审核。请打开应用或联系支持。",
+        "الدفع يحتاج مراجعة" to "دفعة حجز الغوص تحتاج مراجعة. افتح التطبيق أو تواصل مع الدعم.",
+    ),
+    "A diver created a new on-site booking. Open the app to review." to pack(
+        "New on-site booking" to "A diver created a new on-site booking. Open the app to review.",
+        "Новая бронь на месте" to "Дайвер создал бронь с оплатой на месте. Откройте приложение.",
+        "Nueva reserva en el centro" to "Un buceador creó una reserva para pagar en el centro. Ábrela en la app.",
+        "Neue Buchung vor Ort" to "Ein Taucher hat eine Buchung mit Zahlung vor Ort erstellt. Öffne die App.",
+        "Nouvelle réservation sur place" to "Un plongeur a créé une réservation à payer sur place. Ouvrez l’application.",
+        "新的现场预订" to "有潜水员创建了到店支付的预订。请打开应用查看。",
+        "حجز جديد في الموقع" to "أنشأ غواص حجزاً للدفع في الموقع. افتح التطبيق للمراجعة.",
+    ),
+    "A diver paid for a booking. Open the app to confirm." to pack(
+        "New paid booking" to "A diver paid for a booking. Open the app to confirm.",
+        "Новая оплаченная бронь" to "Дайвер оплатил бронь. Откройте приложение, чтобы подтвердить.",
+        "Nueva reserva pagada" to "Un buceador pagó una reserva. Ábrela en la app para confirmar.",
+        "Neue bezahlte Buchung" to "Ein Taucher hat eine Buchung bezahlt. Öffne die App zur Bestätigung.",
+        "Nouvelle réservation payée" to "Un plongeur a payé une réservation. Ouvrez l’application pour confirmer.",
+        "新的已付款预订" to "有潜水员支付了预订。请打开应用确认。",
+        "حجز مدفوع جديد" to "دفع غواص ثمن حجز. افتح التطبيق للتأكيد.",
+    ),
+    "A diver paid for a booking (orphan reclaim). Open the app to review." to pack(
+        "New paid booking" to "A diver paid for a booking (orphan reclaim). Open the app to review.",
+        "Новая оплаченная бронь" to "Оплата брони восстановлена. Откройте приложение, чтобы проверить.",
+        "Nueva reserva pagada" to "Se recuperó el pago de una reserva. Ábrela en la app para revisarla.",
+        "Neue bezahlte Buchung" to "Eine Buchungszahlung wurde wiederhergestellt. Öffne die App zur Prüfung.",
+        "Nouvelle réservation payée" to "Le paiement d’une réservation a été rétabli. Ouvrez l’application pour le vérifier.",
+        "新的已付款预订" to "一笔预订付款已恢复。请打开应用查看。",
+        "حجز مدفوع جديد" to "استُعيدت دفعة حجز. افتح التطبيق للمراجعة.",
+    ),
+    "A booking payment was refunded (Dashboard/API). Open the app to review." to pack(
+        "Booking refunded" to "A booking payment was refunded (Dashboard/API). Open the app to review.",
+        "Возврат по брони" to "Оплата брони возвращена. Откройте приложение, чтобы проверить.",
+        "Reserva reembolsada" to "Se reembolsó el pago de una reserva. Ábrela en la app para revisarla.",
+        "Buchung erstattet" to "Eine Buchungszahlung wurde erstattet. Öffne die App zur Prüfung.",
+        "Réservation remboursée" to "Le paiement d’une réservation a été remboursé. Ouvrez l’application pour le vérifier.",
+        "预订已退款" to "一笔预订付款已退回。请打开应用查看。",
+        "تم رد مبلغ الحجز" to "أُعيدت دفعة حجز. افتح التطبيق للمراجعة.",
+    ),
+    "A card payment failed and the booking was cancelled. Open the app to review." to pack(
+        "Booking payment failed" to "A card payment failed and the booking was cancelled. Open the app to review.",
+        "Оплата брони не прошла" to "Оплата картой не прошла, бронь отменена. Откройте приложение.",
+        "Falló el pago de la reserva" to "El pago con tarjeta falló y la reserva se canceló. Ábrela en la app.",
+        "Buchungszahlung fehlgeschlagen" to "Die Kartenzahlung ist fehlgeschlagen und die Buchung wurde storniert. Öffne die App.",
+        "Paiement de la réservation échoué" to "Le paiement par carte a échoué et la réservation a été annulée. Ouvrez l’application.",
+        "预订付款失败" to "银行卡付款失败，预订已取消。请打开应用查看。",
+        "فشل دفع الحجز" to "فشل الدفع بالبطاقة وأُلغي الحجز. افتح التطبيق.",
+    ),
+    "A mismatched card payment was automatically refunded. Open the app for details." to pack(
+        "Booking payment auto-refunded" to "A mismatched card payment was automatically refunded. Open the app for details.",
+        "Оплата брони возвращена автоматически" to "Несовпавший платёж картой возвращён автоматически. Подробности в приложении.",
+        "Pago de la reserva reembolsado automáticamente" to "Un pago con tarjeta que no coincidía se reembolsó solo. Revisa la app.",
+        "Buchungszahlung automatisch erstattet" to "Eine nicht passende Kartenzahlung wurde automatisch erstattet. Details in der App.",
+        "Paiement de réservation remboursé automatiquement" to "Un paiement par carte qui ne correspondait pas a été remboursé automatiquement. Ouvrez l’application.",
+        "预订付款已自动退回" to "一笔不匹配的银行卡付款已自动退回。请打开应用查看详情。",
+        "أُعيدت دفعة الحجز تلقائياً" to "أُعيد تلقائياً دفع بطاقة غير مطابق. افتح التطبيق للتفاصيل.",
+    ),
+    "A Stripe dispute was opened on a booking payment. Open the app for ops review." to pack(
+        "Booking payment disputed" to "A Stripe dispute was opened on a booking payment. Open the app for ops review.",
+        "Спор по оплате брони" to "По оплате брони открыт спор. Откройте приложение для проверки.",
+        "Disputa del pago de la reserva" to "Se abrió una disputa sobre el pago de una reserva. Ábrela en la app.",
+        "Streit zur Buchungszahlung" to "Zu einer Buchungszahlung wurde ein Streit eröffnet. Öffne die App.",
+        "Litige sur un paiement de réservation" to "Un litige a été ouvert sur le paiement d’une réservation. Ouvrez l’application.",
+        "预订付款出现争议" to "一笔预订付款出现争议。请打开应用查看。",
+        "نزاع على دفعة حجز" to "فُتح نزاع على دفعة حجز. افتح التطبيق للمراجعة.",
+    ),
+    "A booking payment was flagged for review. Open the app for details." to pack(
+        "Booking payment needs review" to "A booking payment was flagged for review. Open the app for details.",
+        "Оплату брони нужно проверить" to "Оплата брони отмечена для проверки. Подробности в приложении.",
+        "El pago de la reserva necesita revisión" to "Un pago de reserva quedó marcado para revisión. Ábrelo en la app.",
+        "Buchungszahlung muss geprüft werden" to "Eine Buchungszahlung wurde zur Prüfung markiert. Details in der App.",
+        "Paiement de réservation à vérifier" to "Un paiement de réservation a été signalé pour vérification. Ouvrez l’application.",
+        "预订付款需要审核" to "一笔预订付款被标为待审核。请打开应用查看详情。",
+        "دفعة الحجز تحتاج مراجعة" to "تم تعليم دفعة حجز للمراجعة. افتح التطبيق للتفاصيل.",
+    ),
+)
+
+private fun pack(
+    en: Pair<String, String>,
+    ru: Pair<String, String>,
+    es: Pair<String, String>,
+    de: Pair<String, String>,
+    fr: Pair<String, String>,
+    zh: Pair<String, String>,
+    ar: Pair<String, String>,
+): Map<String, Pair<String, String>> = mapOf(
+    "en" to en,
+    "ru" to ru,
+    "es" to es,
+    "de" to de,
+    "fr" to fr,
+    "zh" to zh,
+    "ar" to ar,
+)

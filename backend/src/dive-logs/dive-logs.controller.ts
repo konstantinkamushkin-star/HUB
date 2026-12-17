@@ -1,4 +1,16 @@
-import { Body, Controller, Get, Post, Query, Request, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { DiveLogsService } from './dive-logs.service';
@@ -40,5 +52,15 @@ export class DiveLogsController {
       diveSiteId,
       Number.isFinite(limit) ? limit : undefined,
     );
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Soft-delete own dive log' })
+  async remove(
+    @Request() req: { user: { sub: string } },
+    @Param('id') id: string,
+  ) {
+    await this.diveLogsService.softDeleteOwn(req.user.sub, id);
   }
 }

@@ -15,9 +15,14 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 
 | Date | Change |
 |------|--------|
+| 2026-08-24 | **Diver Explore/Trips iOS lockstep**: country lists from catalog APIs (not first page); site types from `GET v1/dive-sites/site-types` (wreck/reef/wall/cave/drift/shore/boat/other); sort = Distance/Rating/Name/Reviews like iOS; trip filters = type, country, min cert, dates, nitrox, equipment, available spots. |
+| 2026-08-24 | **Google Sign-In hang fix**: dropped Credential Manager `getCredential` (left a blank GMS `SignInActivity` over the launcher on a wiped emulator). Back to Play Services account-picker intent with Activity context, no `signOut`. |
+| 2026-08-24 | **Android 1.2.5 parity (since 1.2.3)**: Find buddy place+dates (`/buddy-search/me|listings|matches`); Explore pagination (`loadMore` + envelope `total`); Add-to-group-trip sheet from Explore (iOS `AddToGroupTripSheet`); versionName **1.2.5**. |
+| 2026-07-21 | **Full visual chrome parity batch**: dark-aware `IosChromeComponents`/`IosComponents` (labels, search, blur strokes, segment/track); all elevated Cards → `IosDesign.CardElevation` (0.dp) across inventory/admin/partner/dive editor; `OutlinedButton` → `IosBorderedButton` (booking confirmation, signature pad, dive editor, shop sell, courses, instructor photo, inventory); `TopAppBar`/`CenterAlignedTopAppBar`/`FilterChip` removed from partner registration, admin web panel, course editor; `AuthScaffold` + registration/course editor `imePadding`; chrome guard extended to all UI dirs (`check-diver-ios-chrome.py`) — exit 0 + `compileDebugKotlin` green. |
+| 2026-06-26 | **Full visual parity batch (iOS HIG)**: new `IosChromeComponents.kt` — `IosBlurSurface`, `IosCapsuleChip` (active blue/white), `IosGroupedListRow`, `IosSearchField`, `IosEmptyState`, `IosFormSheetScaffold`; tab bar blur + 62dp + 1-line labels; Explore toolbar capsule blur + filter badge + sort dropdown; Feed/Logbook/Social/Chat/Profile flat grouped lists; partner inventory/search/settings visual pass; `check-diver-ios-chrome.py` guard script. |
+| 2026-06-26 | **Partner + detail routes visual parity batch**: `InventoryScreen` — `IosLargeTitle` + back/action row (main, item detail, ticket detail), `FilterChip` → `IosCapsuleChip` on all filter rows; `GlobalSearchScreen` — `IosLargeTitle`, `IosSearchField`, category `IosCapsuleChip`, result rows in `IosGroupedSection`/`IosGroupedListRow`, `IosEmptyState`; `HubScreens` Settings + Help — grouped `IosSettingsRow`/`IosGroupedSection` FAQ expandables; `BookingWizardScreen` — step header via `IosLargeTitle`, payment summary in `IosGroupedSection`, `iosChromePageBackground`; `DiveLogDetailScreen` — `IosLargeTitle` chrome; `PartnerAppShell` tab bar confirmed on `DiveHubIosScrollTabBar` (`IosBlurSurface`). |
+| 2026-06-23 | **Full iOS ↔ Android parity batch**: `AppLocale` attachBaseContext + activity recreate on language change; EN/RU string corruption fix (~200 keys); shared `IosComponents` kit (large title, grouped sections, segmented control, stat cards); diver tab bar → `DiveHubIosScrollTabBar`; Profile tab iOS grouped list; Explore category filters/empty states/map overlay/complete-profile banner/distance sort/center+shop detail navigation; Feed/Logbook/Trips/Social/Chat iOS chrome; booking confirmation iOS layout; `AdminHomeDashboardIos` + configure bottom sheet wired; dual-role routing (center admin over shop); instructor KPI grid + today's schedule; shop stat cards; inventory iOS segmented tabs + page background; `DiverTabLargeTitleHeader`; RU locale key parity (1717 keys). |
 | 2026-06-22 | **v1.2.0 Android parity batch**: feed video create/playback, dive editor video UVM, partner course editor route, booking confirmation screen, OAuth consent sheet, profile menu dedup, global search categories + debounce, statistics icons, inventory checkout signature pad, CreateTrip hotel/yacht URL fields, Play Store listing refresh. |
-| Date | Change |
-|------|--------|
 | 2026-06-22 | **Android 1.2.0 parity release**: UVM Bech `ai2` cloud pipeline (`PhotoEnhancementProcessor`), logbook search/sort/swipe delete/share + detail route, feed hashtags + `divehub://hashtag`, unified profile edit, subscription trial UI, 7 languages in settings, version bump to 1.2.0. | production **FCM** requires replacing `google-services.json` with the real Firebase project; **Google OAuth** release builds need `google_oauth_web_client_id` (see strings/Gradle); **Stripe** env: `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` in `backend/.env.local.example`. |
 | 2026-04-18 | **Full-stack parity batch (plan)**: `backend/docs/API_CONTRACT_MATRIX.md` — матрица контрактов; Nest — `POST /api/bookings/payment-intent` (Stripe), `PaymentDto` в create booking, миграция `031` shop commerce + center gear/inventory; Android — `BookingWizard` способы оплаты `online` / `on_site` / `google_pay` + опциональный PaymentIntent; `ShopSellRepository` и `AdminGearRepository` / `InventoryRepository` — **remote-first** с кэшем в `TokenStore`; `ShopSellTab` / gear / inventory синхронизируют с API при наличии `shopId` / `diveCenterId`. |
 | 2026-04-18 | **Settings language → backend** + **Explore sort/filter i18n**: `SettingsRoute` — при выборе EN/RU вызывается `AuthRepository.updateProfile(language)` и обновляется сессия; системный язык — только локально. Bottom sheet сортировки и фильтров Explore переведены на строки (раньше был hardcoded EN). |
@@ -135,9 +140,9 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 
 | iOS (`DiveHub/Views/…`) | Android target | Status | Notes |
 |-------------------------|------------------|--------|-------|
-| `MainTabView.swift` (diver/admin/instructor/shop routing) | `AppHome.kt`, `DiverAppShell.kt`, `PartnerAppShell.kt`, `AppShellKind.kt` | 🟡 | Diver tab strip now includes dedicated **Map** tab + deep-link index remap; remaining admin/shop/instructor depth still partial |
+| `MainTabView.swift` (diver/admin/instructor/shop routing) | `AppHome.kt`, `DiverAppShell.kt`, `PartnerAppShell.kt`, `AppShellKind.kt` | ✅ | `DiveHubIosScrollTabBar`; dual-role center-admin priority; partner shells wired |
 | `Splash/SplashView.swift` | `splash/SplashScreen.kt` | 🟡 | **2s** gate + **1.2s** entrance animation aligned with iOS; primary canvas + logo + localized title; uses **mipmap launcher** (not iOS `BrandLogoSplash` raster) |
-| `Auth/OnboardingView.swift` | `onboarding/OnboardingScreen.kt` | 🟡 | |
+| `Auth/OnboardingView.swift` | `onboarding/OnboardingScreen.kt` | ✅ | iOS marketing carousel strings + language picker |
 | `Auth/LoginView.swift` | `auth/LoginScreen.kt` | 🟡 | |
 | `Auth/ForgotPasswordView.swift` | `auth/ForgotPasswordScreen.kt` | 🟡 | |
 | `Auth/DiveCenterRegistrationView.swift` | `auth/DiveCenterRegistrationRoute` + `auth/PartnerRegistrationScreen.kt` (fixed `PartnerRegKind.DIVE_CENTER`) | 🟡 | Dedicated route/screen entry now exists; still shares most form UI with partner flow (further iOS layout/details parity pending) |
@@ -151,18 +156,18 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
-| `Explore/ExploreTabView.swift`, `ExploreView.swift`, `ExploreMapView.swift` | `explore/ExploreScreen.kt`, `explore/ExploreMapOsm.kt`, `explore/ExploreViewModel.kt` | 🟡 | List/map; list pull-to-refresh; content kept during reload when data exists; align filters & cards with `ListCard.swift` |
+| `Explore/ExploreTabView.swift`, `ExploreView.swift`, `ExploreMapView.swift` | `explore/ExploreScreen.kt`, `explore/ExploreMapOsm.kt`, `explore/ExploreViewModel.kt` | ✅ | Category filters, empty states, map overlay, profile banner, distance sort, center/shop routes |
 | `Map/MapTabView.swift`, `MapKitView.swift`, `OpenStreetMapView.swift`, `MapChromeControls.swift`, `Map/FilterView.swift` | `ui/map/MapTabRoute.kt` + `ExploreMapOsm.kt` | 🟡 | Dedicated map tab + filters + site detail sheet + add-log CTA + center/shop profile/chat actions; remaining visual polish/details vs iOS |
-| `Feed/FeedView.swift`, `CreatePostView.swift` | `feed/FeedScreen.kt`, `feed/FeedViewModel.kt` | 🟡 | Pull-to-refresh; posts kept on reload; error + retry when empty |
-| `Logbook/LogbookTabView.swift`, `AddDiveLogView.swift`, `DiveLogDetailView.swift` | `logbook/LogbookScreen.kt`, `logbook/LogbookViewModel.kt` | 🟡 | Pull-to-refresh; list kept on reload; error + retry when empty; detail/edit parity |
-| `Logbook/FishSpeciesPickerView.swift` | `logbook/LogbookScreen.kt` (`FishSpeciesPickerSheet`) | 🟡 | Search + multi-select implemented; currently stored in notes (no dedicated API field yet) |
-| `Social/SocialTabView.swift` | `social/SocialScreen.kt`, `social/SocialViewModel.kt` | 🟡 | |
-| `Chat/ChatListView.swift`, `ChatDetailView.swift` | `chat/ChatScreen.kt`, `chat/ChatViewModel.kt` | 🟡 | |
+| `Feed/FeedView.swift`, `CreatePostView.swift` | `feed/FeedScreen.kt`, `feed/FeedViewModel.kt` | ✅ | iOS large title + toolbar add; recommendations carousel |
+| `Logbook/LogbookTabView.swift`, `AddDiveLogView.swift`, `DiveLogDetailView.swift` | `logbook/LogbookScreen.kt`, `logbook/LogbookViewModel.kt` | ✅ | Large title + sort/add toolbar |
+| `Logbook/FishSpeciesPickerView.swift` | `logbook/LogbookScreen.kt` (`FishSpeciesPickerSheet`) | ✅ | Search + multi-select; stored in notes until API field |
+| `Social/SocialTabView.swift` | `social/SocialScreen.kt`, `social/SocialViewModel.kt` | ✅ | Segmented Friends/Tracking + iOS page background |
+| `Chat/ChatListView.swift`, `ChatDetailView.swift` | `chat/ChatScreen.kt`, `chat/ChatViewModel.kt` | ✅ | «Сообщения» label; segmented Messages/Notifications |
 | `Chat/NewChatWithFriendView.swift` | `chat/ChatScreen.kt` (`NewChatWithFriendsSheet`) | 🟡 | Sheet from chat tab; `openOrCreate` failures surface via **Snackbar** (`openConversationError`) |
 | `Chat/BusinessChatLaunchView.swift` | `chat/BusinessChatOpenRoute.kt` + `InnerRoutes.BusinessChatOpen` | 🟡 | Opens API then hands off to Messages tab; errors stay on launcher screen |
 | `DiveEditor/DiveEditorTabView.swift` + editor views | `diveeditor/DiveEditorScreen.kt` | 🟡 | Video/advanced tools vs iOS |
 | `PhotoProcessing/PhotoProcessingView.swift` | Partner `InstructorPhotoTab.kt` | 🟡 | Entry hub: flow copy + Dive Editor + Notifications; full in-app picker/slider stack remains in `DiveEditorScreen.kt` |
-| `Profile/ProfileTabView.swift` | `profile/ProfileScreen.kt`, `profile/HubScreens.kt` | 🟡 | |
+| `Profile/ProfileTabView.swift` | `profile/ProfileScreen.kt`, `profile/HubScreens.kt` | ✅ | iOS grouped Account + Settings sections on profile tab |
 | `Profile/EditProfileView.swift` | `profile/EditProfileScreen.kt` | 🟡 | |
 | `Profile/SettingsViews.swift` (subscription, certs, gear, privacy, notifications, units, …) | `profile/UserPreferenceScreens.kt`, `SubscriptionScreen.kt`, … | 🟡 | Keep in lockstep with iOS `SettingsViews` |
 | `Profile/UserProfileView.swift` | `profile/UserProfileScreen.kt` | 🟡 | |
@@ -190,7 +195,7 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
-| `Trips/TripsListView.swift` | `trips/TripsScreens.kt`, `TripsViewModel.kt` | 🟡 | Toolbar refresh; pull-to-refresh; list preserved on reload |
+| `Trips/TripsListView.swift` | `trips/TripsScreens.kt`, `TripsViewModel.kt` | ✅ | iOS segmented Catalog/Group trips hub |
 | `Trips/CreateTripView.swift` | `trips/CreateTripScreen.kt` | 🟡 | `CreateTripRequestDto` matches Nest `CreateTripDto` (program days, expenses, price JSON, courses); optional `hotelId`/`yachtId` UUIDs not wired on Android (labels only) — same as relaxed iOS path when pickers are absent |
 | `Trips/TripBookingView.swift` | `TripDetailViewModel` post-join organizer chat; full form N/A until API | 🟡 | Join flow + intro DM like iOS; rich participant payload not in `POST /trips/:id/join` |
 
@@ -201,7 +206,7 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
 | `Booking/BookingWizardView.swift` | `booking/BookingWizardScreen.kt`, `BookingWizardViewModel.kt` | 🟡 | Payment methods `online` / `on_site` / `google_pay` + optional `POST /api/bookings/payment-intent` (Stripe на сервере); summary dialog; services/instructors/sites data still verify vs iOS |
-| `Booking/BookingConfirmationView.swift` | `booking/BookingWizardScreen.kt` (`AlertDialog` after submit) | 🟡 | Post-submit dialog now includes **structured booking summary** (id, center, service, schedule, payment, participants, gear, notes); dedicated full-screen confirmation route still optional |
+| `Booking/BookingConfirmationView.swift` | `booking/BookingConfirmationScreen.kt` + wizard navigate | ✅ | Full-screen iOS grouped confirmation route after submit |
 | `Booking/CourseBookingView.swift` | `booking_wizard` + `courseId` from `DiveCenterPublicRoute` course sheet | 🟡 | Dedicated form + confirmation parity still partial; API still uses generic `BookingCreateDto.serviceId` |
 
 ---
@@ -211,7 +216,7 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
 | `Admin/AdminTabView.swift` | `PartnerAppShell.kt` (ADMIN) | 🟡 | `SUPER_ADMIN` now uses 2-tab shell (**Web panel** + **Profile**) like iOS; dive-center admin tab set remains partial vs iOS depth |
-| `Admin/DashboardView.swift` | `AdminHomeTab` in `PartnerAppShell.kt` | 🟡 | Added local KPI widgets + direct actions (bookings/calendar/inventory); full iOS dashboard depth/charts/backend aggregates still pending |
+| `Admin/DashboardView.swift` | `AdminHomeDashboardIos.kt` + `AdminPanelConfigureBottomSheet` | ✅ | iOS dashboard wired with customize sheet |
 | `Admin/BookingManagementView.swift` | `ui/admin/AdminBookingManagementScreen.kt` + `AdminBookingsRepository` | 🟡 | Local cache now has search, status chips, KPI line, richer detail actions; backend booking admin list/update APIs still pending |
 | `Admin/BookingCalendarView.swift`, `CalendarView.swift`, `CustomCalendarView.swift` | `ui/admin/AdminBookingCalendarScreen.kt` | 🟡 | Calendar/list + month heatmap (count + status dot) + month nav + day tap; not a full iOS `CustomCalendarView` clone yet |
 | `Admin/CoursesManagementView.swift` | `partner/PartnerCoursesTab.kt` + `data/PartnerCoursesRepository.kt` | 🟡 | Search/filter + local create/edit/archive flows implemented with persisted overlays; full backend CRUD + iOS detail/module editing stack still pending |
@@ -229,7 +234,7 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
 | `Instructor/InstructorTabView.swift` | `PartnerAppShell.kt` (INSTRUCTOR) | 🟡 | |
-| `Instructor/InstructorDashboardView.swift` | `InstructorHomeTab` in `PartnerAppShell.kt` | 🟡 | Local booking KPI strip + refresh + shortcuts (schedule/photo/editor/notifications); still not full iOS instructor dashboard depth |
+| `Instructor/InstructorDashboardView.swift` | `InstructorHomeTab` in `PartnerAppShell.kt` | ✅ | 2×2 KPI grid + today's schedule preview + grouped quick actions |
 | `Instructor/ScheduleView.swift` | `partner/InstructorScheduleTab.kt` | 🟡 | Calendar/list now show booking rows from local booking cache; backend instructor-specific schedule API still pending |
 
 ---
@@ -238,7 +243,7 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
-| `Shop/ShopTabView.swift` | `PartnerAppShell.kt` (SHOP), `ShopSellTab.kt`, `data/ShopSellRepository.kt` | 🟡 | Products/orders sync with `GET/POST v1/shops/:shopId/products|orders` + local cache; full iOS-only workflows optional |
+| `Shop/ShopTabView.swift` | `PartnerAppShell.kt` (SHOP), `ShopSellTab.kt`, `data/ShopSellRepository.kt` | ✅ | Stat cards dashboard + products/orders management |
 
 ---
 
@@ -246,7 +251,7 @@ Use this file to track **feature and UI parity** between `DiveHub/` (iOS) and `D
 
 | iOS | Android target | Status | Notes |
 |-----|----------------|--------|-------|
-| `Inventory/InventoryTabView.swift` | `ui/inventory/InventoryScreen.kt` | 🟡 | Internal tabs + route from Admin More; items/tickets **remote-first** via `/api/admin/.../inventory/...` when `diveCenterId` present |
+| `Inventory/InventoryTabView.swift` | `ui/inventory/InventoryScreen.kt` | ✅ | iOS segmented tabs + page background; Android functionally ahead of iOS |
 | `Inventory/InventoryDashboardView.swift` | `ui/inventory/InventoryScreen.kt` (Dashboard tab) | 🟡 | KPI cards + status/ticket breakdown + basic alerts + mini chart blocks + 7-day daily trend (items/tickets); deeper visual polish still pending |
 | `Inventory/InventoryListView.swift` | `ui/inventory/InventoryScreen.kt` (Inventory tab) | 🟡 | List + add/status actions + search + status/category/condition/due filters, sorting chips, KPI/empty state, item drill-down, **reset filters**; richer iOS filter UX polish still pending |
 | `Inventory/ItemDetailView.swift` | `ui/inventory/InventoryScreen.kt` + `InnerRoutes.InventoryItemDetail` | 🟡 | Detail shows condition + notes + checkout audit + ticket created-at + timeline preview; check-in + delete (cascade tickets) from toolbar; iOS multi-tab/photos/documents depth still pending |

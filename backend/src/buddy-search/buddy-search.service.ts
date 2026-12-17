@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../users/entities/user.entity';
@@ -11,11 +12,8 @@ import { isBuddySearchVisible } from '../common/diver-profile.util';
 import { BuddySearch } from './entities/buddy-search.entity';
 import { UpsertBuddySearchDto } from './dto/upsert-buddy-search.dto';
 import { ListBuddySearchQueryDto } from './dto/list-buddy-search.dto';
-
-function toPublicUser(user: User): Omit<User, 'password'> {
-  const { password: _, ...rest } = user;
-  return rest;
-}
+import { serializeSocialUser } from '../auth/auth.service';
+import { resolveJwtSecret } from '../auth/jwt-secret.util';
 
 function normalizeDate(raw: string): string {
   const m = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
@@ -64,7 +62,12 @@ export class BuddySearchService {
     private readonly searchRepository: Repository<BuddySearch>,
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    private readonly configService: ConfigService,
   ) {}
+
+  private socialUser(user: User) {
+    return serializeSocialUser(user, resolveJwtSecret(this.configService));
+  }
 
   async hasOpenSearch(userId: string): Promise<boolean> {
     const n = await this.searchRepository.count({
@@ -273,9 +276,13 @@ export class BuddySearchService {
     const row = await this.searchRepository.findOne({
       where: { userId, status: 'open' },
     });
-    if (!row) return;
-    row.status = 'closed';
-    await this.searchRepository.save(row);
+    if (row) {
+      row.status = 'closed';
+      await this.searchRepository.save(row);
+    }
+    // discoverableNearby is the same diver_profile.lookingForBuddy flag —
+    // clear so nearby opt-out sticks after closing the questionnaire.
+    await this.clearLookingForBuddy(userId);
   }
 
   /** Close open questionnaire when account is removed or hidden from discovery. */
@@ -284,6 +291,17 @@ export class BuddySearchService {
       { userId, status: 'open' },
       { status: 'closed' },
     );
+    await this.clearLookingForBuddy(userId);
+  }
+
+  /** Clears nearby/buddy discover opt-in (API alias: discoverableNearby). */
+  private async clearLookingForBuddy(userId: string): Promise<void> {
+    const user = await this.userRepository.findOne({ where: { id: userId } });
+    if (!user) return;
+    const prev = (user.diverProfile ?? {}) as Record<string, unknown>;
+    if (prev.lookingForBuddy === false) return;
+    user.diverProfile = { ...prev, lookingForBuddy: false };
+    await this.userRepository.save(user);
   }
 
   private async findMatches(userId: string, mine: BuddySearch) {
@@ -355,7 +373,7 @@ export class BuddySearchService {
     return {
       score,
       search: this.toDto(row),
-      user: row.user ? toPublicUser(row.user) : undefined,
+      user: row.user ? this.socialUser(row.user) : undefined,
     };
   }
 
@@ -363,7 +381,7 @@ export class BuddySearchService {
     return {
       score: 0,
       search: this.toDto(row),
-      user: row.user ? toPublicUser(row.user) : undefined,
+      user: row.user ? this.socialUser(row.user) : undefined,
     };
   }
 

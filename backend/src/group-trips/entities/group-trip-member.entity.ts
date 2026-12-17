@@ -12,6 +12,10 @@ export class GroupTripMemberEntity {
   @Column({ type: 'varchar', length: 20, default: 'member' })
   role: string;
 
+  /** pending = invite awaiting accept; accepted = member (may join chat). */
+  @Column({ type: 'varchar', length: 20, default: 'accepted' })
+  status: string;
+
   @Column({ type: 'timestamp', name: 'joinedAt', default: () => 'CURRENT_TIMESTAMP' })
   joinedAt: Date;
 

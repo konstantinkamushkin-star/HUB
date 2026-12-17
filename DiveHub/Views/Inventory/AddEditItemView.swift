@@ -24,6 +24,7 @@ struct AddEditItemView: View {
     @State private var condition: GearItem.GearCondition = .good
     @State private var locationId: String = ""
     @State private var responsibleUserId: String = ""
+    @State private var responsibleUserName: String = ""
     @State private var description: String = ""
     @State private var notes: String = ""
     @State private var purchaseDate: Date = Date()
@@ -93,7 +94,11 @@ struct AddEditItemView: View {
                         }
                     }
                     
-                    // TODO: Add responsible user picker
+                    InventoryUserSearchField(
+                        selectedUserId: $responsibleUserId,
+                        selectedUserName: $responsibleUserName,
+                        placeholder: inv("recipient")
+                    )
                 }
                 
                 // Purchase Information
@@ -209,6 +214,8 @@ struct AddEditItemView: View {
         status = item.status
         condition = item.condition
         locationId = item.locationId ?? ""
+        responsibleUserId = item.responsibleUserId ?? ""
+        responsibleUserName = item.responsibleUserName ?? ""
         description = item.description
         notes = item.notes ?? ""
         supplier = item.supplier ?? ""
@@ -251,9 +258,17 @@ struct AddEditItemView: View {
         
         Task {
             do {
+                // Resolve managed center like Android — block save if none (no silent local-only).
+                let centerId: String
+                if let existing = item?.diveCenterId.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !existing.isEmpty {
+                    centerId = existing
+                } else {
+                    centerId = try await viewModel.requireCenterId()
+                }
                 let updatedItem = GearItem(
                     id: item?.id ?? UUID().uuidString,
-                    diveCenterId: item?.diveCenterId ?? "", // TODO: Get from auth
+                    diveCenterId: centerId,
                     name: name,
                     description: description,
                     category: category,
@@ -274,7 +289,7 @@ struct AddEditItemView: View {
                     locationId: locationId.isEmpty ? nil : locationId,
                     locationName: locationId.isEmpty ? nil : viewModel.locations.first { $0.id == locationId }?.name,
                     responsibleUserId: responsibleUserId.isEmpty ? nil : responsibleUserId,
-                    responsibleUserName: nil,
+                    responsibleUserName: responsibleUserName.isEmpty ? nil : responsibleUserName,
                     lastInspectionDate: item?.lastInspectionDate,
                     nextInspectionDate: item?.nextInspectionDate,
                     inspectionIntervalDays: Int(inspectionIntervalDays),
@@ -306,7 +321,7 @@ struct AddEditItemView: View {
                 }
             } catch {
                 await MainActor.run {
-                    errors["general"] = error.localizedDescription
+                    errors["general"] = NetworkError.userFacingMessage(error)
                     isSaving = false
                 }
             }

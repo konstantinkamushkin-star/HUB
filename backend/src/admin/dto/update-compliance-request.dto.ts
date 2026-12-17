@@ -5,9 +5,8 @@ export class UpdateComplianceRequestDto {
   @IsIn(['pending', 'in_review', 'completed', 'rejected'])
   status: string;
 
-  @IsOptional()
   @IsString()
   @MinLength(3)
   @MaxLength(1000)
-  reason?: string;
+  reason: string;
 }

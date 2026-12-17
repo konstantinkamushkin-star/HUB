@@ -1,17 +1,13 @@
 import type { Metadata } from "next";
-import { LegalShell } from "@/components/legal/LegalShell";
-import { DiveHubPrivacyContent } from "@/components/legal/DiveHubPrivacyContent";
+import { headers } from "next/headers";
+import { PrivacyView } from "@/components/legal/LocalizedLegal";
+import { langFromAccept, siteChromeCopy } from "@/lib/site-chrome-copy";
 
-export const metadata: Metadata = {
-  title: "Политика конфиденциальности — DiveHub",
-  description:
-    "Политика обработки персональных данных сервиса DiveHub. Оператор: ИП Попов-Толмачёв Д. Б.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = siteChromeCopy(langFromAccept((await headers()).get("accept-language")));
+  return { title: t.privacyTitle, description: t.privacyDescription };
+}
 
 export default function PrivacyPage() {
-  return (
-    <LegalShell title="Политика конфиденциальности DiveHub">
-      <DiveHubPrivacyContent />
-    </LegalShell>
-  );
+  return <PrivacyView />;
 }

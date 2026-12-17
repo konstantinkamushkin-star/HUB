@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,7 +35,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
@@ -61,9 +59,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.data.AdminBookingsRepository
 import com.divehub.app.data.remote.dto.AdminBookingLocal
+import com.divehub.app.data.remote.dto.scheduleCenterLabel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +77,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.min
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.util.userFacingErrorMessage
 
 private enum class BookingCalendarMode { CALENDAR, LIST }
 
@@ -84,9 +86,12 @@ data class AdminBookingCalendarUiState(
     val loading: Boolean = true,
     val bookings: List<AdminBookingLocal> = emptyList(),
     val error: String? = null,
+    /** True when last remote sync failed — cache must not look like live bookings. */
+    val remoteStale: Boolean = false,
 )
 
 class AdminBookingCalendarViewModel(
+    private val graph: AppGraph,
     private val repo: AdminBookingsRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AdminBookingCalendarUiState())
@@ -100,12 +105,22 @@ class AdminBookingCalendarViewModel(
         viewModelScope.launch {
             val prev = _state.value
             _state.value = prev.copy(loading = true, error = null)
-            val (list, err) = repo.syncFromRemoteWithFallback(null)
-            _state.value = _state.value.copy(
-                loading = false,
-                error = err,
-                bookings = list.sortedByDescending { it.date + it.startTime },
-            )
+            runCatching { repo.syncFromRemoteWithFallback(null) }
+                .onSuccess { (list, err) ->
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = err,
+                        bookings = list.sortedByDescending { it.date + it.startTime },
+                        remoteStale = err != null,
+                    )
+                }
+                .onFailure { e ->
+                    _state.value = prev.copy(
+                        loading = false,
+                        error = graph.application.userFacingErrorMessage(e),
+                        remoteStale = true,
+                    )
+                }
         }
     }
 
@@ -113,7 +128,7 @@ class AdminBookingCalendarViewModel(
         fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return AdminBookingCalendarViewModel(AdminBookingsRepository(graph)) as T
+                return AdminBookingCalendarViewModel(graph, AdminBookingsRepository(graph)) as T
             }
         }
     }
@@ -142,31 +157,25 @@ fun AdminBookingCalendarRoute(graph: AppGraph, innerNav: NavController) {
         state.bookings.filter { runCatching { LocalDate.parse(it.date) }.getOrNull() == selectedDate }
     }
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.admin_booking_calendar_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.admin_booking_calendar_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(onClick = { vm.refresh() }, enabled = !state.loading) {
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh_list))
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
+            when {
             state.loading && state.bookings.isEmpty() -> Box(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
             state.error != null && state.bookings.isEmpty() -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -177,13 +186,41 @@ fun AdminBookingCalendarRoute(graph: AppGraph, innerNav: NavController) {
             else -> PullToRefreshBox(
                 isRefreshing = state.loading && state.bookings.isNotEmpty(),
                 onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (state.remoteStale) {
+                        item {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFFFFEBEE), RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.admin_bookings_stale_banner),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                state.error?.takeIf { it.isNotBlank() }?.let { detail ->
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        detail,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                TextButton(onClick = { vm.refresh() }) {
+                                    Text(stringResource(R.string.common_retry))
+                                }
+                            }
+                        }
+                    }
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -244,7 +281,7 @@ fun AdminBookingCalendarRoute(graph: AppGraph, innerNav: NavController) {
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                             ) {
                                 Column(Modifier.fillMaxWidth().padding(14.dp)) {
                                     Text(stringResource(R.string.admin_booking_calendar_selected_date), fontWeight = FontWeight.SemiBold)
@@ -276,6 +313,7 @@ fun AdminBookingCalendarRoute(graph: AppGraph, innerNav: NavController) {
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -327,7 +365,7 @@ private fun BookingMonthHeatmap(
     val numWeeks = (offset + daysInMonth + 6) / 7
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
     ) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -445,7 +483,7 @@ private fun bookingStatusHeatColor(status: String): Color = when (status.lowerca
 private fun BookingCalendarRow(booking: AdminBookingLocal) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -455,13 +493,19 @@ private fun BookingCalendarRow(booking: AdminBookingLocal) {
             Column(Modifier.weight(1f)) {
                 Text(booking.date, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(booking.startTime, style = MaterialTheme.typography.bodySmall)
-                Text("Center: ${booking.diveCenterId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                booking.scheduleCenterLabel().takeIf { it != "—" }?.let { center ->
+                    Text(
+                        stringResource(R.string.admin_bookings_center_line, center),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             val amount = runCatching { "$${"%.2f".format(booking.amount)}" }.getOrElse { "$0.00" }
             Column(horizontalAlignment = Alignment.End) {
                 Text(amount, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    booking.status,
+                    adminBookingStatusLabel(booking.status),
                     color = when (booking.status.lowercase()) {
                         "pending" -> Color(0xFFF57C00)
                         "confirmed" -> Color(0xFF1565C0)

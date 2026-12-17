@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { ReportsClient } from "./ReportsClient";
 
 export default function ReportsPage() {
   return (
-    <JsonPanel
-      title="Жалобы и модерация"
-      description="Очередь жалоб. Параметры: status, priority, targetType, limit."
-      apiPath="/admin/reports"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/reports" />
+      <ReportsClient />
+    </div>
   );
 }

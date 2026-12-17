@@ -20,6 +20,15 @@ export class AdminAnalyticsController {
     return this.analytics.summary();
   }
 
+  @Get('auth-failures')
+  @ApiOperation({
+    summary: 'Failed login/register attempts broken down by reason',
+  })
+  @RequirePermissions(Permission.VIEW_ADMIN_DASHBOARD)
+  authFailures() {
+    return this.analytics.authFailures();
+  }
+
   @Get('events')
   @ApiOperation({ summary: 'List ingested analytics_events rows' })
   @RequirePermissions(Permission.VIEW_ADMIN_DASHBOARD)

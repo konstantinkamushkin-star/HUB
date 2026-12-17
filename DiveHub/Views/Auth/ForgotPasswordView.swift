@@ -28,36 +28,39 @@ struct ForgotPasswordView: View {
     @State private var successMessage: String?
     @State private var countdown: Int = 0
     @State private var timer: Timer?
+    @State private var showResetSuccessAlert = false
     
     var body: some View {
         NavigationView {
-            VStack(spacing: 24) {
-                // Progress indicator
-                HStack(spacing: 8) {
-                    ProgressCircle(isActive: currentStep == .email, isCompleted: currentStep != .email)
-                    ProgressLine(isActive: currentStep != .email)
-                    ProgressCircle(isActive: currentStep == .verificationCode, isCompleted: currentStep == .newPassword)
-                    ProgressLine(isActive: currentStep == .newPassword)
-                    ProgressCircle(isActive: currentStep == .newPassword, isCompleted: false)
-                }
-                .padding(.horizontal)
-                .padding(.top, 20)
-                
-                // Step content
-                VStack(spacing: 20) {
-                    switch currentStep {
-                    case .email:
-                        emailStepView
-                    case .verificationCode:
-                        verificationCodeStepView
-                    case .newPassword:
-                        newPasswordStepView
+            ScrollView {
+                VStack(spacing: 24) {
+                    // Progress indicator
+                    HStack(spacing: 8) {
+                        ProgressCircle(isActive: currentStep == .email, isCompleted: currentStep != .email)
+                        ProgressLine(isActive: currentStep != .email)
+                        ProgressCircle(isActive: currentStep == .verificationCode, isCompleted: currentStep == .newPassword)
+                        ProgressLine(isActive: currentStep == .newPassword)
+                        ProgressCircle(isActive: currentStep == .newPassword, isCompleted: false)
                     }
+                    .padding(.horizontal)
+                    .padding(.top, 20)
+                    
+                    // Step content
+                    VStack(spacing: 20) {
+                        switch currentStep {
+                        case .email:
+                            emailStepView
+                        case .verificationCode:
+                            verificationCodeStepView
+                        case .newPassword:
+                            newPasswordStepView
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal)
-                
-                Spacer()
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(localizationService.localizedString("forgotPassword", table: "auth"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -65,6 +68,14 @@ struct ForgotPasswordView: View {
                     Button(localizationService.localizedString("cancel", table: "common")) {
                         dismiss()
                     }
+                }
+            }
+            .alert(
+                localizationService.localizedString("passwordResetSuccess", table: "auth"),
+                isPresented: $showResetSuccessAlert
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    dismiss()
                 }
             }
         }
@@ -94,6 +105,7 @@ struct ForgotPasswordView: View {
             TextField(localizationService.localizedString("email", table: "common"), text: $email)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .keyboardType(.emailAddress)
+                .textContentType(.emailAddress)
                 .autocapitalization(.none)
                 .disabled(authService.isLoading)
             
@@ -101,12 +113,7 @@ struct ForgotPasswordView: View {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)
-            }
-            
-            if let success = successMessage {
-                Text(success)
-                    .font(.caption)
-                    .foregroundColor(.green)
+                    .multilineTextAlignment(.center)
             }
             
             Button(action: sendVerificationCode) {
@@ -123,7 +130,7 @@ struct ForgotPasswordView: View {
             .background(Color.divePrimary)
             .foregroundColor(.white)
             .cornerRadius(12)
-            .disabled(authService.isLoading || email.isEmpty)
+            .disabled(authService.isLoading)
         }
     }
     
@@ -144,10 +151,25 @@ struct ForgotPasswordView: View {
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+
+            if AuthValidation.isPrivateRelayEmail(email) {
+                Text(localizationService.localizedString("privateRelayInboxHint", table: "auth"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            if let success = successMessage {
+                Text(success)
+                    .font(.caption)
+                    .foregroundColor(.green)
+                    .multilineTextAlignment(.center)
+            }
             
             TextField(localizationService.localizedString("verificationCode", table: "auth"), text: $verificationCode)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
                 .disabled(authService.isLoading)
             
             if countdown > 0 {
@@ -166,6 +188,7 @@ struct ForgotPasswordView: View {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
             }
             
             Button(action: verifyCode) {
@@ -182,12 +205,10 @@ struct ForgotPasswordView: View {
             .background(Color.divePrimary)
             .foregroundColor(.white)
             .cornerRadius(12)
-            .disabled(authService.isLoading || verificationCode.isEmpty)
+            .disabled(authService.isLoading)
             
             Button(localizationService.localizedString("back", table: "common")) {
-                currentStep = .email
-                errorMessage = nil
-                verificationCode = ""
+                goToEmailStep()
             }
             .foregroundColor(.divePrimary)
         }
@@ -205,25 +226,27 @@ struct ForgotPasswordView: View {
                 .font(.title2)
                 .fontWeight(.semibold)
                 .multilineTextAlignment(.center)
+
+            Text(localizationService.localizedString("passwordPolicyLetterAndDigit", table: "auth"))
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
             
             SecureField(localizationService.localizedString("newPassword", table: "auth"), text: $newPassword)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
+                .textContentType(.newPassword)
                 .disabled(authService.isLoading)
             
             SecureField(localizationService.localizedString("confirmPassword", table: "auth"), text: $confirmPassword)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
+                .textContentType(.newPassword)
                 .disabled(authService.isLoading)
             
             if let error = errorMessage {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)
-            }
-            
-            if let success = successMessage {
-                Text(success)
-                    .font(.caption)
-                    .foregroundColor(.green)
+                    .multilineTextAlignment(.center)
             }
             
             Button(action: resetPassword) {
@@ -240,19 +263,40 @@ struct ForgotPasswordView: View {
             .background(Color.divePrimary)
             .foregroundColor(.white)
             .cornerRadius(12)
-            .disabled(authService.isLoading || newPassword.isEmpty || confirmPassword.isEmpty)
+            .disabled(authService.isLoading)
             
             Button(localizationService.localizedString("back", table: "common")) {
-                currentStep = .verificationCode
-                errorMessage = nil
-                newPassword = ""
-                confirmPassword = ""
+                goToVerificationStep()
             }
             .foregroundColor(.divePrimary)
         }
     }
     
     // MARK: - Actions
+
+    private func goToEmailStep() {
+        currentStep = .email
+        errorMessage = nil
+        successMessage = nil
+        verificationCode = ""
+    }
+
+    private func goToVerificationStep() {
+        currentStep = .verificationCode
+        errorMessage = nil
+        successMessage = nil
+        newPassword = ""
+        confirmPassword = ""
+    }
+
+    private func goToNewPasswordStep() {
+        currentStep = .newPassword
+        errorMessage = nil
+        // Do not carry "code sent" from the previous step onto the password form.
+        successMessage = nil
+        newPassword = ""
+        confirmPassword = ""
+    }
     
     private func sendVerificationCode() {
         guard !email.isEmpty else {
@@ -260,10 +304,7 @@ struct ForgotPasswordView: View {
             return
         }
         
-        // Enhanced email validation
-        let emailRegex = "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,64}"
-        let emailPredicate = NSPredicate(format:"SELF MATCHES %@", emailRegex)
-        guard email.contains("@") && emailPredicate.evaluate(with: email) else {
+        guard AuthValidation.isValidEmail(email) else {
             errorMessage = localizationService.localizedString("pleaseEnterValidEmail", table: "auth")
             return
         }
@@ -284,7 +325,7 @@ struct ForgotPasswordView: View {
                     if let authError = error as? AuthError {
                         errorMessage = authError.errorDescription
                     } else {
-                        errorMessage = error.localizedDescription
+                        errorMessage = NetworkError.userFacingMessage(error)
                     }
                 }
             }
@@ -292,31 +333,32 @@ struct ForgotPasswordView: View {
     }
     
     private func verifyCode() {
-        guard !verificationCode.isEmpty else {
+        let normalizedCode = AuthValidation.normalizedVerificationCode(verificationCode)
+        guard !normalizedCode.isEmpty else {
             errorMessage = localizationService.localizedString("pleaseEnterVerificationCode", table: "auth")
             return
         }
         
-        // Validate code format (should be 6 digits)
-        guard verificationCode.count == 6 && verificationCode.allSatisfy({ $0.isNumber }) else {
+        guard AuthValidation.isValidVerificationCode(normalizedCode) else {
             errorMessage = localizationService.localizedString("invalidVerificationCode", table: "errors")
             return
         }
         
         errorMessage = nil
+        verificationCode = normalizedCode
         
         Task {
             do {
-                try await authService.verifyResetCode(email: email, code: verificationCode)
+                try await authService.verifyResetCode(email: email, code: normalizedCode)
                 await MainActor.run {
-                    currentStep = .newPassword
+                    goToNewPasswordStep()
                 }
             } catch {
                 await MainActor.run {
                     if let authError = error as? AuthError {
                         errorMessage = authError.errorDescription
                     } else {
-                        errorMessage = error.localizedDescription
+                        errorMessage = NetworkError.userFacingMessage(error)
                     }
                 }
             }
@@ -329,16 +371,12 @@ struct ForgotPasswordView: View {
             return
         }
         
-        // Enhanced password validation
         guard newPassword.count >= 8 else {
             errorMessage = localizationService.localizedString("passwordMinLength", table: "auth")
             return
         }
         
-        // Check for at least one letter and one number
-        let hasLetter = newPassword.rangeOfCharacter(from: .letters) != nil
-        let hasNumber = newPassword.rangeOfCharacter(from: .decimalDigits) != nil
-        guard hasLetter && hasNumber else {
+        guard AuthValidation.passwordMeetsPolicy(newPassword) else {
             errorMessage = localizationService.localizedString("weakPassword", table: "errors")
             return
         }
@@ -355,17 +393,14 @@ struct ForgotPasswordView: View {
             do {
                 try await authService.resetPassword(email: email, code: verificationCode, newPassword: newPassword)
                 await MainActor.run {
-                    successMessage = localizationService.localizedString("passwordResetSuccess", table: "auth")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                        dismiss()
-                    }
+                    showResetSuccessAlert = true
                 }
             } catch {
                 await MainActor.run {
                     if let authError = error as? AuthError {
                         errorMessage = authError.errorDescription
                     } else {
-                        errorMessage = error.localizedDescription
+                        errorMessage = NetworkError.userFacingMessage(error)
                     }
                 }
             }

@@ -18,9 +18,8 @@ export class UpsertFeatureFlagDto {
   @MaxLength(1000)
   description?: string;
 
-  @IsOptional()
   @IsString()
   @MinLength(3)
   @MaxLength(500)
-  reason?: string;
+  reason: string;
 }

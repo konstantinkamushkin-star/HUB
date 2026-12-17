@@ -36,6 +36,7 @@
 |-------|-----|---------|--------|
 | Splash / onboarding | `SplashView`, onboarding flows | `RootNav.kt`, onboarding routes | Partial |
 | Login / Register / Forgot | Views under `Views/Auth/` | `LoginScreen`, `RegisterScreen`, `ForgotPasswordScreen` | OK |
+| Partner registration | Partner reg flows | `PartnerRegistrationScreen` (IosPushRouteHeader + IosCapsuleChip) | OK |
 | Profile onboarding | `ProfileOnboardingView` | `ProfileOnboardingScreen` | Partial |
 
 Тексты и валидация должны совпадать по смыслу с iOS и с ответами API (`backend` auth). Строки Android — те же ключи, что в эталонном `values/strings.xml`; полнота переводов в `values-xx` — скрипт `verify-locale-string-keys.py`.
@@ -47,7 +48,7 @@
 | Center admin configurable bar | `AdminTabView.swift`, layout keys | `PartnerAppShell.kt`, `AdminDashboardLayout` | OK |
 | Instructor | `InstructorTabView.swift` | `PartnerAppShell` + `InstructorScheduleTab`, `InstructorPhotoTab` | OK |
 | Shop | `ShopTabView.swift` | `ShopSellTab`, `PartnerAnalyticsTab`, … | OK |
-| Super admin | `AdminTabView` web panel | `AdminWebPanelRoute` | Partial |
+| Super admin | `AdminTabView` web panel | `AdminWebPanelRoute` (IosPushRouteHeader / IosLargeTitle) | OK |
 
 Табы и порядок зависят от роли и серверного/локального layout; сверять с iOS при смене `AdminTabDefaultOrder` / ключей раскладки.
 
@@ -70,3 +71,4 @@
 - Критерии проверки: [PARITY_VERIFICATION.md](./PARITY_VERIFICATION.md)
 - Проверка ключей: `DiveHubAndroid/scripts/verify-locale-string-keys.py` (exit 0 = все `values-*` содержат все ключи из `values/`)
 - Досинхронизация недостающих ключей (копия текста из base): `DiveHubAndroid/scripts/sync_missing_locale_strings.py`
+- Material chrome gate: `DiveHubAndroid/scripts/check-diver-ios-chrome.py` (exit 0 = нет TopAppBar/FilterChip/OutlinedButton/elevated Cards в UI)

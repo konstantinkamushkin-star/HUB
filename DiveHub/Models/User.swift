@@ -74,8 +74,21 @@ struct User: Identifiable, Codable, Hashable {
     /// Extended diver profile from `diver_profile` JSON.
     var diverProfile: DiverProfilePayload?
     var totalDives: Int? // Total number of dives
+    /// Server `share_location` — friend shares GPS with friends.
+    var shareLocation: Bool?
+    /// Server `show_in_friend_search` — visible in name/location discover.
+    var showInFriendSearch: Bool?
+    /// Optimistic concurrency for privacy column patches.
+    var privacySettingsRev: Int?
     /// С бэкенда: обязательная смена пароля после временного пароля партнёра.
     var mustChangePassword: Bool?
+    /// Linked IdP flags from `/auth/me` (for unlink UI).
+    var appleLinked: Bool?
+    var googleLinked: Bool?
+    /// Whether the account has a password hash (needed before OAuth unlink).
+    var hasPassword: Bool?
+    /// New email awaiting OTP (`POST /auth/email/confirm`); login email unchanged until confirmed.
+    var pendingEmail: String?
     var createdAt: Date
     var updatedAt: Date?
     
@@ -88,7 +101,7 @@ struct User: Identifiable, Codable, Hashable {
         } else if let lastName = lastName {
             return lastName
         }
-        return email.components(separatedBy: "@").first ?? "User"
+        return email.components(separatedBy: "@").first ?? LocalizationService.shared.localizedString("diverFallback", table: "social")
     }
 
     /// @handle из `diver_profile.username` (с бэкенда).
@@ -130,6 +143,13 @@ struct User: Identifiable, Codable, Hashable {
         case diverProfile
         case totalDives
         case mustChangePassword
+        case appleLinked
+        case googleLinked
+        case hasPassword
+        case pendingEmail
+        case shareLocation
+        case showInFriendSearch
+        case privacySettingsRev
         case createdAt
         case updatedAt
     }
@@ -153,7 +173,14 @@ struct User: Identifiable, Codable, Hashable {
         countryCode: String? = nil,
         diverProfile: DiverProfilePayload? = nil,
         totalDives: Int? = nil,
+        shareLocation: Bool? = nil,
+        showInFriendSearch: Bool? = nil,
+        privacySettingsRev: Int? = nil,
         mustChangePassword: Bool? = nil,
+        appleLinked: Bool? = nil,
+        googleLinked: Bool? = nil,
+        hasPassword: Bool? = nil,
+        pendingEmail: String? = nil,
         createdAt: Date,
         updatedAt: Date? = nil
     ) {
@@ -174,7 +201,14 @@ struct User: Identifiable, Codable, Hashable {
         self.countryCode = countryCode
         self.diverProfile = diverProfile
         self.totalDives = totalDives
+        self.shareLocation = shareLocation
+        self.showInFriendSearch = showInFriendSearch
+        self.privacySettingsRev = privacySettingsRev
         self.mustChangePassword = mustChangePassword
+        self.appleLinked = appleLinked
+        self.googleLinked = googleLinked
+        self.hasPassword = hasPassword
+        self.pendingEmail = pendingEmail
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -190,7 +224,7 @@ struct UserProfile: Codable {
     var achievements: [Achievement]
 }
 
-struct Certification: Identifiable, Codable {
+nonisolated struct Certification: Identifiable, Codable {
     let id: String
     var organization: String // PADI, SSI, etc. (frontend name)
     var level: String
@@ -250,7 +284,7 @@ struct Certification: Identifiable, Codable {
     }
     
     // Memberwise initializer для использования в коде
-    init(
+    nonisolated init(
         id: String,
         organization: String,
         level: String,

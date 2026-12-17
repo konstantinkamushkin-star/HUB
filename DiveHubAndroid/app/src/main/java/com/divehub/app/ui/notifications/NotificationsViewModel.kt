@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.divehub.app.AppGraph
+import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.NotificationsRepository
 import com.divehub.app.data.remote.dto.AppNotificationDto
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,7 +18,10 @@ data class NotificationsUiState(
     val error: String? = null,
 )
 
-class NotificationsViewModel(private val repo: NotificationsRepository) : ViewModel() {
+class NotificationsViewModel(
+    private val graph: AppGraph,
+    private val repo: NotificationsRepository,
+) : ViewModel() {
     private val _state = MutableStateFlow(NotificationsUiState())
     val state: StateFlow<NotificationsUiState> = _state.asStateFlow()
 
@@ -40,7 +44,7 @@ class NotificationsViewModel(private val repo: NotificationsRepository) : ViewMo
                 .onFailure { e ->
                     _state.value = prev.copy(
                         loading = false,
-                        error = e.message ?: "Error",
+                        error = AuthRepository(graph).parseErrorMessage(e),
                     )
                 }
         }
@@ -51,7 +55,32 @@ class NotificationsViewModel(private val repo: NotificationsRepository) : ViewMo
             runCatching { repo.markAllRead() }
                 .onSuccess {
                     _state.value = _state.value.copy(
+                        error = null,
                         notifications = _state.value.notifications.map { it.copy(isRead = true) },
+                    )
+                }
+                .onFailure { e ->
+                    _state.value = _state.value.copy(
+                        error = AuthRepository(graph).parseErrorMessage(e),
+                    )
+                }
+        }
+    }
+
+    fun markRead(id: String) {
+        viewModelScope.launch {
+            runCatching { repo.markRead(id) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        error = null,
+                        notifications = _state.value.notifications.map {
+                            if (it.id == id) it.copy(isRead = true) else it
+                        },
+                    )
+                }
+                .onFailure { e ->
+                    _state.value = _state.value.copy(
+                        error = AuthRepository(graph).parseErrorMessage(e),
                     )
                 }
         }
@@ -62,7 +91,13 @@ class NotificationsViewModel(private val repo: NotificationsRepository) : ViewMo
             runCatching { repo.delete(id) }
                 .onSuccess {
                     _state.value = _state.value.copy(
+                        error = null,
                         notifications = _state.value.notifications.filter { it.id != id },
+                    )
+                }
+                .onFailure { e ->
+                    _state.value = _state.value.copy(
+                        error = AuthRepository(graph).parseErrorMessage(e),
                     )
                 }
         }
@@ -72,7 +107,7 @@ class NotificationsViewModel(private val repo: NotificationsRepository) : ViewMo
         fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return NotificationsViewModel(NotificationsRepository(graph)) as T
+                return NotificationsViewModel(graph, NotificationsRepository(graph)) as T
             }
         }
     }

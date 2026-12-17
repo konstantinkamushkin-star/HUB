@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
@@ -30,7 +29,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -51,10 +49,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.data.AdminShopsDraftsRepository
+import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.ExploreRepository
-import com.divehub.app.data.remote.dto.AdminShopDraftLocal
 import com.divehub.app.data.remote.dto.ExploreDiveSite
 import com.divehub.app.data.remote.dto.ExploreItemKind
 import com.divehub.app.data.remote.dto.toExploreDraftShop
@@ -62,8 +61,10 @@ import com.divehub.app.ui.navigation.InnerRoutes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.UUID
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.util.userFacingErrorMessage
 
 private sealed class AdminShopSheet {
     data object Add : AdminShopSheet()
@@ -72,14 +73,17 @@ private sealed class AdminShopSheet {
 
 data class AdminShopsUiState(
     val loading: Boolean = true,
+    val saving: Boolean = false,
     val remoteShops: List<ExploreDiveSite> = emptyList(),
     val draftShops: List<ExploreDiveSite> = emptyList(),
     val error: String? = null,
 )
 
 class AdminShopsViewModel(
+    private val graph: AppGraph,
     private val repo: ExploreRepository,
-    private val draftsRepo: AdminShopsDraftsRepository,
+    private val shopsRepo: AdminShopsDraftsRepository,
+    private val authRepo: AuthRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AdminShopsUiState())
     val state: StateFlow<AdminShopsUiState> = _state.asStateFlow()
@@ -92,52 +96,91 @@ class AdminShopsViewModel(
         viewModelScope.launch {
             val prev = _state.value
             _state.value = prev.copy(loading = true, error = null)
-            val drafts = runCatching { draftsRepo.loadDrafts().map { it.toExploreDraftShop() } }.getOrElse { emptyList() }
+            val draftsResult = runCatching { shopsRepo.loadDrafts().map { it.toExploreDraftShop() } }
+            val drafts = draftsResult.getOrNull()
+            val draftsError = draftsResult.exceptionOrNull()?.let { face(it) }
             runCatching { repo.getShops(limit = 200).filter { it.kind == ExploreItemKind.SHOP } }
                 .onSuccess { remote ->
                     _state.value = AdminShopsUiState(
                         loading = false,
-                        error = null,
+                        // Draft load failure must not look like “no drafts”.
+                        error = draftsError,
                         remoteShops = remote,
-                        draftShops = drafts,
+                        draftShops = drafts ?: prev.draftShops,
                     )
                 }
                 .onFailure { e ->
+                    val remoteError = face(e)
                     _state.value = prev.copy(
                         loading = false,
-                        error = e.message ?: "Error",
-                        draftShops = drafts,
+                        error = listOfNotNull(remoteError, draftsError).distinct().joinToString("\n"),
+                        // Keep prior drafts when reload fails — empty is not a successful empty catalog.
+                        draftShops = drafts ?: prev.draftShops,
                     )
                 }
         }
     }
 
-    fun saveDraft(id: String?, name: String, country: String, region: String) {
+    /**
+     * Create via `POST /api/v1/shops`, or update via `PUT` for remote rows.
+     * Existing local drafts are promoted with create, then removed from TokenStore.
+     */
+    fun saveShop(id: String?, name: String, country: String, region: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
         viewModelScope.launch {
-            val nextId = id?.takeIf { it.startsWith(LOCAL_SHOP_DRAFT_PREFIX) }
-                ?: "$LOCAL_SHOP_DRAFT_PREFIX${UUID.randomUUID()}"
-            draftsRepo.upsertDraft(
-                AdminShopDraftLocal(
-                    id = nextId,
-                    name = name.trim(),
-                    country = country.trim(),
-                    region = region.trim(),
-                ),
-            )
-            refreshDraftsOnly()
+            _state.update { it.copy(saving = true, error = null) }
+            val isDraft = id != null && id.startsWith(LOCAL_SHOP_DRAFT_PREFIX)
+            val isRemote = id != null && !isDraft
+            runCatching {
+                when {
+                    isRemote -> shopsRepo.updateShop(
+                        id = id!!,
+                        name = cleanName,
+                        country = country,
+                        city = region,
+                    )
+                    else -> {
+                        shopsRepo.createShop(
+                            name = cleanName,
+                            country = country,
+                            city = region,
+                        )
+                        if (isDraft) shopsRepo.deleteDraft(id!!)
+                    }
+                }
+            }.onSuccess {
+                _state.update { it.copy(saving = false) }
+                refresh()
+            }.onFailure { e ->
+                _state.update { it.copy(saving = false, error = face(e)) }
+            }
         }
     }
 
-    fun deleteDraft(id: String) {
+    fun deleteShop(id: String) {
         viewModelScope.launch {
-            draftsRepo.deleteDraft(id)
-            refreshDraftsOnly()
+            if (id.startsWith(LOCAL_SHOP_DRAFT_PREFIX)) {
+                runCatching {
+                    shopsRepo.deleteDraft(id)
+                    shopsRepo.loadDrafts().map { it.toExploreDraftShop() }
+                }.onSuccess { drafts ->
+                    _state.update { it.copy(draftShops = drafts, error = null) }
+                }.onFailure { e ->
+                    _state.update { it.copy(error = face(e)) }
+                }
+                return@launch
+            }
+            _state.update { it.copy(error = null) }
+            runCatching { shopsRepo.deleteShop(id) }
+                .onSuccess { refresh() }
+                .onFailure { e -> _state.update { it.copy(error = face(e)) } }
         }
     }
 
-    private suspend fun refreshDraftsOnly() {
-        val drafts = draftsRepo.loadDrafts().map { it.toExploreDraftShop() }
-        _state.value = _state.value.copy(draftShops = drafts)
+    private fun face(e: Throwable): String {
+        val parsed = authRepo.parseErrorMessage(e).trim()
+        return parsed.ifBlank { graph.application.userFacingErrorMessage(e) }
     }
 
     companion object {
@@ -147,8 +190,10 @@ class AdminShopsViewModel(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return AdminShopsViewModel(
+                    graph,
                     ExploreRepository(graph),
                     AdminShopsDraftsRepository(graph),
+                    AuthRepository(graph),
                 ) as T
             }
         }
@@ -181,17 +226,13 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
         }
     }
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.admin_shops_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.admin_shops_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(onClick = { sheet = AdminShopSheet.Add }) {
                         Icon(Icons.Default.Add, contentDescription = stringResource(R.string.admin_shops_add_draft))
                     }
@@ -200,15 +241,13 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
+            when {
             state.loading && state.remoteShops.isEmpty() && state.draftShops.isEmpty() -> Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
             state.error != null && state.remoteShops.isEmpty() && state.draftShops.isEmpty() -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -219,7 +258,7 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
             else -> PullToRefreshBox(
                 isRefreshing = state.loading && (state.remoteShops.isNotEmpty() || state.draftShops.isNotEmpty()),
                 onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -268,7 +307,7 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                         items(shops, key = { it.id }) { shop ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                             ) {
                                 Row(
                                     Modifier
@@ -279,13 +318,7 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                                     Column(
                                         Modifier
                                             .weight(1f)
-                                            .clickable {
-                                                if (shop.isLocalShopDraft()) {
-                                                    sheet = AdminShopSheet.Edit(shop)
-                                                } else {
-                                                    innerNav.navigate(InnerRoutes.shopPublic(shop.id))
-                                                }
-                                            }
+                                            .clickable { sheet = AdminShopSheet.Edit(shop) }
                                             .padding(10.dp),
                                     ) {
                                         if (shop.isLocalShopDraft()) {
@@ -316,24 +349,27 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                                                 stringResource(R.string.admin_shops_tap_public_hint),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.clickable {
+                                                    innerNav.navigate(InnerRoutes.shopPublic(shop.id))
+                                                },
                                             )
                                         }
                                     }
-                                    if (shop.isLocalShopDraft()) {
-                                        IconButton(
-                                            onClick = { vm.deleteDraft(shop.id) },
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = stringResource(R.string.admin_shops_delete_draft),
-                                            )
-                                        }
+                                    IconButton(
+                                        onClick = { vm.deleteShop(shop.id) },
+                                        enabled = !state.saving,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.admin_shops_delete_draft),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -369,6 +405,7 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                         label = { Text(stringResource(R.string.admin_shops_field_name)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        enabled = !state.saving,
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -377,6 +414,7 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                         label = { Text(stringResource(R.string.admin_shops_field_country)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        enabled = !state.saving,
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -385,19 +423,23 @@ fun AdminShopsManagementRoute(graph: AppGraph, innerNav: NavController) {
                         label = { Text(stringResource(R.string.admin_shops_field_region)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        enabled = !state.saving,
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = { sheet = null }) { Text(stringResource(R.string.common_cancel)) }
+                        TextButton(
+                            onClick = { sheet = null },
+                            enabled = !state.saving,
+                        ) { Text(stringResource(R.string.common_cancel)) }
                         TextButton(
                             onClick = {
-                                vm.saveDraft(initialId, name, country, region)
+                                vm.saveShop(initialId, name, country, region)
                                 sheet = null
                             },
-                            enabled = name.trim().isNotEmpty(),
+                            enabled = name.trim().isNotEmpty() && !state.saving,
                         ) {
                             Text(stringResource(R.string.common_save))
                         }

@@ -7,8 +7,14 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { isAdminRole } from '../auth/rbac/admin-roles';
+import { Permission, ROLE_PERMISSIONS } from '../auth/rbac/permissions';
 import { CreateCenterServiceDto } from './dto/create-center-service.dto';
 import { UpdateCenterServiceDto } from './dto/update-center-service.dto';
+import {
+  moneyNumberEqual,
+  moneyStringEqual,
+} from '../bookings/catalog-pricing-freeze.util';
+import { pricingPayloadEqual } from '../trips/trip-pricing-freeze.util';
 
 @Injectable()
 export class CenterServicesService {
@@ -169,6 +175,8 @@ export class CenterServicesService {
         dto.isActive !== undefined ? dto.isActive : Boolean(existing.is_active),
     };
 
+    await this.assertServicePricingNotFrozen(serviceId, existing, payload);
+
     const rows = await this.dataSource.query(
       `
       UPDATE center_services
@@ -230,6 +238,21 @@ export class CenterServicesService {
       actorRole,
       String(existing.dive_center_id),
     );
+    const active = await this.dataSource.query(
+      `
+      SELECT 1
+      FROM bookings
+      WHERE service_id = $1
+        AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'refunded')
+      LIMIT 1
+      `,
+      [serviceId],
+    );
+    if (active.length) {
+      throw new BadRequestException(
+        'Cannot delete a service that still has active bookings',
+      );
+    }
     await this.dataSource.query(`DELETE FROM center_services WHERE id = $1`, [
       serviceId,
     ]);
@@ -246,40 +269,113 @@ export class CenterServicesService {
     return rows[0];
   }
 
+  /**
+   * On-site confirm re-quotes live catalog — freeze money fields while
+   * non-terminal bookings still reference this service_id.
+   */
+  private async assertServicePricingNotFrozen(
+    serviceId: string,
+    existing: Record<string, unknown>,
+    next: {
+      basePriceAmount: number;
+      currency: string;
+      pricingUnit: string;
+      pricingRules: unknown;
+      ownGearDiscountPercent: unknown;
+      groupDiscountThreshold: unknown;
+      groupDiscountPercent: unknown;
+      nightDiveSurchargeAmount: unknown;
+      privateInstructorSurchargeAmount: unknown;
+    },
+  ): Promise<void> {
+    const moneyChanged =
+      !moneyNumberEqual(existing.base_price_amount, next.basePriceAmount) ||
+      !moneyStringEqual(existing.currency, next.currency) ||
+      !moneyStringEqual(existing.pricing_unit, next.pricingUnit) ||
+      !pricingPayloadEqual(existing.pricing_rules ?? null, next.pricingRules ?? null) ||
+      !moneyNumberEqual(
+        existing.own_gear_discount_percent,
+        next.ownGearDiscountPercent,
+      ) ||
+      !moneyNumberEqual(
+        existing.group_discount_threshold,
+        next.groupDiscountThreshold,
+      ) ||
+      !moneyNumberEqual(
+        existing.group_discount_percent,
+        next.groupDiscountPercent,
+      ) ||
+      !moneyNumberEqual(
+        existing.night_dive_surcharge_amount,
+        next.nightDiveSurchargeAmount,
+      ) ||
+      !moneyNumberEqual(
+        existing.private_instructor_surcharge_amount,
+        next.privateInstructorSurchargeAmount,
+      );
+    if (!moneyChanged) return;
+
+    const active = await this.dataSource.query(
+      `
+      SELECT 1
+      FROM bookings
+      WHERE service_id = $1
+        AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'refunded')
+      LIMIT 1
+      `,
+      [serviceId],
+    );
+    if (active.length) {
+      throw new BadRequestException(
+        'Cannot change service pricing while the service has active bookings',
+      );
+    }
+  }
+
+  /**
+   * Priced center-service catalog writes: center owner, or global staff with
+   * MANAGE_BILLING. Roster `instructor_ids` membership alone is not enough —
+   * instructors must not create/update/delete priced catalog entries.
+   * (Read/list stays open to center members elsewhere.)
+   */
   private async assertCanManageCenter(
     actorUserId: string,
     actorRole: string | undefined,
     diveCenterId: string,
   ): Promise<void> {
+    // Staff mutate of priced services requires MANAGE_BILLING — not bare
+    // isAdminRole (MODERATOR/SUPPORT must not wipe/rewrite any center catalog).
     if (isAdminRole(actorRole)) {
+      const perms = ROLE_PERMISSIONS[actorRole] ?? [];
+      if (!perms.includes(Permission.MANAGE_BILLING)) {
+        throw new ForbiddenException(
+          'MANAGE_BILLING permission required to manage center services as staff',
+        );
+      }
+      const exists = await this.dataSource.query(
+        `SELECT 1 FROM dive_centers WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [diveCenterId],
+      );
+      if (!exists.length) {
+        throw new BadRequestException('Dive center not found');
+      }
       return;
     }
     const rows = await this.dataSource.query(
       `
       SELECT dc.id
       FROM dive_centers dc
-      WHERE dc.deleted_at IS NULL
-        AND (
-          dc.owner_id = $1
-          OR $1 = ANY(dc.instructor_ids)
-        )
+      WHERE dc.id = $2
+        AND dc.deleted_at IS NULL
+        AND dc.owner_id = $1
       LIMIT 1
       `,
-      [actorUserId],
+      [actorUserId, diveCenterId],
     );
-    const resolved = rows.length ? String(rows[0].id) : null;
-    if (!resolved || resolved !== diveCenterId) {
+    if (!rows.length) {
       throw new ForbiddenException(
         'No permission to manage services for this dive center',
       );
-    }
-
-    const exists = await this.dataSource.query(
-      `SELECT 1 FROM dive_centers WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
-      [diveCenterId],
-    );
-    if (!exists.length) {
-      throw new BadRequestException('Dive center not found');
     }
   }
 

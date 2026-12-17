@@ -27,7 +27,7 @@ struct BusinessChatLaunchView: View {
                     Button("ui_close".localized) { dismiss() }
                 }
             } else {
-                ProgressView("Opening chat…")
+                ProgressView(LocalizationService.shared.localizedString("openingChat", table: "errors"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -45,7 +45,7 @@ struct BusinessChatLaunchView: View {
                 peerId: peerId
             )
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
 }

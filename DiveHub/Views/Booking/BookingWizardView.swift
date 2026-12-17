@@ -18,7 +18,10 @@ struct BookingWizardView: View {
     @State private var currentStep = 0
     @State private var completedBooking: Booking?
     @State private var chatConversation: ChatConversation?
+    @State private var chatSetupWarning: String?
+    @State private var pendingCenterIdForChat: String?
     @State private var showChatAfterConfirmation = false
+    @State private var isRetryingChat = false
 
     var body: some View {
         NavigationView {
@@ -61,6 +64,10 @@ struct BookingWizardView: View {
                                 if let result = await viewModel.confirmBooking() {
                                     completedBooking = result.booking
                                     chatConversation = result.chatConversation
+                                    pendingCenterIdForChat = result.centerId
+                                    chatSetupWarning = result.chatConversation == nil
+                                        ? LocalizationService.shared.localizedString("bookingChatOpenFailed", table: "trips")
+                                        : nil
                                 }
                             }
                         }
@@ -81,9 +88,14 @@ struct BookingWizardView: View {
                 NavigationView {
                     BookingConfirmationView(
                         booking: booking,
-                        onOpenChat: chatConversation == nil ? nil : {
-                            showChatAfterConfirmation = true
-                        }
+                        onOpenChat: pendingCenterIdForChat == nil ? nil : {
+                            if chatConversation != nil {
+                                showChatAfterConfirmation = true
+                            } else {
+                                Task { await retryOpenBookingChat() }
+                            }
+                        },
+                        chatSetupWarning: chatSetupWarning
                     )
                 }
             }
@@ -107,7 +119,21 @@ struct BookingWizardView: View {
             }
             Task {
                 await viewModel.loadServicesForSelectedCenter()
+                await viewModel.loadGearForSelectedCenter()
             }
+        }
+    }
+
+    private func retryOpenBookingChat() async {
+        guard let centerId = pendingCenterIdForChat, !isRetryingChat else { return }
+        isRetryingChat = true
+        defer { isRetryingChat = false }
+        if let conversation = await viewModel.openBookingConversation(centerId: centerId) {
+            chatConversation = conversation
+            chatSetupWarning = nil
+            showChatAfterConfirmation = true
+        } else {
+            chatSetupWarning = LocalizationService.shared.localizedString("bookingChatRetryFailed", table: "trips")
         }
     }
 }
@@ -130,6 +156,13 @@ struct SelectBookingTypeAndCenterStep: View {
             Section("ui_12n12nn".localized) {
                 if exploreViewModel.isLoading {
                     ProgressView()
+                } else if let err = exploreViewModel.error {
+                    Text(NetworkError.userFacingMessage(err))
+                        .foregroundColor(.red)
+                        .font(.subheadline)
+                    Button("retry".localized) {
+                        Task { await exploreViewModel.loadData() }
+                    }
                 } else {
                     ForEach(exploreViewModel.diveCenters) { center in
                         Button {
@@ -157,6 +190,13 @@ struct SelectBookingTypeAndCenterStep: View {
             Section("ui_nn3".localized) {
                 if viewModel.isLoadingServices {
                     ProgressView()
+                } else if let servicesError = viewModel.servicesError, !servicesError.isEmpty {
+                    Text(servicesError)
+                        .foregroundColor(.red)
+                        .font(.subheadline)
+                    Button("retry".localized) {
+                        Task { await viewModel.loadServicesForSelectedCenter() }
+                    }
                 } else if viewModel.availableServices.isEmpty {
                     Text("ui_booking_services_not_configured_warning".localized)
                         .font(.caption)
@@ -170,7 +210,11 @@ struct SelectBookingTypeAndCenterStep: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(service.name)
                                         .foregroundColor(.primary)
-                                    Text(String(format: "%.0f %@", service.price.amount, service.price.currency))
+                                    Text(
+                                        service.price.amount > 0
+                                            ? String(format: "%.0f %@", service.price.amount, service.price.currency)
+                                            : "ui_booking_price_confirmed_by_center".localized
+                                    )
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
@@ -188,10 +232,12 @@ struct SelectBookingTypeAndCenterStep: View {
         .task {
             await exploreViewModel.loadData()
             await viewModel.loadServicesForSelectedCenter()
+            await viewModel.loadGearForSelectedCenter()
         }
-        .onChange(of: viewModel.selectedCenterId) { _, _ in
+        .onValueChange(of: viewModel.selectedCenterId) { _, _ in
             Task {
                 await viewModel.loadServicesForSelectedCenter()
+                await viewModel.loadGearForSelectedCenter()
             }
         }
     }
@@ -227,6 +273,7 @@ struct ScheduleAndGroupStep: View {
 
 struct PreferencesStep: View {
     @ObservedObject var viewModel: BookingWizardViewModel
+    @StateObject private var localizationService = LocalizationService.shared
 
     var body: some View {
         Form {
@@ -238,21 +285,84 @@ struct PreferencesStep: View {
                         Text("ui_booking_english".localized).tag("en")
                         Text("ui_booking_espaaol".localized).tag("es")
                         Text("ui_booking_franaais".localized).tag("fr")
+                        Text("ui_booking_language_german".localized).tag("de")
+                        Text("ui_booking_language_chinese".localized).tag("zh")
+                        Text("ui_booking_language_arabic".localized).tag("ar")
                     }
                     Toggle("ui_booking_needs_private_instructor".localized, isOn: $viewModel.needsPrivateInstructor)
                     TextEditor(text: $viewModel.instructorNotes)
                         .frame(minHeight: 110)
                 }
             } else {
-                Section("ui_12nn12".localized) {
-                    Toggle("ui_booking_n12_n12_n12nn12_n".localized, isOn: $viewModel.needsEquipmentRental)
-                }
                 Section("ui_343412_nn1234".localized) {
                     TextEditor(text: $viewModel.poolPreferences)
                         .frame(minHeight: 110)
                 }
             }
+
+            Section("ui_12nn12".localized) {
+                Toggle("ui_booking_n12_n12_n12nn12_n".localized, isOn: $viewModel.needsEquipmentRental)
+                    .onValueChange(of: viewModel.needsEquipmentRental) { _, on in
+                        if !on { viewModel.selectedGearIds = [] }
+                        if viewModel.rentalBlocksCard {
+                            viewModel.paymentMethod = .onSite
+                        }
+                    }
+                if viewModel.needsEquipmentRental {
+                    if viewModel.isLoadingGear {
+                        ProgressView()
+                    } else if let gearError = viewModel.gearError, !gearError.isEmpty {
+                        Text(gearError)
+                            .foregroundColor(.red)
+                            .font(.caption)
+                        Button("retry".localized) {
+                            Task { await viewModel.loadGearForSelectedCenter() }
+                        }
+                    } else if viewModel.gearCatalog.isEmpty {
+                        Text(localizationService.localizedString("gearCatalogEmpty", table: "trips"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(viewModel.gearCatalog) { item in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                    Text(gearPriceSubtitle(item))
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { viewModel.selectedGearIds.contains(item.id) },
+                                    set: { on in
+                                        if on {
+                                            viewModel.selectedGearIds.insert(item.id)
+                                            // Android parity: selecting SKUs implies rental required.
+                                            viewModel.needsEquipmentRental = true
+                                        } else {
+                                            viewModel.selectedGearIds.remove(item.id)
+                                        }
+                                        if viewModel.rentalBlocksCard {
+                                            viewModel.paymentMethod = .onSite
+                                        }
+                                    }
+                                ))
+                                .labelsHidden()
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private func gearPriceSubtitle(_ item: DiveCenterRentalGear) -> String {
+        if let amount = item.pricedAmount {
+            let code = (item.currency?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? item.currency! : viewModel.estimateCurrency
+            return "\(item.displaySize) · \(String(format: "%.0f %@", amount, code))"
+        }
+        return "\(item.displaySize) · \(localizationService.localizedString("priceOnRequest", table: "courses"))"
     }
 }
 
@@ -279,7 +389,7 @@ struct ParticipantsStep: View {
         .onAppear {
             viewModel.syncParticipantsWithCount()
         }
-        .onChange(of: viewModel.participantsCount) { _, _ in
+        .onValueChange(of: viewModel.participantsCount) { _, _ in
             viewModel.syncParticipantsWithCount()
         }
     }
@@ -288,6 +398,12 @@ struct ParticipantsStep: View {
 struct ReviewAndPaymentStep: View {
     @ObservedObject var viewModel: BookingWizardViewModel
     @StateObject private var localizationService = LocalizationService.shared
+
+    /// Card when service + all selected gear SKUs are priced (never invent $0 / unscoped rental).
+    private var allowsCardPayment: Bool {
+        guard let total = viewModel.estimatedTotalAmount, total > 0 else { return false }
+        return !viewModel.rentalBlocksCard
+    }
 
     var body: some View {
         Form {
@@ -301,11 +417,16 @@ struct ReviewAndPaymentStep: View {
                     Text("\("ui_label_dates".localized): \(viewModel.startDate.formatted(date: .abbreviated, time: .omitted)) - \(viewModel.endDate.formatted(date: .abbreviated, time: .omitted))")
                 } else {
                     Text("\("ui_label_slot".localized): \(viewModel.poolDate.formatted(date: .abbreviated, time: .omitted)), \(viewModel.poolTime)")
-                    Text(viewModel.needsEquipmentRental
-                         ? "\("ui_label_rental".localized): \("ui_rental_required".localized)"
-                         : "\("ui_label_rental".localized): \("ui_rental_not_required".localized)")
                 }
-                if let estimate = viewModel.estimatedTotalAmount {
+                Text(viewModel.needsEquipmentRental
+                     ? "\("ui_label_rental".localized): \("ui_rental_required".localized)"
+                     : "\("ui_label_rental".localized): \("ui_rental_not_required".localized)")
+                if !viewModel.selectedGearItems.isEmpty {
+                    Text(viewModel.selectedGearItems.map(\.name).joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                if let estimate = viewModel.estimatedTotalAmount, !viewModel.gearHasOnRequest {
                     Text("\("ui_label_estimated_price".localized): \(String(format: "%.0f %@", estimate, viewModel.estimateCurrency))")
                         .fontWeight(.semibold)
                     Text("ui_booking_final_amount_confirmed_manually".localized)
@@ -320,10 +441,20 @@ struct ReviewAndPaymentStep: View {
 
             Section("ui_n".localized) {
                 Picker("ui_booking_method".localized, selection: $viewModel.paymentMethod) {
-                    Text("ui_booking_value_2".localized).tag(Booking.Payment.PaymentMethod.online)
                     Text("ui_booking_on_site".localized).tag(Booking.Payment.PaymentMethod.onSite)
-                    Text("ui_booking_apple_pay".localized).tag(Booking.Payment.PaymentMethod.applePay)
-                    Text("ui_booking_google_pay".localized).tag(Booking.Payment.PaymentMethod.googlePay)
+                    if allowsCardPayment {
+                        Text("ui_booking_value_2".localized).tag(Booking.Payment.PaymentMethod.online)
+                        Text("ui_booking_apple_pay".localized).tag(Booking.Payment.PaymentMethod.applePay)
+                        Text("ui_booking_google_pay".localized).tag(Booking.Payment.PaymentMethod.googlePay)
+                    }
+                }
+                .onValueChange(of: allowsCardPayment) { _, allowed in
+                    if !allowed { viewModel.paymentMethod = .onSite }
+                }
+                if !allowsCardPayment {
+                    Text(localizationService.localizedString("tripPayOnSiteOnly", table: "trips"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
 
@@ -359,6 +490,7 @@ final class BookingWizardViewModel: ObservableObject {
     struct ConfirmationResult {
         let booking: Booking
         let chatConversation: ChatConversation?
+        let centerId: String
     }
 
     static let poolTimeSlots = ["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"]
@@ -370,6 +502,14 @@ final class BookingWizardViewModel: ObservableObject {
     @Published var selectedServiceId: String?
     @Published var availableServices: [DiveCenterService] = []
     @Published var isLoadingServices = false
+    /// Set when center services fail to load — distinct from empty/not-configured.
+    @Published var servicesError: String?
+
+    /// Public rental catalog (`GET …/rental-gear`) — Android BookingWizard parity.
+    @Published var gearCatalog: [DiveCenterRentalGear] = []
+    @Published var isLoadingGear = false
+    @Published var gearError: String?
+    @Published var selectedGearIds: Set<String> = []
 
     @Published var startDate = Date()
     @Published var endDate = Calendar.current.date(byAdding: .day, value: 3, to: Date()) ?? Date()
@@ -386,9 +526,14 @@ final class BookingWizardViewModel: ObservableObject {
     @Published var needsPrivateInstructor = false
     @Published var generalNotes = ""
 
-    @Published var paymentMethod: Booking.Payment.PaymentMethod = .online
+    /// Default on-site; card / Apple Pay use PaymentSheet confirm then create booking.
+    @Published var paymentMethod: Booking.Payment.PaymentMethod = .onSite
     @Published var isLoading = false
     @Published var errorMessage: String?
+    /// After PaymentSheet succeeds, reuse this PI on retry so we never charge twice.
+    private var paidTransactionIdForRetry: String?
+    /// Stable create idempotency key across Stripe confirm + create retries.
+    private var clientRequestIdForRetry: String?
 
     let totalSteps = 5
 
@@ -401,10 +546,36 @@ final class BookingWizardViewModel: ObservableObject {
         selectedService?.price.currency ?? "USD"
     }
 
-    var estimatedTotalAmount: Double? {
+    var selectedGearItems: [DiveCenterRentalGear] {
+        gearCatalog.filter { selectedGearIds.contains($0.id) }
+    }
+
+    var pricedGearItemIds: [String] {
+        selectedGearItems.compactMap { item in
+            item.pricedAmount != nil ? item.id : nil
+        }
+    }
+
+    var pricedGearTotal: Double {
+        selectedGearItems.compactMap(\.pricedAmount).reduce(0, +)
+    }
+
+    var gearHasOnRequest: Bool {
+        selectedGearItems.contains { $0.pricedAmount == nil }
+    }
+
+    /// Card requires priced SKUs when rental is requested; on-request / unscoped → on-site.
+    var rentalBlocksCard: Bool {
+        (needsEquipmentRental && pricedGearItemIds.isEmpty) || gearHasOnRequest
+    }
+
+    /// Service estimate only (Android `estimatedServiceAmount`) — null = on-request.
+    var estimatedServiceAmount: Double? {
         guard let service = selectedService else { return nil }
 
         let base = service.price.amount
+        // Do not present $0 as a real estimate — treat as on-request.
+        guard base > 0 else { return nil }
         let unit = service.pricingUnit.lowercased()
         let days = max(1, Calendar.current.dateComponents([.day], from: startDate, to: endDate).day ?? 0)
 
@@ -432,15 +603,25 @@ final class BookingWizardViewModel: ObservableObject {
             total -= total * (groupDiscountPercent / 100)
         }
 
+        // Match Android/server: night + private surcharges × guests for per_person / per_dive.
+        let perGuestUnit = unit == "per_person" || unit == "per_dive"
+        let surchargeMult = perGuestUnit ? Double(participantsCount) : 1.0
+
         if service.type == .nightDive, let nightSurcharge = service.nightDiveSurchargeAmount {
-            total += nightSurcharge
+            total += nightSurcharge * surchargeMult
         }
 
         if needsPrivateInstructor, let privateSurcharge = service.privateInstructorSurchargeAmount {
-            total += privateSurcharge
+            total += privateSurcharge * surchargeMult
         }
 
         return max(0, total)
+    }
+
+    /// Service + priced gear. Nil when service on-request (never invent $0).
+    var estimatedTotalAmount: Double? {
+        guard let service = estimatedServiceAmount else { return nil }
+        return max(0, service + pricedGearTotal)
     }
 
     func canProceed(step: Int) -> Bool {
@@ -511,7 +692,7 @@ final class BookingWizardViewModel: ObservableObject {
             if bookingType == .pool {
                 if !trimmedGeneralNotes.isEmpty && !trimmedPoolPreferences.isEmpty {
                     lines.append(trimmedGeneralNotes)
-                    lines.append("Pool preferences: \(trimmedPoolPreferences)")
+                    lines.append(String(format: LocalizationService.shared.localizedString("poolPreferencesLine", table: "errors"), trimmedPoolPreferences))
                     return lines.joined(separator: "\n")
                 }
                 if !trimmedGeneralNotes.isEmpty {
@@ -519,7 +700,7 @@ final class BookingWizardViewModel: ObservableObject {
                     return lines.joined(separator: "\n")
                 }
                 if !trimmedPoolPreferences.isEmpty {
-                    lines.append("Pool preferences: \(trimmedPoolPreferences)")
+                    lines.append(String(format: LocalizationService.shared.localizedString("poolPreferencesLine", table: "errors"), trimmedPoolPreferences))
                     return lines.joined(separator: "\n")
                 }
                 return lines.isEmpty ? nil : lines.joined(separator: "\n")
@@ -529,56 +710,143 @@ final class BookingWizardViewModel: ObservableObject {
             }
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
         }()
-        let gearPayload = needsEquipmentRental ? defaultGearRentalPayload() : nil
+        let gearPayload = buildGearRentalPayload()
+        let gearIdsForPi = pricedGearItemIds
         let requestMode: Booking.RequestMode = .manualApproval
         let instructorPrefs = Booking.InstructorPreferences(
             language: preferredInstructorLanguage.isEmpty ? nil : preferredInstructorLanguage,
-            notes: instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+            notes: instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines),
+            privateInstructor: needsPrivateInstructor ? true : nil
         )
         let equipmentRequest = Booking.EquipmentRentalRequest(
             required: needsEquipmentRental,
             items: nil
         )
 
-        let booking = Booking(
-            id: UUID().uuidString,
-            userId: userId,
-            diveCenterId: centerId,
-            serviceId: serviceId,
-            diveSiteId: selectedDiveSiteId,
-            instructorId: selectedInstructorId,
-            date: bookingDate,
-            startTime: startTime,
-            participants: normalizedParticipants,
-            gearRental: gearPayload,
-            payment: Booking.Payment(
-                method: paymentMethod,
-                amount: estimatedAmount ?? 0,
-                currency: estimateCurrency,
-                status: .pending,
-                transactionId: nil,
-                paidAt: nil
-            ),
-            status: .pending,
-            notes: mergedNotes,
-            bookingType: bookingType == .openWater ? .openWater : .pool,
-            requestMode: requestMode,
-            dateEnd: bookingType == .openWater ? endDate : nil,
-            sessionId: bookingType == .pool ? "\(poolDate.formatted(date: .numeric, time: .omitted))-\(poolTime)" : nil,
-            participantsCount: participantsCount,
-            instructorPreferences: bookingType == .openWater ? instructorPrefs : nil,
-            equipmentRental: bookingType == .pool ? equipmentRequest : nil,
-            createdAt: Date(),
-            updatedAt: Date()
-        )
+        let serviceQuoted = estimatedServiceAmount ?? 0
+        let amount = (estimatedServiceAmount.map { $0 + pricedGearTotal }) ?? 0
+        let requestedCard =
+            paymentMethod == .online || paymentMethod == .applePay || paymentMethod == .googlePay
+        // Card must include priced gear SKUs; refuse when rental is on-request / unscoped.
+        let wantsCardConfirm = requestedCard && amount > 0 && serviceQuoted > 0 && !rentalBlocksCard
+        if requestedCard && !wantsCardConfirm {
+            errorMessage = StripeBookingPaymentError.amountRequired.errorDescription
+            isLoading = false
+            paymentMethod = .onSite
+            return nil
+        }
 
         do {
-            let createdBooking = try await NetworkService.shared.createBooking(booking)
+            var transactionId: String? = nil
+            let resolvedMethod: Booking.Payment.PaymentMethod
+            if wantsCardConfirm {
+                if let existingPi = paidTransactionIdForRetry {
+                    // Retry after create failure — reuse confirmed PI (no second charge).
+                    transactionId = existingPi
+                } else {
+                    // Confirm with PaymentSheet first; paid status comes from webhook only.
+                    let days = max(
+                        1,
+                        Calendar.current.dateComponents([.day], from: startDate, to: endDate).day ?? 0
+                    )
+                    transactionId = try await StripeBookingPayment.confirmOnlinePayment(
+                        diveCenterId: centerId,
+                        amount: amount,
+                        currency: estimateCurrency,
+                        serviceId: serviceId,
+                        participantsCount: participantsCount,
+                        days: days,
+                        bookingDate: bookingDate,
+                        bookingDateEnd: bookingType == .openWater ? endDate : nil,
+                        needsEquipmentRental: needsEquipmentRental,
+                        needsPrivateInstructor: needsPrivateInstructor,
+                        gearItemIds: gearIdsForPi.isEmpty ? nil : gearIdsForPi
+                    )
+                    paidTransactionIdForRetry = transactionId
+                }
+                resolvedMethod = paymentMethod
+            } else {
+                resolvedMethod = .onSite
+            }
+
+            let clientRequestId = clientRequestIdForRetry ?? UUID().uuidString
+            clientRequestIdForRetry = clientRequestId
+            var booking = Booking(
+                id: UUID().uuidString,
+                userId: userId,
+                diveCenterId: centerId,
+                serviceId: serviceId,
+                diveSiteId: selectedDiveSiteId,
+                instructorId: selectedInstructorId,
+                date: bookingDate,
+                startTime: startTime,
+                participants: normalizedParticipants,
+                gearRental: gearPayload,
+                payment: Booking.Payment(
+                    method: resolvedMethod,
+                    amount: amount,
+                    currency: estimateCurrency,
+                    status: .pending,
+                    transactionId: transactionId,
+                    paidAt: nil
+                ),
+                status: .pending,
+                notes: mergedNotes,
+                bookingType: bookingType == .openWater ? .openWater : .pool,
+                requestMode: requestMode,
+                dateEnd: bookingType == .openWater ? endDate : nil,
+                sessionId: bookingType == .pool ? "\(poolDate.formatted(date: .numeric, time: .omitted))-\(poolTime)" : nil,
+                participantsCount: participantsCount,
+                instructorPreferences: bookingType == .openWater ? instructorPrefs : nil,
+                // Always bind rental required when requested (open water + pool) for server quote honesty.
+                equipmentRental: needsEquipmentRental ? equipmentRequest : nil,
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+            booking.clientRequestId = clientRequestId
+
+            var createdBooking: Booking
+            do {
+                createdBooking = try await NetworkService.shared.createBooking(booking)
+            } catch {
+                // Paid PI already succeeded — reclaim, then retry create so the
+                // orphan skeleton upgrades with real participants / gear / instructor.
+                guard wantsCardConfirm,
+                      let pi = transactionId,
+                      StripeBookingPayment.isReclaimablePaymentIntentId(pi) else {
+                    throw error
+                }
+                _ = try await NetworkService.shared.reclaimPaymentIntent(pi)
+                createdBooking = try await NetworkService.shared.createBooking(booking)
+            }
+            if wantsCardConfirm, let pi = transactionId {
+                let status = await StripeBookingPayment.pollServerPaymentStatus(
+                    bookingId: createdBooking.id,
+                    paymentIntentId: pi
+                )
+                if status == .paid {
+                    createdBooking.payment.status = .paid
+                }
+            }
+            paidTransactionIdForRetry = nil
+            clientRequestIdForRetry = nil
             let conversation = await openBookingConversation(centerId: centerId)
             isLoading = false
-            return ConfirmationResult(booking: createdBooking, chatConversation: conversation)
+            return ConfirmationResult(
+                booking: createdBooking,
+                chatConversation: conversation,
+                centerId: centerId
+            )
         } catch {
-            errorMessage = error.localizedDescription
+            let detail = NetworkError.userFacingMessage(error)
+            if paidTransactionIdForRetry != nil {
+                errorMessage = String(
+                    format: LocalizationService.shared.localizedString("paySavedFailed", table: "trips"),
+                    detail
+                )
+            } else {
+                errorMessage = detail
+            }
             isLoading = false
             return nil
         }
@@ -587,7 +855,12 @@ final class BookingWizardViewModel: ObservableObject {
     private func normalizedParticipantsPayload() -> [Booking.Participant] {
         participants.enumerated().map { index, participant in
             let trimmedName = participant.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let safeName = trimmedName.isEmpty ? "Participant \(index + 1)" : trimmedName
+            let safeName = trimmedName.isEmpty
+                ? String(
+                    format: LocalizationService.shared.localizedString("participantNumber", table: "trips"),
+                    index + 1
+                )
+                : trimmedName
             let safeEmail: String? = {
                 let raw = participant.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return raw.isEmpty ? nil : raw
@@ -604,17 +877,32 @@ final class BookingWizardViewModel: ObservableObject {
         }
     }
 
-    private func defaultGearRentalPayload() -> [Booking.GearRental] {
-        [
+    private func buildGearRentalPayload() -> [Booking.GearRental]? {
+        let gear = selectedGearItems.map { item in
             Booking.GearRental(
                 id: UUID().uuidString,
-                gearItemId: "rental-request",
-                gearName: "Rental requested",
-                size: "TBD",
-                quantity: participantsCount,
-                price: 0
+                gearItemId: item.id,
+                gearName: item.name,
+                size: item.displaySize,
+                quantity: 1,
+                price: item.pricedAmount ?? 0
             )
-        ]
+        }
+        if needsEquipmentRental {
+            return gear.isEmpty
+                ? [
+                    Booking.GearRental(
+                        id: UUID().uuidString,
+                        gearItemId: "rental-request",
+                        gearName: LocalizationService.shared.localizedString("gearRentalRequested", table: "trips"),
+                        size: "TBD",
+                        quantity: participantsCount,
+                        price: 0
+                    )
+                ]
+                : gear
+        }
+        return gear.isEmpty ? nil : gear
     }
 
     private func isoDate(_ date: Date) -> String {
@@ -623,7 +911,7 @@ final class BookingWizardViewModel: ObservableObject {
         return formatter.string(from: date)
     }
 
-    private func openBookingConversation(centerId: String) async -> ChatConversation? {
+    func openBookingConversation(centerId: String) async -> ChatConversation? {
         do {
             let conversation = try await NetworkService.shared.openChatConversation(
                 peerType: "dive_center",
@@ -640,44 +928,56 @@ final class BookingWizardViewModel: ObservableObject {
         }
     }
 
+    private func tripText(_ key: String) -> String {
+        LocalizationService.shared.localizedString(key, table: "trips")
+    }
+
     private func makeBookingIntroMessage() -> String {
-        let selectedServiceLine = selectedService?.name ?? "без конкретной услуги"
-        let estimateLine = estimatedTotalAmount.map { String(format: "%.0f %@", $0, estimateCurrency) } ?? "уточняется"
+        let selectedServiceLine = selectedService?.name ?? tripText("bookingIntroServiceUnknown")
+        let estimateLine = estimatedTotalAmount.map { String(format: "%.0f %@", $0, estimateCurrency) } ?? tripText("bookingIntroPriceTbd")
         if bookingType == .openWater {
-            let lang = preferredInstructorLanguage.isEmpty ? "не указан" : preferredInstructorLanguage
-            return """
-            Здравствуйте! Отправил заявку на дайвинг.
-            Услуга: \(selectedServiceLine).
-            Формат: поездка (\(isoDate(startDate)) - \(isoDate(endDate))).
-            Участников: \(participantsCount).
-            Язык инструктора: \(lang).
-            Пожелания: \(instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "нет" : instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines)).
-            Предварительная цена: \(estimateLine) (ручная верификация).
-            """
+            let lang = preferredInstructorLanguage.isEmpty ? tripText("bookingIntroLangUnknown") : preferredInstructorLanguage
+            let notes = instructorNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+            return String(
+                format: tripText("bookingIntroDive"),
+                selectedServiceLine,
+                isoDate(startDate),
+                isoDate(endDate),
+                participantsCount,
+                lang,
+                notes.isEmpty ? tripText("bookingIntroNone") : notes,
+                estimateLine
+            )
         }
 
-        return """
-        Здравствуйте! Отправил заявку на бассейн.
-        Услуга: \(selectedServiceLine).
-        Слот: \(isoDate(poolDate)) \(poolTime).
-        Участников: \(participantsCount).
-        Аренда: \(needsEquipmentRental ? "нужна" : "не нужна").
-        Комментарий: \(poolPreferences.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "нет" : poolPreferences.trimmingCharacters(in: .whitespacesAndNewlines)).
-        Предварительная цена: \(estimateLine) (ручная верификация).
-        """
+        let rental = needsEquipmentRental ? tripText("bookingIntroRentalYes") : tripText("bookingIntroRentalNo")
+        let comment = poolPreferences.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(
+            format: tripText("bookingIntroPool"),
+            selectedServiceLine,
+            isoDate(poolDate),
+            poolTime,
+            participantsCount,
+            rental,
+            comment.isEmpty ? tripText("bookingIntroNone") : comment,
+            estimateLine
+        )
     }
 
     func loadServicesForSelectedCenter() async {
         guard let selectedCenterId else {
             availableServices = []
             selectedServiceId = nil
+            servicesError = nil
             return
         }
         isLoadingServices = true
+        servicesError = nil
         defer { isLoadingServices = false }
         do {
             let loaded = try await NetworkService.shared.getCenterServices(diveCenterId: selectedCenterId)
             availableServices = loaded.filter { $0.isActive }
+            servicesError = nil
             if let selectedServiceId, availableServices.contains(where: { $0.id == selectedServiceId }) {
                 return
             }
@@ -685,6 +985,29 @@ final class BookingWizardViewModel: ObservableObject {
         } catch {
             availableServices = []
             selectedServiceId = nil
+            servicesError = NetworkError.userFacingMessage(error)
+        }
+    }
+
+    func loadGearForSelectedCenter() async {
+        guard let selectedCenterId else {
+            gearCatalog = []
+            selectedGearIds = []
+            gearError = nil
+            return
+        }
+        isLoadingGear = true
+        gearError = nil
+        defer { isLoadingGear = false }
+        do {
+            let list = try await NetworkService.shared.getDiveCenterRentalGear(centerId: selectedCenterId)
+            gearCatalog = list
+            selectedGearIds = selectedGearIds.filter { id in list.contains { $0.id == id } }
+            gearError = nil
+        } catch {
+            gearCatalog = []
+            selectedGearIds = []
+            gearError = NetworkError.userFacingMessage(error)
         }
     }
 }

@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { IntegrationsClient } from "./IntegrationsClient";
 
 export default function IntegrationsPage() {
   return (
-    <JsonPanel
-      title="Интеграции"
-      description="GET /admin/integrations. POST/PATCH с заголовком x-admin-confirm-dangerous-action и полем reason в теле. Секреты храните вне репозитория (vault). Право: manage:integrations."
-      apiPath="/admin/integrations"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/integrations" />
+      <IntegrationsClient />
+    </div>
   );
 }

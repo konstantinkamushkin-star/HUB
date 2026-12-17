@@ -11,6 +11,10 @@ class NotificationsRepository(private val graph: AppGraph) {
         graph.notificationsApi().markAllRead()
     }
 
+    suspend fun markRead(id: String) {
+        graph.notificationsApi().markRead(id)
+    }
+
     suspend fun delete(id: String) {
         graph.notificationsApi().delete(id)
     }

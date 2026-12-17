@@ -1,5 +1,10 @@
-/** Пока грузится клиентский модуль — видимый тёмный экран без Tailwind. */
+"use client";
+
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { panelCopy } from "@/lib/panel-copy";
+
 export default function SupportLoading() {
+  const { lang } = usePublicLocale();
   return (
     <div
       style={{
@@ -10,7 +15,7 @@ export default function SupportLoading() {
         padding: 24,
       }}
     >
-      Загрузка раздела поддержки…
+      {panelCopy(lang).loading}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 package com.divehub.app.ui.auth
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -42,13 +42,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
-import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.divehub.app.AppGraph
 import com.divehub.app.BuildConfig
 import com.divehub.app.R
 import com.divehub.app.ui.Routes
 import com.divehub.app.ui.components.AuthScaffold
 import com.divehub.app.ui.components.GoogleSignInBrandButtonLabel
+import com.divehub.app.ui.components.IosProminentButton
 import kotlinx.coroutines.launch
 
 @Composable
@@ -61,12 +61,13 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
     LaunchedEffect(state.error) {
         state.error?.let {
             snackbar.showSnackbar(it)
-            vm.clearError()
         }
     }
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) {
         val ctx = LocalContext.current
+        var username by remember { mutableStateOf("") }
+        var usernameError by remember { mutableStateOf<String?>(null) }
         var email by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
         var showPassword by remember { mutableStateOf(false) }
@@ -74,6 +75,8 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
         var showGoogleConsent by remember { mutableStateOf(false) }
         var emailError by remember { mutableStateOf<String?>(null) }
         var passwordError by remember { mutableStateOf<String?>(null) }
+        var avatarPresetUrl by remember { mutableStateOf<String?>(null) }
+        var avatarPhotoUri by remember { mutableStateOf<Uri?>(null) }
 
         val uriHandler = LocalUriHandler.current
         val legalBase = BuildConfig.LEGAL_DOCS_BASE_URL.trimEnd('/')
@@ -86,29 +89,22 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
                         email = p.email,
                         firstName = p.givenName,
                         lastName = p.familyName,
-                    ) { mustChange ->
-                        if (mustChange) {
-                            nav.navigate(Routes.ChangePassword) { launchSingleTop = true }
-                        } else {
-                            nav.navigate(Routes.Main) {
-                                popUpTo(Routes.Register) { inclusive = true }
-                            }
-                        }
+                    ) { mustChange, user ->
+                        nav.navigateAfterAuth(
+                            loginRoute = Routes.Register,
+                            mustChangePassword = mustChange,
+                            user = user,
+                        )
                     }
                 }
                 .onFailure { e ->
-                    if (e is GetCredentialCancellationException) return@onFailure
-                    scope.launch {
-                        val msg = when {
-                            e.message == "web_client_id_missing" ->
-                                graph.application.getString(R.string.auth_google_not_configured)
-                            else -> e.message ?: graph.application.getString(R.string.common_error)
-                        }
-                        snackbar.showSnackbar(msg)
-                    }
+                    val msg = googleSignInFailureMessage(graph.application, e) ?: return@onFailure
+                    scope.launch { snackbar.showSnackbar(msg) }
                 }
         }
 
+        val usernameTrim = username.trim().removePrefix("@").lowercase()
+        val usernameOk = usernameTrim.matches(Regex("^[a-z0-9_]{3,30}$"))
         val emailTrim = email.trim()
         val passTrim = password.trim()
         val emailOk = android.util.Patterns.EMAIL_ADDRESS.matcher(emailTrim).matches()
@@ -130,7 +126,9 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
             else -> stringResource(R.string.auth_password_ok)
         }
 
-        val createEnabled = consentAccepted && emailOk && passOk && !state.loading
+        var countryCode by remember { mutableStateOf("") }
+        val countryOk = countryCode.length == 2
+        val createEnabled = consentAccepted && usernameOk && emailOk && passOk && countryOk && !state.loading
 
         AuthScaffold(
             title = stringResource(R.string.auth_registration_title),
@@ -142,19 +140,34 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TextButton(
-                    onClick = { showGoogleConsent = true },
+                GoogleSignInBrandButtonLabel(
+                    title = stringResource(R.string.auth_continue_google),
                     enabled = !state.loading,
+                    onClick = {
+                        vm.clearError()
+                        showGoogleConsent = true
+                    },
+                )
+                Text(
+                    text = stringResource(R.string.auth_apple_ios_only),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    GoogleSignInBrandButtonLabel(
-                        title = stringResource(R.string.auth_continue_google),
+                )
+                state.error?.let { err ->
+                    Text(
+                        text = err,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 OAuthPersonalDataConsentSheet(
                     visible = showGoogleConsent,
-                    onAccept = { startGoogleSignIn() },
+                    onAccept = {
+                        showGoogleConsent = false
+                        startGoogleSignIn()
+                    },
                     onDismiss = { showGoogleConsent = false },
                 )
 
@@ -171,6 +184,36 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
                     )
                     HorizontalDivider(Modifier.weight(1f))
                 }
+
+                RegistrationAvatarChooser(
+                    avatarUrl = avatarPresetUrl,
+                    photoUri = avatarPhotoUri,
+                    onAvatarChange = { url, uri ->
+                        avatarPresetUrl = url
+                        avatarPhotoUri = uri
+                    },
+                    enabled = !state.loading,
+                )
+
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it.lowercase(); usernameError = null },
+                    label = { Text(stringResource(R.string.onboarding_username)) },
+                    prefix = { Text("@") },
+                    singleLine = true,
+                    isError = usernameError != null,
+                    supportingText = {
+                        Text(usernameError ?: stringResource(R.string.onboarding_username_invalid_format))
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
+                )
+
+                RegistrationCountryField(
+                    countryCode = countryCode,
+                    onCountryCodeChange = { countryCode = it },
+                    enabled = !state.loading,
+                )
 
                 OutlinedTextField(
                     value = email,
@@ -246,34 +289,50 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
                 if (state.loading) {
                     CircularProgressIndicator()
                 } else {
-                    Button(
+                    IosProminentButton(
+                        text = stringResource(R.string.auth_create_account),
                         onClick = {
+                            usernameError = null
                             emailError = null
                             passwordError = null
+                            if (!usernameOk) {
+                                usernameError = ctx.getString(R.string.onboarding_username_invalid_format)
+                                return@IosProminentButton
+                            }
                             if (!android.util.Patterns.EMAIL_ADDRESS.matcher(emailTrim).matches()) {
                                 emailError = ctx.getString(R.string.auth_err_valid_email)
-                                return@Button
+                                return@IosProminentButton
                             }
                             if (passTrim.length < 8) {
                                 passwordError = ctx.getString(R.string.auth_err_password_short)
-                                return@Button
+                                return@IosProminentButton
                             }
                             if (!passHasLetter || !passHasDigit) {
                                 passwordError = ctx.getString(R.string.auth_err_password_letter_digit)
-                                return@Button
+                                return@IosProminentButton
                             }
-                            if (!consentAccepted) return@Button
-                            vm.register(emailTrim, passTrim, consentAccepted) {
-                                nav.navigate(Routes.ProfileOnboarding) {
-                                    popUpTo(Routes.Register) { inclusive = true }
-                                }
+                            if (!consentAccepted) return@IosProminentButton
+                            if (!countryOk) return@IosProminentButton
+                            vm.register(
+                                email = emailTrim,
+                                password = passTrim,
+                                username = usernameTrim,
+                                countryCode = countryCode,
+                                personalDataConsent = consentAccepted,
+                                appContext = ctx.applicationContext,
+                                avatarPresetUrl = avatarPresetUrl,
+                                avatarPhoto = avatarPhotoUri,
+                            ) { user ->
+                                nav.navigateAfterAuth(
+                                    loginRoute = Routes.Register,
+                                    mustChangePassword = false,
+                                    user = user,
+                                )
                             }
                         },
                         enabled = createEnabled,
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
-                    ) {
-                        Text(stringResource(R.string.auth_create_account))
-                    }
+                    )
                 }
 
                 Row(
@@ -288,6 +347,32 @@ fun RegisterRoute(nav: NavHostController, graph: AppGraph) {
                 }
                 Spacer(Modifier.height(8.dp))
             }
+
+            OAuthLinkConfirmDialog(
+                state = state,
+                vm = vm,
+                onLinked = { mustChange, user ->
+                    nav.navigateAfterAuth(
+                        loginRoute = Routes.Register,
+                        mustChangePassword = mustChange,
+                        user = user,
+                    )
+                },
+                onCodeSentMessage = { snackbar.showSnackbar(it) },
+            )
+
+            OAuthSignupDialog(
+                graph = graph,
+                state = state,
+                vm = vm,
+                onCreated = { mustChange, user ->
+                    nav.navigateAfterAuth(
+                        loginRoute = Routes.Register,
+                        mustChangePassword = mustChange,
+                        user = user,
+                    )
+                },
+            )
         }
     }
 }

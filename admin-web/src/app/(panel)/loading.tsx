@@ -1,4 +1,10 @@
-export default function PanelLoading() {
+"use client";
+
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { panelCopy } from "@/lib/panel-copy";
+
+export default function PanelRouteLoading() {
+  const { lang } = usePublicLocale();
   return (
     <div
       className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400"
@@ -9,7 +15,7 @@ export default function PanelLoading() {
         fontFamily: "system-ui, sans-serif",
       }}
     >
-      Загрузка панели…
+      {panelCopy(lang).loading}
     </div>
   );
 }

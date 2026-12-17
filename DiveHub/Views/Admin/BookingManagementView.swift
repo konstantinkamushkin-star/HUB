@@ -8,10 +8,14 @@
 import SwiftUI
 
 struct BookingManagementView: View {
+    /// Optional deep-link focus (`divehub://admin_bookings?bookingId=`).
+    var initialBookingId: String? = nil
+
     @StateObject private var viewModel = AdminViewModel()
     @StateObject private var localizationService = LocalizationService.shared
     @State private var selectedStatus: String = "all"
     @State private var selectedBooking: Booking?
+    @State private var didApplyInitialFocus = false
     
     var filteredBookings: [Booking] {
         if selectedStatus == "all" {
@@ -29,8 +33,8 @@ struct BookingManagementView: View {
                 Section {
                     Picker(localizationService.localizedString("filterByStatus", table: "admin"), selection: $selectedStatus) {
                         Text(localizationService.localizedString("all", table: "common")).tag("all")
-                        ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled], id: \.self) { status in
-                            Text(status.rawValue.capitalized).tag(status.rawValue)
+                        ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled, .refunded, .needsReview], id: \.self) { status in
+                            Text(status.displayName).tag(status.rawValue)
                         }
                     }
                 }
@@ -51,6 +55,13 @@ struct BookingManagementView: View {
         }
         .task {
             await viewModel.loadBookings()
+            if !didApplyInitialFocus,
+               let focusId = initialBookingId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !focusId.isEmpty,
+               let match = viewModel.bookings.first(where: { $0.id == focusId }) {
+                selectedBooking = match
+                didApplyInitialFocus = true
+            }
         }
     }
 }
@@ -69,8 +80,27 @@ struct BookingRowView: View {
                     Text(formatParticipantsCount(booking.participants.count))
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    if !booking.serviceId.isEmpty {
-                        Text("\("ui_label_service".localized): \(booking.serviceId)")
+                    if let centerTitle = booking.diveCenterName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !centerTitle.isEmpty {
+                        Text("\("ui_label_center".localized): \(centerTitle)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    if let serviceTitle = booking.serviceName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !serviceTitle.isEmpty {
+                        Text("\("ui_label_service".localized): \(serviceTitle)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    if let siteTitle = booking.diveSiteName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !siteTitle.isEmpty {
+                        Text("\(LocalizationService.shared.localizedString("diveSite", table: "logbook")): \(siteTitle)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    if let instructorTitle = booking.instructorName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !instructorTitle.isEmpty {
+                        Text("\(LocalizationService.shared.localizedString("instructor", table: "inventory")): \(instructorTitle)")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -105,7 +135,8 @@ struct BookingRowView: View {
     }
     
     private func formatPrice(_ amount: Double) -> String {
-        return String(format: "$%.2f", amount)
+        let code = booking.payment.currency.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(format: "%.2f %@", amount, code.isEmpty ? "USD" : code)
     }
     
     private func getColorForStatus(_ status: Booking.BookingStatus) -> Color {
@@ -122,6 +153,8 @@ struct BookingRowView: View {
             return Color.red
         case .refunded:
             return Color.gray
+        case .needsReview:
+            return Color.orange
         }
     }
 
@@ -140,6 +173,8 @@ struct BookingRowView: View {
             return l.localizedString("bookingStatusCancelled", table: "admin")
         case .refunded:
             return l.localizedString("bookingStatusRefunded", table: "admin")
+        case .needsReview:
+            return l.localizedString("bookingStatusNeedsReview", table: "admin")
         }
     }
 }
@@ -151,29 +186,104 @@ struct BookingDetailView: View {
     @State private var finalPriceInput = ""
     @State private var finalCurrencyInput = "USD"
     @State private var manualNoteInput = ""
+    @State private var actionError: String?
+    @State private var actionInProgress = false
+
+    private var adminCurrencyChoices: [String] {
+        let known = ["USD", "EUR", "RUB"]
+        let current = finalCurrencyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if current.isEmpty || known.contains(current) { return known }
+        return known + [current]
+    }
     
     var body: some View {
         NavigationView {
             Form {
+                if let actionError, !actionError.isEmpty {
+                    Section {
+                        Text(actionError)
+                            .foregroundColor(.red)
+                            .font(.subheadline)
+                    }
+                }
                 Section(header: Text(LocalizationService.shared.localizedString("bookingDetails", table: "admin"))) {
                     AdminDetailRow(
                         label: LocalizationService.shared.localizedString("date", table: "admin"),
                         value: formatDateOnly(booking.date)
                     )
+                    if let end = booking.dateEnd, !Calendar.current.isDate(end, inSameDayAs: booking.date) {
+                        AdminDetailRow(
+                            label: LocalizationService.shared.localizedString("endDate", table: "trips"),
+                            value: formatDateOnly(end)
+                        )
+                    }
                     AdminDetailRow(
                         label: LocalizationService.shared.localizedString("time", table: "admin"),
                         value: booking.startTime
                     )
+                    if let siteTitle = booking.diveSiteName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !siteTitle.isEmpty {
+                        AdminDetailRow(
+                            label: LocalizationService.shared.localizedString("diveSite", table: "logbook"),
+                            value: siteTitle
+                        )
+                    }
+                    if let instructorTitle = booking.instructorName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !instructorTitle.isEmpty {
+                        AdminDetailRow(
+                            label: LocalizationService.shared.localizedString("instructor", table: "inventory"),
+                            value: instructorTitle
+                        )
+                    }
                     AdminDetailRow(
                         label: LocalizationService.shared.localizedString("status", table: "admin"),
-                        value: booking.status.rawValue.capitalized
+                        value: booking.status.displayName
                     )
                     AdminDetailRow(
                         label: LocalizationService.shared.localizedString("amount", table: "admin"),
                         value: formatPrice(booking.payment.amount)
                     )
+                    if let language = booking.instructorPreferences?.language?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !language.isEmpty {
+                        AdminDetailRow(
+                            label: LocalizationService.shared.localizedString("instructorLanguage", table: "trips"),
+                            value: Booking.localizedInstructorLanguage(language)
+                        )
+                    }
+                    if booking.instructorPreferences?.privateInstructor == true {
+                        Text("ui_booking_needs_private_instructor".localized)
+                    }
+                    if let instructorNotes = booking.instructorPreferences?.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !instructorNotes.isEmpty {
+                        AdminDetailRow(
+                            label: LocalizationService.shared.localizedString("notes", table: "trips"),
+                            value: instructorNotes
+                        )
+                    }
+                    if let guestNotes = booking.guestVisibleNotes {
+                        AdminDetailRow(
+                            label: LocalizationService.shared.localizedString("notes", table: "trips"),
+                            value: guestNotes
+                        )
+                    }
                 }
                 
+                if booking.equipmentRental?.required == true && (booking.gearRental?.isEmpty != false) {
+                    Section(header: Text(LocalizationService.shared.localizedString("gearRentalRequested", table: "trips"))) {
+                        Text(LocalizationService.shared.localizedString("gearRentalRequested", table: "trips"))
+                    }
+                }
+
+                if let gear = booking.gearRental, !gear.isEmpty {
+                    Section(header: Text(LocalizationService.shared.localizedString("gearRentalRequested", table: "trips"))) {
+                        ForEach(gear) { item in
+                            let trimmed = item.gearName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let label = trimmed.isEmpty ? item.gearItemId : trimmed
+                            Text(item.quantity > 1 ? "\(label) × \(item.quantity)" : label)
+                        }
+                    }
+                }
+
                 Section(header: Text(LocalizationService.shared.localizedString("participants", table: "admin"))) {
                     ForEach(booking.participants) { participant in
                         ParticipantRowView(participant: participant)
@@ -183,7 +293,7 @@ struct BookingDetailView: View {
                 Section(header: Text(LocalizationService.shared.localizedString("actions", table: "admin"))) {
                     if booking.status == .pending {
                         ActionButton(
-                            title: "Send quote (manual verification)",
+                            title: LocalizationService.shared.localizedString("sendQuoteManual", table: "admin"),
                             action: {
                                 handleQuote()
                             }
@@ -203,7 +313,7 @@ struct BookingDetailView: View {
                         )
                     } else if booking.status == .quoted {
                         ActionButton(
-                            title: "Confirm final price",
+                            title: LocalizationService.shared.localizedString("confirmFinalPrice", table: "admin"),
                             action: {
                                 handleConfirm()
                             }
@@ -221,8 +331,14 @@ struct BookingDetailView: View {
                 Section(header: Text("ui_admin_manual_price_verification".localized)) {
                     TextField("ui_admin_final_amount".localized, text: $finalPriceInput)
                         .keyboardType(.decimalPad)
-                    TextField("ui_admin_currency".localized, text: $finalCurrencyInput)
-                        .textInputAutocapitalization(.characters)
+                    Picker("ui_admin_currency".localized, selection: Binding(
+                        get: { finalCurrencyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() },
+                        set: { finalCurrencyInput = $0 }
+                    )) {
+                        ForEach(adminCurrencyChoices, id: \.self) { code in
+                            Text(code).tag(code)
+                        }
+                    }
                     TextField("ui_admin_note_for_diver_optional".localized, text: $manualNoteInput, axis: .vertical)
                         .lineLimit(2...4)
                     Text("ui_admin_if_amount_is_empty_status_change_will_not_overwrite_curr".localized)
@@ -254,46 +370,42 @@ struct BookingDetailView: View {
     }
     
     private func formatPrice(_ amount: Double) -> String {
-        return String(format: "$%.2f", amount)
+        let code = booking.payment.currency.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(format: "%.2f %@", amount, code.isEmpty ? "USD" : code)
     }
     
     private func handleConfirm() {
-        Task {
-            let amount = parseAmount(finalPriceInput)
-            let currency = finalCurrencyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let note = manualNoteInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? await viewModel.updateBookingStatus(
-                booking.id,
-                status: .confirmed,
-                finalPriceAmount: amount,
-                finalPriceCurrency: currency.isEmpty ? nil : currency,
-                manualVerificationNote: note.isEmpty ? nil : note
-            )
-            dismiss()
-        }
+        Task { await performStatusUpdate(.confirmed) }
     }
     
     private func handleQuote() {
-        Task {
-            let amount = parseAmount(finalPriceInput)
-            let currency = finalCurrencyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let note = manualNoteInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? await viewModel.updateBookingStatus(
-                booking.id,
-                status: .quoted,
-                finalPriceAmount: amount,
-                finalPriceCurrency: currency.isEmpty ? nil : currency,
-                manualVerificationNote: note.isEmpty ? nil : note
-            )
-            dismiss()
-        }
+        Task { await performStatusUpdate(.quoted) }
     }
 
     private func handleCancel() {
-        Task {
-            try? await viewModel.updateBookingStatus(booking.id, status: .cancelled)
+        Task { await performStatusUpdate(.cancelled) }
+    }
+
+    private func performStatusUpdate(_ status: Booking.BookingStatus) async {
+        guard !actionInProgress else { return }
+        actionInProgress = true
+        actionError = nil
+        do {
+            let amount = parseAmount(finalPriceInput)
+            let currency = finalCurrencyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let note = manualNoteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            try await viewModel.updateBookingStatus(
+                booking.id,
+                status: status,
+                finalPriceAmount: status == .cancelled ? nil : amount,
+                finalPriceCurrency: status == .cancelled || currency.isEmpty ? nil : currency,
+                manualVerificationNote: status == .cancelled || note.isEmpty ? nil : note
+            )
             dismiss()
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
         }
+        actionInProgress = false
     }
 
     private func parseAmount(_ raw: String) -> Double? {
@@ -325,6 +437,18 @@ struct ParticipantRowView: View {
                 .font(.headline)
             if let email = participant.email {
                 Text(email)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if let phone = participant.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !phone.isEmpty {
+                Text(phone)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if let cert = participant.certificationLevel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cert.isEmpty {
+                Text(cert)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

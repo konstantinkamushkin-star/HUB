@@ -5,16 +5,12 @@ import android.util.Base64
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +32,6 @@ import com.divehub.app.R
 import java.io.ByteArrayOutputStream
 
 /** iOS parity: `SimpleSignaturePadView` — draw signature, export PNG base64. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SignaturePadSheet(
     visible: Boolean,
@@ -48,72 +43,60 @@ fun SignaturePadSheet(
     val strokes = remember { mutableStateListOf<List<Offset>>() }
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
+    IosFormSheetScaffold(
+        title = stringResource(R.string.inventory_signature_title),
+        onDismiss = onDismiss,
+        cancelLabel = stringResource(R.string.common_cancel),
+        onCancel = onDismiss,
+        doneLabel = stringResource(R.string.common_ok),
+        onDone = {
+            val b64 = encodeStrokesToPngBase64(strokes)
+            if (!b64.isNullOrBlank()) {
+                onConfirm(b64)
+                onDismiss()
+            }
+        },
+    ) {
+        Canvas(
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-        ) {
-            Text(
-                stringResource(R.string.inventory_signature_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp)
-                    .padding(top = 12.dp)
-                    .background(Color.White, RoundedCornerShape(12.dp))
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = { offset ->
-                                current = listOf(offset)
-                                strokes.add(current)
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                current = current + change.position
-                                if (strokes.isNotEmpty()) {
-                                    strokes[strokes.lastIndex] = current
-                                }
-                            },
-                            onDragEnd = { current = emptyList() },
-                        )
-                    },
-            ) {
-                val strokeStyle = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                strokes.forEach { points ->
-                    if (points.size < 2) return@forEach
-                    val path = Path().apply {
-                        moveTo(points.first().x, points.first().y)
-                        points.drop(1).forEach { p -> lineTo(p.x, p.y) }
-                    }
-                    drawPath(path, color = Color.Black, style = strokeStyle)
-                }
-            }
-            OutlinedButton(
-                onClick = { strokes.clear() },
-                modifier = Modifier.padding(top = 8.dp),
-            ) {
-                Text(stringResource(R.string.inventory_signature_clear))
-            }
-            Button(
-                onClick = {
-                    val b64 = encodeStrokesToPngBase64(strokes)
-                    if (!b64.isNullOrBlank()) {
-                        onConfirm(b64)
-                        onDismiss()
-                    }
+                .height(180.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .background(Color.White, RoundedCornerShape(12.dp))
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            current = listOf(offset)
+                            strokes.add(current)
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            current = current + change.position
+                            if (strokes.isNotEmpty()) {
+                                strokes[strokes.lastIndex] = current
+                            }
+                        },
+                        onDragEnd = { current = emptyList() },
+                    )
                 },
-                enabled = strokes.isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-            ) {
-                Text(stringResource(R.string.common_ok))
+        ) {
+            val strokeStyle = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            strokes.forEach { points ->
+                if (points.size < 2) return@forEach
+                val path = Path().apply {
+                    moveTo(points.first().x, points.first().y)
+                    points.drop(1).forEach { p -> lineTo(p.x, p.y) }
+                }
+                drawPath(path, color = Color.Black, style = strokeStyle)
             }
         }
+        IosBorderedButton(
+            onClick = { strokes.clear() },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(stringResource(R.string.inventory_signature_clear))
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.size(16.dp))
     }
 }
 

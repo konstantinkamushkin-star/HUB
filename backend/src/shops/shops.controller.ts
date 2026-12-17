@@ -235,16 +235,23 @@ export class ShopsController {
 
   @Post()
   @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
   async create(
     @Body() createDto: CreateShopDto,
-    @Request() req,
+    @Request() req: { user: { sub: string; role?: string } },
   ): Promise<{
     success: boolean;
     data: ShopListItemDto;
   }> {
     try {
-      const shop = await this.shopsService.create(createDto, req.user.id);
+      // JWT validate sets `sub`, not `id` — bind ownership correctly.
+      // Role gates is_active/verification (non-staff → pending + inactive).
+      const shop = await this.shopsService.create(
+        createDto,
+        req.user.sub,
+        req.user.role,
+      );
       const shopDto = await this.shopsService.findOne(shop.id);
       return {
         success: true,
@@ -258,17 +265,23 @@ export class ShopsController {
 
   @Put(':id')
   @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   async update(
     @Param('id') id: string,
     @Body() updateDto: UpdateShopDto,
-    @Request() req,
+    @Request() req: { user: { sub: string; role?: string } },
   ): Promise<{
     success: boolean;
     data: ShopListItemDto;
   }> {
     try {
-      await this.shopsService.update(id, updateDto);
+      await this.shopsService.update(
+        id,
+        updateDto,
+        req.user.sub,
+        req.user.role,
+      );
       const shop = await this.shopsService.findOne(id);
       return {
         success: true,
@@ -282,13 +295,17 @@ export class ShopsController {
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  async remove(@Param('id') id: string, @Request() req): Promise<{
+  async remove(
+    @Param('id') id: string,
+    @Request() req: { user: { sub: string; role?: string } },
+  ): Promise<{
     success: boolean;
     message: string;
   }> {
     try {
-      await this.shopsService.update(id, { isActive: false });
+      await this.shopsService.softDelete(id, req.user.sub, req.user.role);
       return {
         success: true,
         message: 'Shop deleted successfully',

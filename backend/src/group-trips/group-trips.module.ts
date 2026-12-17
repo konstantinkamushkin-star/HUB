@@ -7,6 +7,8 @@ import { GroupTripsController } from './group-trips.controller';
 import { ChatModule } from '../chat/chat.module';
 import { FriendsModule } from '../friends/friends.module';
 import { AuthModule } from '../auth/auth.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { PushModule } from '../push/push.module';
 import { User } from '../users/entities/user.entity';
 
 @Module({
@@ -15,6 +17,8 @@ import { User } from '../users/entities/user.entity';
     ChatModule,
     FriendsModule,
     AuthModule,
+    NotificationsModule,
+    PushModule,
   ],
   controllers: [GroupTripsController],
   providers: [GroupTripsService],

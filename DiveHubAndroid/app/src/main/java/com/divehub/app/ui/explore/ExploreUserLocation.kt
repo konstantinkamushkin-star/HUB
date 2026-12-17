@@ -10,12 +10,14 @@ import android.os.Build
 import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import com.divehub.app.diveHubApp
 
 fun hasExploreLocationPermission(context: Context): Boolean {
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -33,13 +35,16 @@ fun getLastKnownLocationForExplore(context: Context): Pair<Double, Double>? {
 
 /**
  * Непрерывные обновления положения (как CLLocationManager на iOS) для списка/карты «Исследовать».
+ * [permissionRevision] — bump after a runtime permission grant so the fix restarts.
  */
 @Composable
-fun rememberUserLatLngForMap(): Pair<Double, Double>? {
+fun rememberUserLatLngForMap(permissionRevision: Int = 0): Pair<Double, Double>? {
     val context = LocalContext.current
     val granted = hasExploreLocationPermission(context)
-    var state by remember(granted) { mutableStateOf(if (granted) getLastKnownLocationForExplore(context) else null) }
-    DisposableEffect(context, granted) {
+    var state by remember(granted, permissionRevision) {
+        mutableStateOf(if (granted) getLastKnownLocationForExplore(context) else null)
+    }
+    DisposableEffect(context, granted, permissionRevision) {
         if (!granted) {
             state = null
             return@DisposableEffect onDispose { }
@@ -73,6 +78,16 @@ fun rememberUserLatLngForMap(): Pair<Double, Double>? {
         }
         onDispose {
             runCatching { lm.removeUpdates(listener) }
+        }
+    }
+    LaunchedEffect(state) {
+        val pair = state ?: return@LaunchedEffect
+        runCatching {
+            context.diveHubApp().graph.locationSharingSync.recordAndSyncIfEnabled(
+                pair.first,
+                pair.second,
+                null,
+            )
         }
     }
     return state

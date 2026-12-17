@@ -31,6 +31,23 @@ export function formatPartnerRegistrationApiError(
   }
 
   if (
+    lower.includes("registration session") ||
+    lower.includes("registrationsessiontoken") ||
+    lower.includes("session token") ||
+    lower.includes("otp") ||
+    lower.includes("verification code")
+  ) {
+    if (
+      lower.includes("invalid") ||
+      lower.includes("expired") ||
+      lower.includes("required") ||
+      lower.includes("not verified")
+    ) {
+      return "Подтвердите email кодом из письма и отправьте заявку снова.";
+    }
+  }
+
+  if (
     lower.includes("must be an email") ||
     lower.includes("isemail") ||
     (lower.includes("email") && lower.includes("invalid"))

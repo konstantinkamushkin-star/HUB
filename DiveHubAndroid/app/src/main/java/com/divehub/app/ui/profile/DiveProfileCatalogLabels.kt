@@ -1,5 +1,7 @@
 package com.divehub.app.ui.profile
 
+import android.content.Context
+import com.divehub.app.R
 import java.util.Locale
 
 /**
@@ -53,6 +55,68 @@ object DiveProfileCatalog {
 
 object DiveProfileCatalogLabels {
     fun certificationLevelLabel(code: String): String = englishCatalogValue(code)
+
+    /** Trip minimum-cert values are official names; show the translated catalog label. */
+    fun tripCertificationLabel(context: Context, raw: String): String {
+        val code = when (raw.trim().lowercase(Locale.ROOT)) {
+            "open water", "open_water", "ow" -> "OPEN_WATER"
+            "advanced open water", "advanced_open_water", "aow" -> "ADVANCED_OPEN_WATER"
+            "rescue diver", "rescue", "rescue_diver" -> "RESCUE"
+            "divemaster", "dive master", "dive_master" -> "DIVEMASTER"
+            else -> raw.trim()
+        }
+        return localizedCatalogLabel(context, code)
+    }
+
+    fun localizedCatalogLabel(context: Context, code: String): String {
+        val res = catalogStringRes(code) ?: return englishCatalogValue(code)
+        return context.getString(res)
+    }
+
+    fun catalogStringRes(code: String): Int? = when (code.trim()) {
+        "TRY_SCUBA" -> R.string.onboarding_opt_try_scuba
+        "OPEN_WATER" -> R.string.onboarding_opt_open_water
+        "ADVANCED_OPEN_WATER" -> R.string.onboarding_opt_advanced_open_water
+        "RESCUE" -> R.string.onboarding_opt_rescue
+        "DIVEMASTER" -> R.string.onboarding_opt_divemaster
+        "INSTRUCTOR" -> R.string.onboarding_opt_instructor
+        "NITROX" -> R.string.onboarding_opt_nitrox
+        "ADVANCED_NITROX" -> R.string.onboarding_opt_advanced_nitrox
+        "DECO_PROCEDURES" -> R.string.onboarding_opt_deco_procedures
+        "EXTENDED_RANGE" -> R.string.onboarding_opt_extended_range
+        "TRIMIX" -> R.string.onboarding_opt_trimix
+        "ADVANCED_TRIMIX" -> R.string.onboarding_opt_advanced_trimix
+        "DEEP_TRIMIX" -> R.string.onboarding_opt_deep_trimix
+        "TECHNICAL" -> R.string.onboarding_opt_technical
+        "FREEDIVER" -> R.string.onboarding_opt_freediver
+        "NONE_YET" -> R.string.onboarding_opt_none_yet
+        "OTHER" -> R.string.onboarding_catalog_other
+        "0" -> R.string.onboarding_opt_range_0
+        "1_10" -> R.string.onboarding_opt_range_1_10
+        "11_25" -> R.string.onboarding_opt_range_11_25
+        "26_50" -> R.string.onboarding_opt_range_26_50
+        "51_100" -> R.string.onboarding_opt_range_51_100
+        "100_PLUS" -> R.string.onboarding_opt_range_100_plus
+        "WRECK" -> R.string.onboarding_interest_wreck
+        "DRIFT" -> R.string.onboarding_interest_drift
+        "NIGHT" -> R.string.onboarding_interest_night
+        "CAVE" -> R.string.onboarding_interest_cave
+        "PHOTOGRAPHY" -> R.string.onboarding_interest_photography
+        "VIDEOGRAPHY" -> R.string.onboarding_interest_videography
+        "MACRO" -> R.string.onboarding_interest_macro
+        "BIG_ANIMALS" -> R.string.onboarding_interest_big_animals
+        "FREEDIVING" -> R.string.onboarding_interest_freediving
+        "COLD_WATER" -> R.string.onboarding_interest_cold_water
+        "CORAL_REEFS" -> R.string.onboarding_interest_coral_reefs
+        "BCD" -> R.string.onboarding_equip_bcd
+        "REGULATOR" -> R.string.onboarding_equip_regulator
+        "COMPUTER" -> R.string.onboarding_equip_computer
+        "MASK_FINS_SNORKEL" -> R.string.onboarding_equip_mask_fins_snorkel
+        "WETSUIT_DRY_SUIT" -> R.string.onboarding_equip_wetsuit_dry_suit
+        "TORCH" -> R.string.onboarding_equip_torch
+        "CAMERA" -> R.string.onboarding_equip_camera
+        else -> null
+    }
 
     fun englishCatalogValue(code: String): String {
         val c = code.trim()

@@ -6,10 +6,12 @@ import androidx.lifecycle.viewModelScope
 import android.content.Context
 import android.net.Uri
 import com.divehub.app.AppGraph
+import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.FeedRepository
 import com.divehub.app.data.remote.dto.DiveLogDto
 import com.divehub.app.data.remote.dto.FeedCommentDto
 import com.divehub.app.data.remote.dto.FeedPostDto
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +26,8 @@ data class FeedUiState(
     val error: String? = null,
     /** Resolves relative `/api/media/…` paths for Coil (matches TokenStore base URL). */
     val imageApiRoot: String = "",
+    /** Current user id for showing delete on own posts. */
+    val meId: String? = null,
 )
 
 class FeedViewModel(
@@ -41,14 +45,34 @@ class FeedViewModel(
     val diveLogsLoading: StateFlow<Boolean> = _diveLogsLoading.asStateFlow()
     private val _diveLogsLoadError = MutableStateFlow<String?>(null)
     val diveLogsLoadError: StateFlow<String?> = _diveLogsLoadError.asStateFlow()
+    private val _creatingPost = MutableStateFlow(false)
+    val creatingPost: StateFlow<Boolean> = _creatingPost.asStateFlow()
+    private val _createPostError = MutableStateFlow<String?>(null)
+    val createPostError: StateFlow<String?> = _createPostError.asStateFlow()
+    private val likeJobs = mutableMapOf<String, Job>()
+    private val _commentError = MutableStateFlow<String?>(null)
+    val commentError: StateFlow<String?> = _commentError.asStateFlow()
 
     init { refresh() }
+
+    fun clearCreatePostError() {
+        _createPostError.value = null
+    }
+
+    fun clearCommentError() {
+        _commentError.value = null
+    }
 
     fun refresh() {
         viewModelScope.launch {
             val imgRoot = graph.tokenStore.getRootBaseUrl()
+            val meId = runCatching {
+                graph.tokenStore.getUserJson()?.let {
+                    graph.gson.fromJson(it, com.divehub.app.data.remote.dto.UserDto::class.java).id
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
             val prev = _state.value
-            _state.value = prev.copy(loading = true, error = null, imageApiRoot = imgRoot)
+            _state.value = prev.copy(loading = true, error = null, imageApiRoot = imgRoot, meId = meId ?: prev.meId)
             runCatching { repo.list(cursor = null) }
                 .onSuccess { res ->
                     _state.value = _state.value.copy(
@@ -58,13 +82,15 @@ class FeedViewModel(
                         hasMore = res.hasMore,
                         cursor = res.nextCursor,
                         imageApiRoot = imgRoot,
+                        meId = meId ?: _state.value.meId,
                     )
                 }
                 .onFailure { e ->
                     _state.value = prev.copy(
                         loading = false,
-                        error = e.message ?: "Feed load error",
+                        error = AuthRepository(graph).parseErrorMessage(e),
                         imageApiRoot = imgRoot,
+                        meId = meId ?: prev.meId,
                     )
                 }
         }
@@ -84,8 +110,11 @@ class FeedViewModel(
                         cursor = res.nextCursor,
                     )
                 }
-                .onFailure {
-                    _state.value = _state.value.copy(loadingMore = false)
+                .onFailure { e ->
+                    _state.value = _state.value.copy(
+                        loadingMore = false,
+                        error = AuthRepository(graph).parseErrorMessage(e),
+                    )
                 }
         }
     }
@@ -99,7 +128,10 @@ class FeedViewModel(
         onDone: () -> Unit,
     ) {
         if (text.isBlank() && photoUris.isEmpty() && videoUris.isEmpty() && diveLogId.isNullOrBlank()) return
+        if (_creatingPost.value) return
         viewModelScope.launch {
+            _creatingPost.value = true
+            _createPostError.value = null
             runCatching {
                 val uploadedPhotos = photoUris.map { repo.uploadMedia(context, it) }
                 val uploadedVideos = videoUris.map { repo.uploadMedia(context, it) }
@@ -118,8 +150,13 @@ class FeedViewModel(
                 )
             }
                 .onSuccess {
+                    _creatingPost.value = false
                     refresh()
                     onDone()
+                }
+                .onFailure { e ->
+                    _creatingPost.value = false
+                    _createPostError.value = AuthRepository(graph).parseErrorMessage(e)
                 }
         }
     }
@@ -134,40 +171,76 @@ class FeedViewModel(
                 }
                 .onFailure { e ->
                     _diveLogs.value = emptyList()
-                    _diveLogsLoadError.value = e.message?.takeIf { it.isNotBlank() } ?: "Load failed"
+                    _diveLogsLoadError.value = AuthRepository(graph).parseErrorMessage(e)
                 }
             _diveLogsLoading.value = false
         }
     }
 
     fun toggleLike(postId: String) {
-        val old = _state.value.posts
+        if (likeJobs[postId]?.isActive == true) return
+        val previous = _state.value.posts.firstOrNull { it.id == postId } ?: return
         _state.value = _state.value.copy(
-            posts = old.map {
+            posts = _state.value.posts.map {
                 if (it.id == postId) {
                     if (it.isLiked) it.copy(isLiked = false, likes = (it.likes - 1).coerceAtLeast(0))
                     else it.copy(isLiked = true, likes = it.likes + 1)
                 } else it
             },
         )
+        likeJobs[postId] = viewModelScope.launch {
+            runCatching { repo.toggleLike(postId) }
+                .onSuccess { updated ->
+                    _state.value = _state.value.copy(
+                        posts = _state.value.posts.map { if (it.id == postId) updated else it },
+                    )
+                }
+                .onFailure { e ->
+                    _state.value = _state.value.copy(
+                        posts = _state.value.posts.map { if (it.id == postId) previous else it },
+                        error = AuthRepository(graph).parseErrorMessage(e),
+                    )
+                }
+        }
+    }
+
+    fun deletePost(postId: String) {
+        val old = _state.value.posts
+        _state.value = _state.value.copy(posts = old.filterNot { it.id == postId })
         viewModelScope.launch {
-            runCatching { repo.toggleLike(postId) }.onFailure {
-                _state.value = _state.value.copy(posts = old)
+            runCatching { repo.deletePost(postId) }.onFailure { e ->
+                _state.value = _state.value.copy(
+                    posts = old,
+                    error = AuthRepository(graph).parseErrorMessage(e),
+                )
             }
         }
     }
 
     fun loadComments(postId: String) {
         viewModelScope.launch {
-            _comments.value = runCatching { repo.comments(postId) }.getOrDefault(emptyList())
+            _commentError.value = null
+            runCatching { repo.comments(postId) }
+                .onSuccess { _comments.value = it }
+                .onFailure { e ->
+                    _comments.value = emptyList()
+                    _commentError.value = AuthRepository(graph).parseErrorMessage(e)
+                }
         }
     }
 
-    fun addComment(postId: String, text: String) {
+    fun addComment(postId: String, text: String, onSuccess: () -> Unit = {}) {
         if (text.isBlank()) return
         viewModelScope.launch {
+            _commentError.value = null
             runCatching { repo.addComment(postId, text.trim()) }
-            loadComments(postId)
+                .onSuccess {
+                    loadComments(postId)
+                    onSuccess()
+                }
+                .onFailure { e ->
+                    _commentError.value = AuthRepository(graph).parseErrorMessage(e)
+                }
         }
     }
 

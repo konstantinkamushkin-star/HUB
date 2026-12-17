@@ -1,0 +1,19 @@
+{
+  "phoneWidth": 960,
+  "phoneHeight": 1960,
+  "screenInsetX": 42,
+  "screenInsetY": 42,
+  "screenCornerRadius": 55,
+  "bezelColor": [14, 16, 20],
+  "placement": {
+    "centerX": 0.50,
+    "centerY": 0.38,
+    "scale": 0.90,
+    "rotationDeg": -14
+  },
+  "headline": {
+    "padBottom": 100,
+    "padX": 48,
+    "titleSize": 78
+  }
+}

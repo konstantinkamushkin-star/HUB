@@ -20,8 +20,14 @@ export class AdminComplianceController {
   @Get('requests')
   @ApiOperation({ summary: 'List legal/compliance requests' })
   @RequirePermissions(Permission.MANAGE_USERS)
-  list(@Query('limit') limit?: string) {
-    return this.complianceService.list(limit ? Number(limit) : undefined);
+  list(
+    @Query('limit') limit?: string,
+    @Req() req?: { user?: { role?: string } },
+  ) {
+    return this.complianceService.list(
+      limit ? Number(limit) : undefined,
+      req?.user?.role,
+    );
   }
 
   @Post('requests')
@@ -59,6 +65,7 @@ export class AdminComplianceController {
   ) {
     return this.complianceService.update(id, dto, {
       adminId: req.user?.sub,
+      actorRole: req.user?.role,
       userAgent: userAgent ?? null,
       correlationId: correlationId ?? null,
       ip: forwardedFor ?? null,

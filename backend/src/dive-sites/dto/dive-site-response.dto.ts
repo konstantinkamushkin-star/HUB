@@ -13,6 +13,7 @@ export class DiveSiteListItemDto {
   country?: string;
   region?: string;
   thumbnail_url?: string;
+  photo_urls?: string[];
 }
 
 export class PaginationInfoDto {

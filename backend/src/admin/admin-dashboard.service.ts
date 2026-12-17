@@ -20,6 +20,7 @@ import { AdminSubscriptionPlanEntity } from './entities/admin-subscription-plan.
 import { ErrorStatsService } from './error-stats.service';
 import { ReportStatus, VerificationStatus } from '../common/statuses';
 import { AnalyticsEventEntity } from './entities/analytics-event.entity';
+import { AUTH_FAILURE_EVENT } from '../analytics/analytics.constants';
 import { ProcessedMediaEntity } from '../processed-media/entities/processed-media.entity';
 
 @Injectable()
@@ -103,6 +104,9 @@ export class AdminDashboardService {
       processingPhotos,
       processingVideos,
       processingGalleryItems,
+      authFailuresLast24h,
+      authFailuresLast7d,
+      authFailuresLast30d,
     ] = await Promise.all([
       this.usersRepo.count(),
       this.usersRepo
@@ -195,6 +199,21 @@ export class AdminDashboardService {
         where: { name: 'video_processing_completed' },
       }),
       this.processedMediaRepo.count(),
+      this.analyticsEventsRepo
+        .createQueryBuilder('e')
+        .where('e.name = :name', { name: AUTH_FAILURE_EVENT })
+        .andWhere('e.createdAt > :d', { d: d1 })
+        .getCount(),
+      this.analyticsEventsRepo
+        .createQueryBuilder('e')
+        .where('e.name = :name', { name: AUTH_FAILURE_EVENT })
+        .andWhere('e.createdAt > :d', { d: d7 })
+        .getCount(),
+      this.analyticsEventsRepo
+        .createQueryBuilder('e')
+        .where('e.name = :name', { name: AUTH_FAILURE_EVENT })
+        .andWhere('e.createdAt > :d', { d: d30 })
+        .getCount(),
     ]);
 
     const errorStats = this.errorStatsService.getStats();
@@ -234,6 +253,9 @@ export class AdminDashboardService {
         processingPhotos,
         processingVideos,
         processingGalleryItems,
+        authFailuresLast24h,
+        authFailuresLast7d,
+        authFailuresLast30d,
       },
       systemHealth: errorStats,
     };

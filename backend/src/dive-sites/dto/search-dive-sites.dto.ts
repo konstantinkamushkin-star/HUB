@@ -124,6 +124,20 @@ export class MapSearchDto {
   min_rating?: number;
 
   @IsOptional()
+  @IsString()
+  country?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  min_depth?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  max_depth?: number;
+
+  @IsOptional()
   @IsNumber()
   @Type(() => Number)
   @Min(1)

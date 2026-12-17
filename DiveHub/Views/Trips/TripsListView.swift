@@ -17,7 +17,10 @@ class CountryLocalizationHelper: ObservableObject {
     @Published var countryNames: [String] = []
     /// Countries that have at least one dive center
     @Published var diveCenterCountryNames: [String] = []
+    @Published var shopCountryNames: [String] = []
     @Published private(set) var isLoading = false
+    /// Non-nil when one or more country catalog fetches failed (fallback ISO list is not “API empty”).
+    @Published private(set) var catalogLoadError: String?
     
     /// Mapping: English name → ISO 3166-1 alpha-2 code, built once from system Locale
     private let nameToISOCode: [String: String] = {
@@ -122,12 +125,29 @@ class CountryLocalizationHelper: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        catalogLoadError = nil
+        var failures: [String] = []
 
-        if let sites = try? await NetworkService.shared.getCountriesFromDiveSites().data, !sites.isEmpty {
-            countryNames = sites
+        do {
+            let sites = try await NetworkService.shared.getCountriesFromDiveSites().data
+            if !sites.isEmpty { countryNames = sites }
+        } catch {
+            failures.append(NetworkError.userFacingMessage(error))
         }
-        if let centers = try? await NetworkService.shared.getCountriesFromDiveCenters().data, !centers.isEmpty {
-            diveCenterCountryNames = centers
+        do {
+            let centers = try await NetworkService.shared.getCountriesFromDiveCenters().data
+            if !centers.isEmpty { diveCenterCountryNames = centers }
+        } catch {
+            failures.append(NetworkError.userFacingMessage(error))
+        }
+        do {
+            let shops = try await NetworkService.shared.getCountriesFromShops().data
+            if !shops.isEmpty { shopCountryNames = shops }
+        } catch {
+            failures.append(NetworkError.userFacingMessage(error))
+        }
+        if !failures.isEmpty {
+            catalogLoadError = failures.first
         }
         applyFallbackCountriesIfNeeded()
     }
@@ -150,22 +170,63 @@ class CountryLocalizationHelper: ObservableObject {
 
     /// Maps localized or English UI input to the English name stored in the API.
     func resolveStoredCountryName(from input: String) -> String {
+        resolveCountryFromInput(input) ?? input.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Resolves ISO code, English, or localized country input to a stored English name.
+    func resolveCountryFromInput(_ input: String, knownCountries: [String] = []) -> String? {
         let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return "" }
-        let pool = Array(Set(countryNames + diveCenterCountryNames + Self.fallbackCountryNames()))
-        if let english = pool.first(where: { $0.caseInsensitiveCompare(query) == .orderedSame }) {
-            return english
+        guard !query.isEmpty else { return nil }
+        let pool = Array(
+            Set(
+                (knownCountries.isEmpty
+                    ? countryNames + diveCenterCountryNames + shopCountryNames + Self.fallbackCountryNames()
+                    : knownCountries)
+            )
+        )
+        if query.count == 2 {
+            let code = query.uppercased()
+            if let english = Locale(identifier: "en").localizedString(forRegionCode: code) {
+                if let match = pool.first(where: { $0.caseInsensitiveCompare(english) == .orderedSame }) {
+                    return match
+                }
+            }
         }
-        if let match = pool.first(where: {
-            getLocalizedCountryName($0).caseInsensitiveCompare(query) == .orderedSame
+        if let exact = pool.first(where: {
+            $0.caseInsensitiveCompare(query) == .orderedSame
+                || getLocalizedCountryName($0).caseInsensitiveCompare(query) == .orderedSame
         }) {
-            return match
+            return exact
         }
-        return query
+        return nil
+    }
+
+    /// Search match for country/region pickers: "ин" → Indonesia, "Ба" → Bali.
+    func matchesLocationQuery(_ query: String, storedName: String, displayName: String? = nil) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return true }
+        let display = displayName ?? getLocalizedCountryName(storedName)
+        let locale = LocalizationService.shared.currentLanguage.locale
+        if display.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil {
+            return true
+        }
+        if storedName.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil {
+            return true
+        }
+        let latinQ = Self.latinFolded(q)
+        guard !latinQ.isEmpty else { return false }
+        return Self.latinFolded(display).contains(latinQ) || Self.latinFolded(storedName).contains(latinQ)
+    }
+
+    private static func latinFolded(_ value: String) -> String {
+        let latin = value.applyingTransform(.toLatin, reverse: false) ?? value
+        return latin
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .lowercased()
     }
     
     func ensureLoaded() {
-        guard (countryNames.isEmpty || diveCenterCountryNames.isEmpty) && !isLoading else { return }
+        guard (countryNames.isEmpty || diveCenterCountryNames.isEmpty || shopCountryNames.isEmpty) && !isLoading else { return }
         Task { await loadCountries() }
     }
     
@@ -181,6 +242,14 @@ class CountryLocalizationHelper: ObservableObject {
     func countriesForDiveCenterFilter(fallbackFrom loadedCountryNames: [String]) -> [String] {
         if !diveCenterCountryNames.isEmpty {
             return diveCenterCountryNames
+        }
+        return Array(Set(loadedCountryNames.filter { !$0.isEmpty })).sorted()
+    }
+
+    /// Countries for shop filter pickers — only countries with shops.
+    func countriesForShopFilter(fallbackFrom loadedCountryNames: [String]) -> [String] {
+        if !shopCountryNames.isEmpty {
+            return shopCountryNames
         }
         return Array(Set(loadedCountryNames.filter { !$0.isEmpty })).sorted()
     }
@@ -231,6 +300,8 @@ class DiveSiteFilterOptionsHelper: ObservableObject {
 
     @Published private(set) var siteTypeRawValues: [String] = []
     @Published private(set) var isLoading = false
+    /// Non-nil when site-type catalog fetch failed (empty list is not “no types”).
+    @Published private(set) var loadError: String?
 
     private init() {
         Task { await loadSiteTypes() }
@@ -239,11 +310,12 @@ class DiveSiteFilterOptionsHelper: ObservableObject {
     func loadSiteTypes() async {
         guard !isLoading else { return }
         isLoading = true
+        loadError = nil
         do {
             let response = try await NetworkService.shared.getSiteTypesFromDiveSites()
             siteTypeRawValues = response.data
         } catch {
-            print("[DiveSiteFilterOptionsHelper] Failed to load site types: \(error)")
+            loadError = NetworkError.userFacingMessage(error)
         }
         isLoading = false
     }
@@ -311,7 +383,11 @@ struct TripsListView: View {
                         }
                     }
                     .sheet(isPresented: $showFilters) {
-                        TripFiltersView(filters: $viewModel.filters, trips: viewModel.allTrips.isEmpty ? viewModel.trips : viewModel.allTrips, onApply: {
+                        TripFiltersView(
+                            filters: $viewModel.filters,
+                            trips: viewModel.allTrips.isEmpty ? viewModel.trips : viewModel.allTrips,
+                            filterCatalogError: viewModel.allTripsLoadError ?? countryHelper.catalogLoadError,
+                            onApply: {
                             Task {
                                 await viewModel.loadTrips()
                             }
@@ -425,10 +501,10 @@ struct TripRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(countryHelper.getLocalizedCountryName(trip.country))
+                Text(trip.displayName)
                     .font(.headline)
                 Spacer()
-                Text(trip.tripType.rawValue.capitalized)
+                Text(trip.tripType.displayName)
                     .font(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -436,10 +512,22 @@ struct TripRowView: View {
                     .cornerRadius(8)
             }
             
-            Text(trip.description)
+            Text(countryHelper.getLocalizedCountryName(trip.country))
                 .font(.subheadline)
                 .foregroundColor(.secondary)
-                .lineLimit(2)
+            
+            if let region = trip.region, !region.isEmpty {
+                Text(countryHelper.getLocalizedRegionName(region, countryName: trip.country))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            
+            if !trip.description.isEmpty {
+                Text(trip.description)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+            }
             
             HStack {
                 Label("\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) - \(trip.endDate.formatted(date: .abbreviated, time: .omitted))", systemImage: "calendar")
@@ -467,6 +555,8 @@ struct TripRowView: View {
 struct TripFiltersView: View {
     @Binding var filters: TripViewModel.TripFilters
     let trips: [Trip]
+    /// Non-nil when unfiltered trips and/or country catalog failed to load.
+    var filterCatalogError: String? = nil
     @Environment(\.dismiss) var dismiss
     let onApply: () -> Void
     @StateObject private var localizationService = LocalizationService.shared
@@ -475,6 +565,10 @@ struct TripFiltersView: View {
     // Extract available options from trips — ordered by backend list if loaded
     private var availableCountries: [String] {
         countryHelper.countriesForFilter(fallbackFrom: trips.map(\.country))
+    }
+    
+    private var resolvedCatalogError: String? {
+        filterCatalogError ?? countryHelper.catalogLoadError
     }
     
     private func getLocalizedCountryName(_ countryName: String) -> String {
@@ -506,6 +600,13 @@ struct TripFiltersView: View {
     var body: some View {
         NavigationView {
             Form {
+                if let err = resolvedCatalogError, !err.isEmpty {
+                    Section {
+                        Text(err)
+                            .foregroundColor(.red)
+                            .font(.footnote)
+                    }
+                }
                 Section(localizationService.localizedString("tripTypeFilter", table: "trips")) {
                     if availableTripTypes.isEmpty {
                         Text(localizationService.localizedString("noOptionsAvailable", table: "common"))
@@ -552,7 +653,7 @@ struct TripFiltersView: View {
                         )) {
                             Text(localizationService.localizedString("all", table: "common")).tag("" as String)
                             ForEach(availableCertificationLevels, id: \.self) { level in
-                                Text(level).tag(level)
+                                Text(DiverProfileCatalogLabels.certificationLevelLabel(for: level)).tag(level)
                             }
                         }
                     }
@@ -633,15 +734,134 @@ struct TripDetailView: View {
     @StateObject private var localizationService = LocalizationService.shared
     @StateObject private var viewModel = TripViewModel()
     @StateObject private var countryHelper = CountryLocalizationHelper.shared
-    
+    @StateObject private var authService = AuthenticationService.shared
+
+    @State private var managedCenterIds: Set<String> = []
+    @State private var showEditTrip = false
+    @State private var tripChatConversation: ChatConversation?
+    @State private var tripChatError: String?
+    @State private var openingTripChat = false
+    @State private var displayedTrip: Trip
+    @State private var showJoinConfirm = false
+    @State private var joinInProgress = false
+    @State private var joinSuccessRatio: String?
+    @State private var joinChatWarning: String?
+    @State private var joinErrorText: String?
+
+    init(trip: Trip, showBooking: Binding<Bool>) {
+        self.trip = trip
+        self._showBooking = showBooking
+        self._displayedTrip = State(initialValue: trip)
+    }
+
+    /// Organizer (user) or owner of managing dive center.
+    private var canManageTrip: Bool {
+        guard let me = authService.currentUser else { return false }
+        if displayedTrip.organizerType == .user && displayedTrip.organizerId == me.id {
+            return true
+        }
+        if displayedTrip.organizerType == .diveCenter {
+            return managedCenterIds.contains(displayedTrip.organizerId)
+        }
+        return false
+    }
+
+    private var isTripParticipant: Bool {
+        guard let me = authService.currentUser else { return false }
+        return displayedTrip.participants.contains { $0.userId == me.id }
+    }
+
+    /// Logged-in non-organizer who is not already on the trip (Android CTA parity).
+    private var canRequestSpot: Bool {
+        authService.currentUser != nil && !canManageTrip && !isTripParticipant
+    }
+
+    private var isFreeTrip: Bool {
+        !displayedTrip.requiresPayment
+    }
+
+    private var canOpenTripChat: Bool {
+        canManageTrip || isTripParticipant
+    }
+
+    private func instructorLanguageLabel(_ code: String) -> String {
+        let key: String
+        switch code.lowercased() {
+        case "ru": key = "langRussian"
+        case "en": key = "langEnglish"
+        case "es": key = "langSpanish"
+        case "fr": key = "langFrench"
+        case "de": key = "langGerman"
+        case "zh": key = "langChinese"
+        case "ar": key = "langArabic"
+        default: return code
+        }
+        return localizationService.localizedString(key, table: "trips")
+    }
+
+    private func courseTitle(id: String, name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == id || looksLikeCourseId(trimmed) { return "—" }
+        return trimmed
+    }
+
+    private func looksLikeCourseId(_ value: String) -> Bool {
+        value.range(
+            of: "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            options: .regularExpression
+        ) != nil
+    }
+
+    private func formattedYmd(_ raw: String) -> String {
+        let prefix = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(10))
+        let parser = DateFormatter()
+        parser.calendar = Calendar(identifier: .gregorian)
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = .current
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: prefix) else { return raw }
+        return date.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    private func tripCertificationSummary(_ trip: Trip) -> String {
+        let raw = trip.minimumCertificationLevel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = raw.isEmpty ? "—" : DiverProfileCatalogLabels.certificationLevelLabel(for: raw)
+        let format = localizationService.localizedString("certWithDives", table: "trips")
+        return String(format: format, label, trip.minimumDives ?? 0)
+    }
+
+    private func participantFacts(_ participant: Trip.TripParticipant) -> String? {
+        var parts: [String] = []
+        if let dives = participant.numberOfDives {
+            parts.append("\(localizationService.localizedString("numberOfDives", table: "trips")): \(dives)")
+        }
+        if let day = participant.lastDiveDate, !day.isEmpty {
+            parts.append("\(localizationService.localizedString("lastDive", table: "trips")): \(formattedYmd(day))")
+        }
+        if let canSwim = participant.canSwim {
+            parts.append(localizationService.localizedString(canSwim ? "canSwim" : "cannotSwim", table: "trips"))
+        }
+        if let height = participant.heightCm {
+            parts.append("\(localizationService.localizedString("height", table: "trips")): \(height)")
+        }
+        if let weight = participant.weightKg {
+            parts.append("\(localizationService.localizedString("weight", table: "trips")): \(weight)")
+        }
+        if let courses = participant.requestedCourses, !courses.isEmpty {
+            let names = courses.map { courseTitle(id: $0.id, name: $0.name) }.joined(separator: ", ")
+            parts.append("\(localizationService.localizedString("selectCourse", table: "trips")): \(names)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     // Photos Gallery with TabView
-                    if !trip.photos.isEmpty {
+                    if !displayedTrip.photos.isEmpty {
                         TabView {
-                            ForEach(trip.photos, id: \.self) { photoURL in
+                            ForEach(displayedTrip.photos, id: \.self) { photoURL in
                                 AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: photoURL) ?? "")) { image in
                                     image
                                         .resizable()
@@ -664,91 +884,85 @@ struct TripDetailView: View {
                     
                     VStack(alignment: .leading, spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(countryHelper.getLocalizedCountryName(trip.country))
+                            Text(displayedTrip.displayName)
                                 .font(.title)
                                 .bold()
                             
-                            if let region = trip.region, !region.isEmpty {
-                                Text(countryHelper.getLocalizedRegionName(region, countryName: trip.country))
+                            Text(countryHelper.getLocalizedCountryName(displayedTrip.country))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            
+                            if let region = displayedTrip.region, !region.isEmpty {
+                                Text(countryHelper.getLocalizedRegionName(region, countryName: displayedTrip.country))
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                             }
                         }
                         
-                        Text(trip.description)
+                        Text(displayedTrip.description)
                             .font(.body)
                             .foregroundColor(.secondary)
                         
                         Divider()
                         
-                        // Hotel/Yacht Info
-                        if trip.tripType == .daily, let hotelId = trip.hotelId {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(localizationService.localizedString("hotel", table: "trips"))
-                                    .font(.headline)
-                                
-                                // Try to find hotel in viewModel
-                                if let hotel = viewModel.hotels.first(where: { $0.id == hotelId }) {
+                        // Hotel/Yacht Info (prefer free-text labels from API)
+                        if displayedTrip.tripType == .daily {
+                            let label = displayedTrip.hotelLabel?
+                                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            let hotelTitle: String? = {
+                                if !label.isEmpty { return label }
+                                guard let id = displayedTrip.hotelId else { return nil }
+                                return viewModel.hotels.first(where: { $0.id == id })?.name ?? id
+                            }()
+                            if let hotelTitle, !hotelTitle.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(localizationService.localizedString("hotel", table: "trips"))
+                                        .font(.headline)
                                     HStack {
                                         Image(systemName: "bed.double.fill")
                                             .foregroundColor(.blue)
-                                        Text("\(localizationService.localizedString("hotel", table: "trips")): \(hotel.name)")
+                                        Text("\(localizationService.localizedString("hotel", table: "trips")): \(hotelTitle)")
                                             .font(.subheadline)
                                         Spacer()
                                     }
-                                    
-                                } else {
-                                    // Fallback: hotelId might be a name
-                                    HStack {
-                                        Image(systemName: "bed.double.fill")
-                                            .foregroundColor(.blue)
-                                        Text("\(localizationService.localizedString("hotel", table: "trips")): \(hotelId)")
-                                            .font(.subheadline)
-                                    }
                                 }
+                                Divider()
                             }
-                            
-                            Divider()
-                        } else if trip.tripType == .safari, let yachtId = trip.yachtId {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(localizationService.localizedString("yacht", table: "trips"))
-                                    .font(.headline)
-                                
-                                // Try to find yacht in viewModel
-                                if let yacht = viewModel.yachts.first(where: { $0.id == yachtId }) {
+                        } else if displayedTrip.tripType == .safari {
+                            let label = displayedTrip.yachtLabel?
+                                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            let yachtTitle: String? = {
+                                if !label.isEmpty { return label }
+                                guard let id = displayedTrip.yachtId else { return nil }
+                                return viewModel.yachts.first(where: { $0.id == id })?.name ?? id
+                            }()
+                            if let yachtTitle, !yachtTitle.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(localizationService.localizedString("yacht", table: "trips"))
+                                        .font(.headline)
                                     HStack {
                                         Image(systemName: "sailboat.fill")
                                             .foregroundColor(.blue)
-                                        Text("\(localizationService.localizedString("yacht", table: "trips")): \(yacht.name)")
+                                        Text("\(localizationService.localizedString("yacht", table: "trips")): \(yachtTitle)")
                                             .font(.subheadline)
                                         Spacer()
                                     }
-                                    
-                                } else {
-                                    // Fallback: yachtId might be a name
-                                    HStack {
-                                        Image(systemName: "sailboat.fill")
-                                            .foregroundColor(.blue)
-                                        Text("\(localizationService.localizedString("yacht", table: "trips")): \(yachtId)")
-                                            .font(.subheadline)
-                                    }
                                 }
+                                Divider()
                             }
-                            
-                            Divider()
                         }
                         
                         // Trip Info
                         VStack(alignment: .leading, spacing: 8) {
-                            InfoRow(icon: "calendar", text: "\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) - \(trip.endDate.formatted(date: .abbreviated, time: .omitted))")
-                            InfoRow(icon: "person.2", text: "\(trip.availableSpots) \(localizationService.localizedString("of", table: "trips")) \(trip.totalSpots) \(localizationService.localizedString("spots", table: "trips")) \(localizationService.localizedString("available", table: "trips"))")
-                            InfoRow(icon: "certificate", text: "\(localizationService.localizedString("minimumCertification", table: "trips")): \(trip.minimumCertificationLevel ?? "N/A") (\(trip.minimumDives ?? 0) dives)")
+                            InfoRow(icon: "calendar", text: "\(displayedTrip.startDate.formatted(date: .abbreviated, time: .omitted)) - \(displayedTrip.endDate.formatted(date: .abbreviated, time: .omitted))")
+                            InfoRow(icon: "person.2", text: "\(displayedTrip.availableSpots) \(localizationService.localizedString("of", table: "trips")) \(displayedTrip.totalSpots) \(localizationService.localizedString("spots", table: "trips")) \(localizationService.localizedString("available", table: "trips"))")
+                            InfoRow(icon: "checkmark.seal", text: tripCertificationSummary(displayedTrip))
                             
-                            if trip.nitroxAvailable {
+                            if displayedTrip.nitroxAvailable {
                                 InfoRow(icon: "air.purifier", text: localizationService.localizedString("nitroxAvailable", table: "trips"))
                             }
                             
-                            if trip.equipmentRentalAvailable {
+                            if displayedTrip.equipmentRentalAvailable {
                                 InfoRow(icon: "wrench.and.screwdriver", text: localizationService.localizedString("equipmentRentalAvailable", table: "trips"))
                             }
                         }
@@ -756,12 +970,12 @@ struct TripDetailView: View {
                         Divider()
                         
                         // Program
-                        if !trip.program.isEmpty {
+                        if !displayedTrip.program.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(localizationService.localizedString("program", table: "trips"))
                                     .font(.headline)
                                 
-                                ForEach(trip.program) { day in
+                                ForEach(displayedTrip.program) { day in
                                     VStack(alignment: .leading, spacing: 8) {
                                         HStack {
                                             Text(day.date, style: .date)
@@ -813,7 +1027,7 @@ struct TripDetailView: View {
                             Text(localizationService.localizedString("priceDetails", table: "trips"))
                                 .font(.headline)
                             
-                            if trip.tripType == .daily, let roomPrices = trip.priceDetails.roomPrices, !roomPrices.isEmpty {
+                            if displayedTrip.tripType == .daily, let roomPrices = displayedTrip.priceDetails.roomPrices, !roomPrices.isEmpty {
                                 Text(localizationService.localizedString("roomPrices", table: "trips"))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
@@ -824,16 +1038,16 @@ struct TripDetailView: View {
                                             .font(.subheadline)
                                             .fontWeight(.semibold)
                                         HStack {
-                                            Text("\(localizationService.localizedString("divingPrice", table: "trips")): \(roomPrice.divingPrice, format: .currency(code: trip.priceDetails.currency))")
+                                            Text("\(localizationService.localizedString("divingPrice", table: "trips")): \(roomPrice.divingPrice, format: .currency(code: displayedTrip.priceDetails.currency))")
                                             Spacer()
-                                            Text("\(localizationService.localizedString("nonDivingPrice", table: "trips")): \(roomPrice.nonDivingPrice, format: .currency(code: trip.priceDetails.currency))")
+                                            Text("\(localizationService.localizedString("nonDivingPrice", table: "trips")): \(roomPrice.nonDivingPrice, format: .currency(code: displayedTrip.priceDetails.currency))")
                                         }
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                     }
                                     .padding(.vertical, 4)
                                 }
-                            } else if trip.tripType == .safari, let yachtPrices = trip.priceDetails.yachtPrices, !yachtPrices.isEmpty {
+                            } else if displayedTrip.tripType == .safari, let yachtPrices = displayedTrip.priceDetails.yachtPrices, !yachtPrices.isEmpty {
                                 Text(localizationService.localizedString("cabinPrices", table: "trips"))
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
@@ -844,9 +1058,9 @@ struct TripDetailView: View {
                                             .font(.subheadline)
                                             .fontWeight(.semibold)
                                         HStack {
-                                            Text("\(localizationService.localizedString("divingPrice", table: "trips")): \(yachtPrice.divingPrice, format: .currency(code: trip.priceDetails.currency))")
+                                            Text("\(localizationService.localizedString("divingPrice", table: "trips")): \(yachtPrice.divingPrice, format: .currency(code: displayedTrip.priceDetails.currency))")
                                             Spacer()
-                                            Text("\(localizationService.localizedString("nonDivingPrice", table: "trips")): \(yachtPrice.nonDivingPrice, format: .currency(code: trip.priceDetails.currency))")
+                                            Text("\(localizationService.localizedString("nonDivingPrice", table: "trips")): \(yachtPrice.nonDivingPrice, format: .currency(code: displayedTrip.priceDetails.currency))")
                                         }
                                         .font(.caption)
                                         .foregroundColor(.secondary)
@@ -859,19 +1073,19 @@ struct TripDetailView: View {
                         Divider()
                         
                         // Additional Expenses
-                        if !trip.additionalExpenses.isEmpty {
+                        if !displayedTrip.additionalExpenses.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(localizationService.localizedString("additionalExpenses", table: "trips"))
                                     .font(.headline)
                                 
-                                ForEach(trip.additionalExpenses) { expense in
+                                ForEach(displayedTrip.additionalExpenses) { expense in
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack {
-                                            Text(expense.expenseType.rawValue.capitalized)
+                                            Text(expense.expenseType.displayName)
                                                 .font(.subheadline)
                                                 .fontWeight(.semibold)
                                             Spacer()
-                                            Text("\(expense.cost, format: .currency(code: expense.currency))")
+                                            Text("\(expense.cost, format: .currency(code: expense.currency)) / person")
                                                 .font(.subheadline)
                                                 .fontWeight(.semibold)
                                         }
@@ -887,20 +1101,42 @@ struct TripDetailView: View {
                         }
                         
                         // Participants
-                        if !trip.participants.isEmpty {
+                        if !displayedTrip.participants.isEmpty {
                             Divider()
                             
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(localizationService.localizedString("participants", table: "trips"))
                                     .font(.headline)
                                 
-                                ForEach(trip.participants) { participant in
+                                ForEach(displayedTrip.participants) { participant in
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(participant.name)
                                                 .font(.subheadline)
                                             if let email = participant.email {
                                                 Text(email)
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            if let phone = participant.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                               !phone.isEmpty {
+                                                Text(phone)
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            if let cert = participant.certificationLevel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                               !cert.isEmpty {
+                                                Text(DiverProfileCatalogLabels.certificationLevelLabel(for: cert))
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            if let lang = participant.instructorLanguage, !lang.isEmpty {
+                                                Text(instructorLanguageLabel(lang))
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            if let facts = participantFacts(participant) {
+                                                Text(facts)
                                                     .font(.caption)
                                                     .foregroundColor(.secondary)
                                             }
@@ -935,17 +1171,108 @@ struct TripDetailView: View {
             .navigationTitle(localizationService.localizedString("tripDetails", table: "trips"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(localizationService.localizedString("book", table: "trips")) {
-                        showBooking = true
+                    HStack(spacing: 12) {
+                        if canOpenTripChat {
+                            Button {
+                                Task { await openTripGroupChat() }
+                            } label: {
+                                if openingTripChat {
+                                    ProgressView()
+                                } else {
+                                    Text(localizationService.localizedString("tripGroupChat", table: "trips"))
+                                }
+                            }
+                            .disabled(openingTripChat)
+                        }
+                        if canManageTrip {
+                            Button(localizationService.localizedString("editTrip", table: "trips")) {
+                                showEditTrip = true
+                            }
+                        } else if canRequestSpot {
+                            if isFreeTrip {
+                                Button(localizationService.localizedString("joinTrip", table: "trips")) {
+                                    showJoinConfirm = true
+                                }
+                                .disabled(displayedTrip.isFullyBooked || joinInProgress)
+                            } else {
+                                Button(localizationService.localizedString("book", table: "trips")) {
+                                    showBooking = true
+                                }
+                                .disabled(displayedTrip.isFullyBooked)
+                            }
+                        }
                     }
-                    .disabled(trip.isFullyBooked)
                 }
+            }
+            .sheet(isPresented: $showEditTrip) {
+                CreateTripView(trip: displayedTrip) { saved in
+                    displayedTrip = saved
+                }
+                .environmentObject(AuthenticationService.shared)
+                .environmentObject(LocalizationService.shared)
+            }
+            .sheet(item: $tripChatConversation) { conversation in
+                NavigationStack {
+                    ChatDetailView(conversation: conversation)
+                }
+            }
+            .confirmationDialog(
+                localizationService.localizedString("joinTripConfirmTitle", table: "trips"),
+                isPresented: $showJoinConfirm,
+                titleVisibility: .visible
+            ) {
+                Button(localizationService.localizedString("joinTrip", table: "trips")) {
+                    Task { await performJoinTrip() }
+                }
+                Button(localizationService.localizedString("cancel", table: "common"), role: .cancel) {}
+            } message: {
+                Text(localizationService.localizedString("joinTripConfirmBody", table: "trips"))
+            }
+            .alert(
+                localizationService.localizedString("joinTripSuccessTitle", table: "trips"),
+                isPresented: Binding(
+                    get: { joinSuccessRatio != nil },
+                    set: { if !$0 { joinSuccessRatio = nil; joinChatWarning = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    joinSuccessRatio = nil
+                    joinChatWarning = nil
+                }
+            } message: {
+                Text(joinSuccessMessageBody)
+            }
+            .alert(
+                localizationService.localizedString("joinTripErrorTitle", table: "trips"),
+                isPresented: Binding(
+                    get: { joinErrorText != nil },
+                    set: { if !$0 { joinErrorText = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    joinErrorText = nil
+                }
+            } message: {
+                Text(joinErrorText ?? "")
+            }
+            .alert(
+                localizationService.localizedString("error", table: "common"),
+                isPresented: Binding(
+                    get: { tripChatError != nil },
+                    set: { if !$0 { tripChatError = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    tripChatError = nil
+                }
+            } message: {
+                Text(tripChatError ?? "")
             }
             .task {
                 await viewModel.loadHotels()
                 await viewModel.loadYachts()
-                // Ensure countries are loaded for localization
                 await countryHelper.loadCountries()
+                await loadManagedCenters()
             }
             .onValueChange(of: localizationService.currentLanguage) { oldValue, newValue in
                 // Reload countries when language changes to update localized names
@@ -954,6 +1281,119 @@ struct TripDetailView: View {
                 }
             }
             .id(localizationService.currentLanguage) // Force view update when language changes
+        }
+    }
+
+    private func loadManagedCenters() async {
+        guard authService.currentUser != nil else { return }
+        do {
+            let centers = try await NetworkService.shared.listManagedDiveCenters()
+            managedCenterIds = Set(centers.map(\.id))
+        } catch {
+            managedCenterIds = []
+        }
+    }
+
+    private var joinSuccessMessageBody: String {
+        let ratio = joinSuccessRatio ?? ""
+        var text = String(
+            format: localizationService.localizedString("joinTripSuccessBody", table: "trips"),
+            ratio
+        )
+        if let warn = joinChatWarning, !warn.isEmpty {
+            text += "\n\n" + warn
+        }
+        return text
+    }
+
+    private func isAlreadyOnTripConflict(_ error: Error) -> Bool {
+        guard NetworkError.isConflict(error) else { return false }
+        let detail: String
+        if case .serverErrorWithDetail(_, let message) = error as? NetworkError {
+            detail = message
+        } else {
+            detail = error.localizedDescription
+        }
+        let lower = detail.lowercased()
+        return lower.contains("already joined") || lower.contains("already booked")
+    }
+
+    private func performJoinTrip() async {
+        guard !joinInProgress else { return }
+        joinInProgress = true
+        joinErrorText = nil
+        joinSuccessRatio = nil
+        joinChatWarning = nil
+        defer { joinInProgress = false }
+        do {
+            let res = try await viewModel.joinTrip(tripId: displayedTrip.id)
+            await finishJoinSuccess(
+                booked: res.bookedSpots,
+                total: res.totalSpots,
+                chatId: res.chatConversationId
+            )
+        } catch {
+            if isAlreadyOnTripConflict(error) {
+                await finishJoinAsAlreadyOnTrip()
+            } else {
+                joinErrorText = NetworkError.userFacingMessage(error)
+            }
+        }
+    }
+
+    private func finishJoinSuccess(booked: Int, total: Int, chatId: String?) async {
+        if chatId == nil || chatId?.isEmpty == true {
+            joinChatWarning = localizationService.localizedString("tripChatSetupWarning", table: "trips")
+        }
+        joinSuccessRatio = "\(booked)/\(total)"
+        if let refreshed = try? await NetworkService.shared.getTrip(id: displayedTrip.id) {
+            displayedTrip = refreshed
+        }
+    }
+
+    private func finishJoinAsAlreadyOnTrip() async {
+        if (try? await NetworkService.shared.getTripChatConversationId(tripId: displayedTrip.id)) == nil {
+            joinChatWarning = localizationService.localizedString("tripChatSetupWarning", table: "trips")
+        }
+        if let refreshed = try? await NetworkService.shared.getTrip(id: displayedTrip.id) {
+            displayedTrip = refreshed
+            joinSuccessRatio = "\(refreshed.bookedSpots)/\(refreshed.totalSpots)"
+        } else {
+            joinSuccessRatio = "\(displayedTrip.bookedSpots)/\(displayedTrip.totalSpots)"
+        }
+    }
+
+    private func openTripGroupChat() async {
+        openingTripChat = true
+        defer { openingTripChat = false }
+        do {
+            let conversationId = try await NetworkService.shared.getTripChatConversationId(
+                tripId: displayedTrip.id
+            )
+            let list = try await NetworkService.shared.getChatConversations()
+            if let existing = list.first(where: { $0.id == conversationId }) {
+                tripChatConversation = existing
+            } else {
+                tripChatConversation = ChatConversation(
+                    id: conversationId,
+                    participants: [],
+                    diveCenterId: nil,
+                    shopId: nil,
+                    bookingId: nil,
+                    lastMessage: nil,
+                    unreadCount: 0,
+                    createdAt: Date(),
+                    updatedAt: Date(),
+                    peerDisplayName: displayedTrip.displayName,
+                    topicId: nil,
+                    kind: "TRIP_GROUP",
+                    tripId: displayedTrip.id,
+                    title: displayedTrip.displayName,
+                    participantCount: nil
+                )
+            }
+        } catch {
+            tripChatError = NetworkError.userFacingMessage(error)
         }
     }
 }

@@ -1,5 +1,12 @@
-/** Пока грузится сегмент — без Tailwind остаётся читаемый тёмный экран (не «белый лист»). */
+"use client";
+
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { siteChromeCopy } from "@/lib/site-chrome-copy";
+
+/** Пока грузится сегмент — без Tailwind остаётся читаемый тёмный экран. */
 export default function AppLoading() {
+  const { lang } = usePublicLocale();
+  const t = siteChromeCopy(lang);
   return (
     <div
       style={{
@@ -12,7 +19,7 @@ export default function AppLoading() {
         fontFamily: "system-ui, sans-serif",
       }}
     >
-      Загрузка…
+      {t.loading}
     </div>
   );
 }

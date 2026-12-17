@@ -46,7 +46,10 @@ fun RootNav(graph: AppGraph) {
             DiveCenterRegistrationRoute(nav, graph)
         }
         composable(Routes.ChangePassword) {
-            ChangePasswordRoute(nav, graph)
+            ChangePasswordRoute(nav, graph, voluntary = false)
+        }
+        composable(Routes.ChangePasswordVoluntary) {
+            ChangePasswordRoute(nav, graph, voluntary = true)
         }
         composable(Routes.Main) {
             MainShell(

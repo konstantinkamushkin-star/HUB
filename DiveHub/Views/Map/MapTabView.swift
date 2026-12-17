@@ -36,8 +36,8 @@ struct MapTabView: View {
                     DiveSiteDetailView(site: site)
                 }
             }
-            .onChange(of: viewModel.filters) { oldValue, newValue in
-                handleFiltersChange(oldValue: oldValue, newValue: newValue)
+            .onValueChange(of: viewModel.filters) { _ in
+                handleFiltersChange()
             }
     }
     
@@ -55,17 +55,18 @@ struct MapTabView: View {
             region: $viewModel.region,
             annotations: $viewModel.annotations,
             showsUserLocation: $viewModel.showsUserLocation,
+            cameraRevision: viewModel.cameraRevision,
             onAnnotationTapped: { annotation in
                 selectedSite = annotation.site
             }
         )
-        .onChange(of: viewModel.region.center.latitude) { _, _ in
+        .onValueChange(of: viewModel.region.center.latitude) { _ in
             viewModel.scheduleBoundsReload()
         }
-        .onChange(of: viewModel.region.center.longitude) { _, _ in
+        .onValueChange(of: viewModel.region.center.longitude) { _ in
             viewModel.scheduleBoundsReload()
         }
-        .onChange(of: viewModel.region.zoom) { _, _ in
+        .onValueChange(of: viewModel.region.zoom) { _ in
             viewModel.scheduleBoundsReload()
         }
         .ignoresSafeArea()
@@ -151,7 +152,7 @@ struct MapTabView: View {
     
     // MARK: - Helper Methods
     
-    private func handleFiltersChange(oldValue: DiveSiteFilters, newValue: DiveSiteFilters) {
+    private func handleFiltersChange() {
         viewModel.loadDiveSites()
     }
 }

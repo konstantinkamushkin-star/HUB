@@ -14,6 +14,7 @@ struct TripsManagementView: View {
     @EnvironmentObject var authService: AuthenticationService
     @State private var showCreateTrip = false
     @State private var selectedTrip: Trip?
+    @State private var deleteErrorMessage: String?
     
     var body: some View {
         NavigationView {
@@ -38,6 +39,19 @@ struct TripsManagementView: View {
             .sheet(item: $selectedTrip) { trip in
                 TripManagementDetailView(trip: trip, selectedTrip: $selectedTrip, viewModel: viewModel)
             }
+            .alert(
+                localizationService.localizedString("error", table: "common"),
+                isPresented: Binding(
+                    get: { deleteErrorMessage != nil },
+                    set: { if !$0 { deleteErrorMessage = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    deleteErrorMessage = nil
+                }
+            } message: {
+                Text(deleteErrorMessage ?? "")
+            }
             .task {
                 if let user = authService.currentUser, let diveCenterId = user.diveCenterId {
                     viewModel.filters = TripViewModel.TripFilters()
@@ -48,7 +62,7 @@ struct TripsManagementView: View {
                 }
             }
         }
-        .onChange(of: showCreateTrip) { oldValue, newValue in
+        .onValueChange(of: showCreateTrip) { oldValue, newValue in
                 // Reload trips when the create sheet is dismissed
                 if oldValue == true && newValue == false {
                     Task {
@@ -63,7 +77,7 @@ struct TripsManagementView: View {
                     }
                 }
         }
-        .onChange(of: selectedTrip) { oldValue, newValue in
+        .onValueChange(of: selectedTrip) { oldValue, newValue in
             // Reload trips when detail sheet is dismissed
             if oldValue != nil && newValue == nil {
                 Task {
@@ -114,14 +128,24 @@ struct TripsManagementView: View {
     }
     
     private func deleteTrips(at offsets: IndexSet) {
-        for index in offsets {
-            let trip = viewModel.trips[index]
-            Task {
+        let tripsToDelete = offsets.map { viewModel.trips[$0] }
+        Task {
+            var firstError: String?
+            for trip in tripsToDelete {
                 do {
                     try await viewModel.deleteTrip(tripId: trip.id)
+                    await MainActor.run {
+                        viewModel.trips.removeAll { $0.id == trip.id }
+                        viewModel.allTrips.removeAll { $0.id == trip.id }
+                    }
                 } catch {
-                    print("Error deleting trip: \(error)")
+                    if firstError == nil {
+                        firstError = NetworkError.userFacingMessage(error)
+                    }
                 }
+            }
+            if let firstError {
+                await MainActor.run { deleteErrorMessage = firstError }
             }
         }
     }
@@ -133,10 +157,10 @@ struct TripManagementRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(trip.country)
+                Text(trip.displayName)
                     .font(.headline)
                 Spacer()
-                Text(trip.tripType.rawValue.capitalized)
+                Text(trip.tripType.displayName)
                     .font(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -338,7 +362,7 @@ struct TripManagementDetailView: View {
                 .environmentObject(LocalizationService.shared)
                 .id(currentTrip.id) // Stable ID to prevent view recreation
             }
-            .onChange(of: showEdit) { oldValue, newValue in
+            .onValueChange(of: showEdit) { oldValue, newValue in
                 // Reload trip data when edit sheet is dismissed
                 // Only update if we're not already updating to avoid cycles
                 if oldValue == true && newValue == false && !isUpdating {
@@ -375,7 +399,7 @@ struct TripManagementDetailView: View {
                 .font(.title)
                 .bold()
             
-            Text(currentTrip.tripType.rawValue.capitalized)
+            Text(currentTrip.tripType.displayName)
                 .font(.subheadline)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)

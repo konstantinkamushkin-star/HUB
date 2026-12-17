@@ -22,7 +22,11 @@ data class DiveLogDto(
     @SerializedName("buddy") val buddy: String? = null,
     @SerializedName("startTime") val startTime: String? = null,
     @SerializedName("conditions") val conditions: String? = null,
+    @SerializedName("title") val title: String? = null,
     @SerializedName("locationName") val locationName: String? = null,
+    @SerializedName("country") val country: String? = null,
+    @SerializedName("latitude") val latitude: Double? = null,
+    @SerializedName("longitude") val longitude: Double? = null,
     @SerializedName("isPublished") val isPublished: Boolean? = null,
     @SerializedName("createdAt") val createdAt: String? = null,
 )
@@ -44,7 +48,14 @@ data class CreateDiveLogRequest(
     @SerializedName("diveCenterId") val diveCenterId: String? = null,
     @SerializedName("buddy") val buddy: String? = null,
     @SerializedName("startTime") val startTime: String? = null,
-    @SerializedName("conditions") val conditions: String? = null,
+    @SerializedName("endTime") val endTime: String? = null,
+    @SerializedName("title") val title: String? = null,
     @SerializedName("locationName") val locationName: String? = null,
+    @SerializedName("country") val country: String? = null,
+    /** Map-picked or dive-site coordinates (iOS manualLatitude/manualLongitude). */
+    @SerializedName("latitude") val latitude: Double? = null,
+    @SerializedName("longitude") val longitude: Double? = null,
     @SerializedName("isPublished") val isPublished: Boolean = false,
+    /** Client UUID for idempotent create (offline flush / timeout retries). */
+    @SerializedName("clientRequestId") val clientRequestId: String? = null,
 )

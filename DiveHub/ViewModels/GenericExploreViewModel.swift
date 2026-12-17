@@ -8,6 +8,7 @@
 import Foundation
 import Combine
 import CoreLocation
+import MapKit
 
 @MainActor
 class GenericExploreViewModel: ObservableObject {
@@ -44,7 +45,16 @@ class GenericExploreViewModel: ObservableObject {
     @Published var diveSites: [DiveSite] = []
     @Published var diveCenters: [DiveCenter] = []
     @Published var shops: [Shop] = []
+    /// Sites loaded for the visible map region (Explore map mode).
+    @Published var mapDiveSites: [DiveSite] = []
+    @Published var mapDiveCenters: [DiveCenter] = []
+    @Published var mapShops: [Shop] = []
     
+    private var mapLoadTask: Task<Void, Never>?
+    /// Coalesce list loads so category/search churn doesn't cancel into popular fallback spam.
+    private var listLoadTask: Task<Void, Never>?
+    private var listLoadGeneration = 0
+    private var searchDebounceTask: Task<Void, Never>?
     // User location
     @Published var userLocation: CLLocation?
     
@@ -65,10 +75,6 @@ class GenericExploreViewModel: ObservableObject {
     ]
     // Store total count for pagination
     private var totalCounts: [ExploreCategory: Int] = [:]
-    
-    // Cache
-    private var cache: [ExploreCategory: [Any]] = [:]
-    private let cacheService = ExploreCacheService.shared
     
     // Location manager
     private let locationManager = CLLocationManager()
@@ -106,11 +112,17 @@ class GenericExploreViewModel: ObservableObject {
                 guard let self = self else { return }
                 let hadLocation = self.userLocation != nil
                 self.userLocation = location
-                
+                LocationSharingService.shared.ingest(location)
+
                 self.diveCenterFilters.centerLatitude = location.coordinate.latitude
                 self.diveCenterFilters.centerLongitude = location.coordinate.longitude
                 if self.diveCenterFilters.maxDistance == nil {
-                    self.diveCenterFilters.maxDistance = 50 // 50km default
+                    self.diveCenterFilters.maxDistance = 500 // catalog browse — not only 50km
+                }
+                self.shopFilters.centerLatitude = location.coordinate.latitude
+                self.shopFilters.centerLongitude = location.coordinate.longitude
+                if self.shopFilters.maxDistance == nil {
+                    self.shopFilters.maxDistance = 500
                 }
                 
                 
@@ -157,16 +169,48 @@ class GenericExploreViewModel: ObservableObject {
         set { searchQueries[selectedCategory] = newValue }
     }
     
+    #if DEBUG
+    func applyScreenshotFixturesIfNeeded() {
+        guard AppStoreScreenshot.isActive else { return }
+        let location = AppStoreScreenshot.exploreMapLocation
+        userLocation = location
+        diveCenterFilters.centerLatitude = location.coordinate.latitude
+        diveCenterFilters.centerLongitude = location.coordinate.longitude
+        diveSites = MockExploreData.diveSites
+        diveCenters = MockExploreData.diveCenters
+        shops = MockExploreData.shops
+        mapDiveSites = MockExploreData.diveSites
+        mapDiveCenters = MockExploreData.diveCenters
+        mapShops = MockExploreData.shops
+        isLoading = false
+        error = nil
+        hasMorePages[selectedCategory] = false
+    }
+    #endif
+
     // Load data for current category
     func loadData(refresh: Bool = false) async {
+        #if DEBUG
+        if AppStoreScreenshot.isActive {
+            applyScreenshotFixturesIfNeeded()
+            return
+        }
+        #endif
         if refresh {
             currentPage[selectedCategory] = 1
             hasMorePages[selectedCategory] = true
             totalCounts[selectedCategory] = nil // Reset total count on refresh
         }
         
+        let generation = listLoadGeneration
         isLoading = true
         error = nil
+        defer {
+            // Only the latest scheduled load may clear the spinner (avoid races with cancel→reload).
+            if generation == listLoadGeneration {
+                isLoading = false
+            }
+        }
         
         do {
             switch selectedCategory {
@@ -177,10 +221,19 @@ class GenericExploreViewModel: ObservableObject {
             case .shops:
                 try await loadShops(page: currentPage[selectedCategory] ?? 1)
             }
-            isLoading = false
+            guard !Task.isCancelled else { return }
         } catch {
+            guard !Task.isCancelled, !Self.isCancellation(error) else { return }
             self.error = error
-            isLoading = false
+        }
+    }
+
+    /// Cancel any in-flight list fetch, then load (used by category/search/filter UI).
+    func scheduleLoadData(refresh: Bool = false) {
+        listLoadTask?.cancel()
+        listLoadGeneration += 1
+        listLoadTask = Task {
+            await loadData(refresh: refresh)
         }
     }
     
@@ -188,36 +241,92 @@ class GenericExploreViewModel: ObservableObject {
         guard hasMorePages[selectedCategory] == true, !isLoading else {
             return
         }
-        
+
+        // Share listLoadTask with search/category so a filter change cancels in-flight append.
+        listLoadTask?.cancel()
+        listLoadGeneration += 1
+        let generation = listLoadGeneration
+        let category = selectedCategory
+        let search = currentSearchQuery
         let nextPage = (currentPage[selectedCategory] ?? 1) + 1
         currentPage[selectedCategory] = nextPage
-        
-        do {
-            switch selectedCategory {
-            case .diveSites:
-                try await loadDiveSites(page: nextPage, append: true)
-            case .diveCenters:
-                try await loadDiveCenters(page: nextPage, append: true)
-            case .shops:
-                try await loadShops(page: nextPage, append: true)
+
+        let task = Task {
+            do {
+                switch category {
+                case .diveSites:
+                    try await loadDiveSites(
+                        page: nextPage,
+                        append: true,
+                        expectedCategory: category,
+                        expectedSearch: search,
+                        generation: generation
+                    )
+                case .diveCenters:
+                    try await loadDiveCenters(
+                        page: nextPage,
+                        append: true,
+                        expectedCategory: category,
+                        expectedSearch: search,
+                        generation: generation
+                    )
+                case .shops:
+                    try await loadShops(
+                        page: nextPage,
+                        append: true,
+                        expectedCategory: category,
+                        expectedSearch: search,
+                        generation: generation
+                    )
+                }
+            } catch {
+                guard !Task.isCancelled, !Self.isCancellation(error) else { return }
+                guard generation == listLoadGeneration else { return }
+                self.error = error
             }
-        } catch {
-            self.error = error
         }
+        listLoadTask = task
+        await task.value
     }
     
-    private static let diveSitesPageSize = 20
+    private static let explorePageSize = 20
 
-    private func loadDiveSites(page: Int, append: Bool = false) async throws {
-        let itemsPerPage = Self.diveSitesPageSize
+    private func isStaleListLoad(
+        expectedCategory: ExploreCategory,
+        expectedSearch: String,
+        generation: Int
+    ) -> Bool {
+        Task.isCancelled
+            || generation != listLoadGeneration
+            || selectedCategory != expectedCategory
+            || currentSearchQuery != expectedSearch
+    }
+
+    private func loadDiveSites(
+        page: Int,
+        append: Bool = false,
+        expectedCategory: ExploreCategory? = nil,
+        expectedSearch: String? = nil,
+        generation: Int? = nil
+    ) async throws {
+        let itemsPerPage = Self.explorePageSize
+        let category = expectedCategory ?? selectedCategory
+        let search = expectedSearch ?? currentSearchQuery
         let (sites, total) = try await ExploreDataService.shared.getDiveSitesPage(
             filters: diveSiteFilters,
-            searchQuery: currentSearchQuery,
+            searchQuery: search,
             page: page,
             limit: itemsPerPage,
             sortOption: currentSortOption,
             userLocation: userLocation
         )
+
+        if let generation, isStaleListLoad(expectedCategory: category, expectedSearch: search, generation: generation) {
+            if append, currentPage[category] == page {
+                currentPage[category] = max(1, page - 1)
+            }
+            return
+        }
 
         if append {
             diveSites.append(contentsOf: sites)
@@ -225,83 +334,95 @@ class GenericExploreViewModel: ObservableObject {
             diveSites = sites
         }
 
-        totalCounts[selectedCategory] = total
-        hasMorePages[selectedCategory] = page * itemsPerPage < total
+        totalCounts[category] = total
+        hasMorePages[category] = page * itemsPerPage < total
     }
     
-    private func loadDiveCenters(page: Int, append: Bool = false) async throws {
-        
-        if page == 1, let cached = await cacheService.getDiveCenters(filters: diveCenterFilters) {
-            // Sort cached centers
-            let sortedCenters = sortItems(cached, userLocation: userLocation, sortOption: currentSortOption) as? [DiveCenter] ?? cached
-            diveCenters = sortedCenters
-            return
-        }
-        
-        let centers = try await ExploreDataService.shared.getDiveCenters(
+    private func loadDiveCenters(
+        page: Int,
+        append: Bool = false,
+        expectedCategory: ExploreCategory? = nil,
+        expectedSearch: String? = nil,
+        generation: Int? = nil
+    ) async throws {
+        let itemsPerPage = Self.explorePageSize
+        let category = expectedCategory ?? selectedCategory
+        let search = expectedSearch ?? currentSearchQuery
+        let (centers, total) = try await ExploreDataService.shared.getDiveCentersPage(
             filters: diveCenterFilters,
-            searchQuery: currentSearchQuery,
-            page: page
+            searchQuery: search,
+            page: page,
+            limit: itemsPerPage,
+            sortOption: currentSortOption,
+            userLocation: userLocation
         )
-        
-        
-        // Sort centers
-        let sortedCenters = sortItems(centers, userLocation: userLocation, sortOption: currentSortOption) as? [DiveCenter] ?? centers
-        
-        if append {
-            diveCenters.append(contentsOf: sortedCenters)
-        } else {
-            diveCenters = sortedCenters
-            if page == 1 {
-                await cacheService.cacheDiveCenters(centers, filters: diveCenterFilters)
+
+        if let generation, isStaleListLoad(expectedCategory: category, expectedSearch: search, generation: generation) {
+            if append, currentPage[category] == page {
+                currentPage[category] = max(1, page - 1)
             }
-        }
-        
-        
-        hasMorePages[selectedCategory] = centers.count >= 20
-    }
-    
-    private func loadShops(page: Int, append: Bool = false) async throws {
-        if page == 1, let cached = await cacheService.getShops(filters: shopFilters) {
-            // Sort cached shops
-            let sortedShops = sortItems(cached, userLocation: userLocation, sortOption: currentSortOption) as? [Shop] ?? cached
-            shops = sortedShops
             return
         }
-        
-        let loadedShops = try await ExploreDataService.shared.getShops(
-            filters: shopFilters,
-            searchQuery: currentSearchQuery,
-            page: page
-        )
-        
-        // Sort shops
-        let sortedShops = sortItems(loadedShops, userLocation: userLocation, sortOption: currentSortOption) as? [Shop] ?? loadedShops
-        
+
         if append {
-            shops.append(contentsOf: sortedShops)
+            diveCenters.append(contentsOf: centers)
         } else {
-            shops = sortedShops
-            if page == 1 {
-                await cacheService.cacheShops(loadedShops, filters: shopFilters)
-            }
+            diveCenters = centers
         }
-        
-        hasMorePages[selectedCategory] = loadedShops.count >= 20
+
+        totalCounts[category] = total
+        hasMorePages[category] = page * itemsPerPage < total
+    }
+    
+    private func loadShops(
+        page: Int,
+        append: Bool = false,
+        expectedCategory: ExploreCategory? = nil,
+        expectedSearch: String? = nil,
+        generation: Int? = nil
+    ) async throws {
+        let itemsPerPage = Self.explorePageSize
+        let category = expectedCategory ?? selectedCategory
+        let search = expectedSearch ?? currentSearchQuery
+        let (loadedShops, total) = try await ExploreDataService.shared.getShopsPage(
+            filters: shopFilters,
+            searchQuery: search,
+            page: page,
+            limit: itemsPerPage,
+            sortOption: currentSortOption,
+            userLocation: userLocation
+        )
+
+        if let generation, isStaleListLoad(expectedCategory: category, expectedSearch: search, generation: generation) {
+            if append, currentPage[category] == page {
+                currentPage[category] = max(1, page - 1)
+            }
+            return
+        }
+
+        if append {
+            shops.append(contentsOf: loadedShops)
+        } else {
+            shops = loadedShops
+        }
+
+        totalCounts[category] = total
+        hasMorePages[category] = page * itemsPerPage < total
     }
     
     func search(query: String) {
         currentSearchQuery = query
-        Task {
-            await loadData(refresh: true)
+        searchDebounceTask?.cancel()
+        searchDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            scheduleLoadData(refresh: true)
         }
     }
     
     func switchCategory(_ category: ExploreCategory) {
         selectedCategory = category
-        Task {
-            await loadData()
-        }
+        scheduleLoadData()
     }
     
     func changeSortOption(_ option: ExploreSortOption) {
@@ -310,57 +431,85 @@ class GenericExploreViewModel: ObservableObject {
             await applySorting()
         }
     }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    private static func hasMapCoordinate(latitude: Double, longitude: Double) -> Bool {
+        abs(latitude) > 0.0001 || abs(longitude) > 0.0001
+    }
+
+    /// Load pins for the visible map bounds (debounced). Same viewport pipeline for all categories.
+    func loadMapSites(for region: MapRegion) {
+        mapLoadTask?.cancel()
+        mapLoadTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+
+            let center = region.center
+            let span = region.span
+            let north = center.latitude + span.latitudeDelta / 2
+            let south = center.latitude - span.latitudeDelta / 2
+            let east = center.longitude + span.longitudeDelta / 2
+            let west = center.longitude - span.longitudeDelta / 2
+
+            isLoading = true
+            error = nil
+            defer { isLoading = false }
+
+            do {
+                switch selectedCategory {
+                case .diveSites:
+                    let sites = try await NetworkService.shared.searchDiveSitesInBounds(
+                        north: north,
+                        south: south,
+                        east: east,
+                        west: west,
+                        filters: diveSiteFilters,
+                        limit: 500
+                    )
+                    guard !Task.isCancelled else { return }
+                    mapDiveSites = sites
+                case .diveCenters:
+                    let centers = try await NetworkService.shared.searchDiveCentersInBounds(
+                        north: north,
+                        south: south,
+                        east: east,
+                        west: west,
+                        filters: diveCenterFilters,
+                        limit: 500
+                    )
+                    guard !Task.isCancelled else { return }
+                    mapDiveCenters = centers.filter {
+                        Self.hasMapCoordinate(latitude: $0.location.latitude, longitude: $0.location.longitude)
+                    }
+                case .shops:
+                    let loaded = try await NetworkService.shared.searchShopsInBounds(
+                        north: north,
+                        south: south,
+                        east: east,
+                        west: west,
+                        filters: shopFilters,
+                        limit: 500
+                    )
+                    guard !Task.isCancelled else { return }
+                    mapShops = loaded.filter {
+                        $0.type != .online &&
+                        Self.hasMapCoordinate(latitude: $0.location.latitude, longitude: $0.location.longitude)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error
+            }
+        }
+    }
     
     private func applySorting() async {
-        switch selectedCategory {
-        case .diveSites:
-            await loadData(refresh: true)
-        case .diveCenters:
-            diveCenters = sortItems(diveCenters, userLocation: userLocation, sortOption: currentSortOption) as? [DiveCenter] ?? diveCenters
-        case .shops:
-            shops = sortItems(shops, userLocation: userLocation, sortOption: currentSortOption) as? [Shop] ?? shops
-        }
-    }
-    
-    // Generic sorting function
-    private func sortItems<T: ExploreItem>(_ items: [T], userLocation: CLLocation?, sortOption: ExploreSortOption) -> [T] {
-        guard !items.isEmpty else { 
-            return items 
-        }
-        
-        let result: [T]
-        switch sortOption {
-        case .distance:
-            guard let userLocation = userLocation else {
-                // If no user location, fallback to rating
-                result = items.sorted { $0.rating > $1.rating }
-                return result
-            }
-            result = items.sorted { item1, item2 in
-                let distance1 = distance(from: userLocation, to: item1.exploreLocation)
-                let distance2 = distance(from: userLocation, to: item2.exploreLocation)
-                return distance1 < distance2
-            }
-            return result
-        case .rating:
-            result = items.sorted { $0.rating > $1.rating }
-            return result
-        case .name:
-            result = items.sorted { $0.exploreName.localizedCaseInsensitiveCompare($1.exploreName) == .orderedAscending }
-            return result
-        case .reviewCount:
-            result = items.sorted { $0.reviewCount > $1.reviewCount }
-            return result
-        }
-    }
-    
-    // Calculate distance in meters
-    private func distance(from location: CLLocation, to exploreLocation: ExploreLocation) -> Double {
-        let targetLocation = CLLocation(
-            latitude: exploreLocation.latitude,
-            longitude: exploreLocation.longitude
-        )
-        return location.distance(from: targetLocation)
+        await loadData(refresh: true)
     }
 }
 
@@ -405,9 +554,9 @@ extension DiveSiteFilters {
         var count = 0
         if siteType != nil { count += 1 }
         if difficulty != nil { count += 1 }
-        if minDepth != nil { count += 1 }
+        if let minDepth, minDepth > 0 { count += 1 }
         if maxDepth != nil { count += 1 }
-        if minRating != nil { count += 1 }
+        if let minRating, minRating > 0 { count += 1 }
         if country != nil { count += 1 }
         return count
     }
@@ -418,13 +567,11 @@ extension DiveCenterFilters {
         var count = 0
         if city != nil { count += 1 }
         if country != nil { count += 1 }
-        if minRating != nil { count += 1 }
-        if serviceType != nil { count += 1 }
+        if let minRating, minRating > 0 { count += 1 }
+        // serviceType / nitroxAvailable intentionally omitted until services data is reliable.
         if certificationAgency != nil { count += 1 }
         if languages != nil && !(languages?.isEmpty ?? true) { count += 1 }
-        if nitroxAvailable != nil { count += 1 }
         if maxPrice != nil { count += 1 }
-        if maxDistance != nil { count += 1 }
         return count
     }
 }
@@ -434,9 +581,10 @@ extension ShopFilters {
         var count = 0
         if shopType != nil { count += 1 }
         if brands != nil && !(brands?.isEmpty ?? true) { count += 1 }
-        if serviceAvailable != nil { count += 1 }
-        if minRating != nil { count += 1 }
-        if maxDistance != nil { count += 1 }
+        if serviceAvailable == true { count += 1 }
+        if let minRating, minRating > 0 { count += 1 }
+        if country != nil { count += 1 }
+        if region != nil { count += 1 }
         return count
     }
 }

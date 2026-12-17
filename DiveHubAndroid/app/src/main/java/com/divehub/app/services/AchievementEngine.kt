@@ -12,6 +12,10 @@ data class AchievementContext(
     val user: UserDto?,
     val friendsCount: Int,
     val languageTag: String,
+    /** When false, friends API failed and no last-known count — do not undercount as 0. */
+    val friendsCountReliable: Boolean = true,
+    /** When false, dive-log API failed and no last-known list — do not treat as zero dives. */
+    val diveLogsReliable: Boolean = true,
 )
 
 data class AchievementComputed(
@@ -26,14 +30,14 @@ data class AchievementComputed(
 
 object AchievementEngine {
     fun build(definitions: List<AchievementDefinition>, context: AchievementContext): List<AchievementComputed> {
-        val ru = context.languageTag.lowercase().startsWith("ru")
+        val lang = context.languageTag
         return definitions.map { def ->
             val unlocked = unlockAt(def.rule, context)
             val (pFrac, pText) = AchievementProgress.progressFor(def.rule, context)
             AchievementComputed(
                 id = def.id,
-                title = if (ru) def.titleRu else def.titleEn,
-                description = if (ru) def.descriptionRu else def.descriptionEn,
+                title = AchievementExtraCopy.title(lang, def.id, def.titleEn, def.titleRu),
+                description = AchievementExtraCopy.description(lang, def.id, def.descriptionEn, def.descriptionRu),
                 iconName = def.iconName,
                 unlockedAtEpochSec = unlocked,
                 progressFraction = if (unlocked != null) 1.0 else pFrac,
@@ -43,6 +47,7 @@ object AchievementEngine {
     }
 
     private fun unlockAt(rule: AchievementRule, context: AchievementContext): Long? {
+        if (!context.diveLogsReliable && rule.kind.requiresDiveLogs()) return null
         val logs = context.logs.sortedBy { parseEpoch(it.date) ?: Long.MAX_VALUE }
         fun nthEpoch(filtered: List<DiveLogDto>, n: Int): Long? {
             if (n <= 0) return null
@@ -113,11 +118,18 @@ object AchievementEngine {
             AchievementRuleKind.MIN_PHOTOS_IN_SINGLE_DIVE -> logs.firstOrNull { (it.photoUrls?.size ?: 0) >= (rule.valueInt ?: Int.MAX_VALUE) }?.let { parseEpoch(it.date) }
             AchievementRuleKind.NOTES_MAX_LEN_IN_ONE_DIVE -> logs.firstOrNull { (it.notes?.length ?: 0) >= (rule.valueInt ?: Int.MAX_VALUE) }?.let { parseEpoch(it.date) }
             AchievementRuleKind.YEAR_WITH_MIN_DIVE_COUNT -> perYearThresholdEpoch(logs, rule.valueInt ?: Int.MAX_VALUE)
-            AchievementRuleKind.MIN_FRIENDS -> if (context.friendsCount >= (rule.valueInt ?: Int.MAX_VALUE)) nowEpoch() else null
+            AchievementRuleKind.MIN_FRIENDS -> {
+                if (!context.friendsCountReliable) null
+                else if (context.friendsCount >= (rule.valueInt ?: Int.MAX_VALUE)) nowEpoch()
+                else null
+            }
             AchievementRuleKind.HAS_ANY_DIVE_WITH_NOTES -> logs.firstOrNull { !it.notes.isNullOrBlank() }?.let { parseEpoch(it.date) }
             AchievementRuleKind.ALL_DIVES_SHALLOW_MAX_DEPTH -> {
                 val maxD = rule.valueDouble ?: Double.MIN_VALUE
                 if (logs.size >= 10 && logs.all { it.maxDepth <= maxD }) parseEpoch(logs[9].date) else null
+            }
+            AchievementRuleKind.MIN_UNIQUE_COUNTRIES -> uniqueThresholdEpoch(logs, rule.valueInt ?: Int.MAX_VALUE) {
+                it.country?.trim()?.lowercase()
             }
         }
     }

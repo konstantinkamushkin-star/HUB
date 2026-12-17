@@ -12,12 +12,18 @@ import com.divehub.app.data.remote.dto.FeedPostDto
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import com.divehub.app.services.FeedVideoPrep
 import java.io.File
 
 class FeedRepository(private val graph: AppGraph) {
     suspend fun list(cursor: String?, hashtag: String? = null): FeedListResponse {
         val tag = hashtag?.trim()?.removePrefix("#")?.lowercase()?.takeIf { it.isNotEmpty() }
         return graph.feedApi().listPosts(limit = 20, cursor = cursor, hashtag = tag)
+    }
+
+    suspend fun listProfilePosts(userId: String, cursor: String? = null): FeedListResponse {
+        return graph.feedApi().listProfilePosts(userId = userId, limit = 20, cursor = cursor)
     }
 
     suspend fun create(
@@ -38,6 +44,10 @@ class FeedRepository(private val graph: AppGraph) {
         )
     }
 
+    suspend fun deletePost(postId: String) {
+        graph.feedApi().deletePost(postId)
+    }
+
     suspend fun toggleLike(postId: String): FeedPostDto {
         return graph.feedApi().toggleLike(postId)
     }
@@ -53,10 +63,26 @@ class FeedRepository(private val graph: AppGraph) {
     /** Same endpoint as logbook — use DiveLogsApi so parsing matches working logbook list. */
     suspend fun diveLogs(): List<DiveLogDto> = graph.diveLogsApi().list()
 
-    suspend fun uploadMedia(context: Context, uri: Uri): String {
+    suspend fun uploadMedia(
+        context: Context,
+        uri: Uri,
+        visibility: String? = null,
+    ): String {
         val resolver = context.contentResolver
-        val mime = resolver.getType(uri)?.lowercase().orEmpty()
-        val isVideo = mime.startsWith("video/")
+        val mimeFromResolver = resolver.getType(uri)?.lowercase().orEmpty()
+        val extFromUri = uri.path?.substringAfterLast('.', missingDelimiterValue = "")?.lowercase().orEmpty()
+        val videoExts = setOf("mp4", "mov", "m4v", "3gp", "avi")
+        val imageExts = setOf("png", "jpg", "jpeg", "webp")
+
+        val isVideo = mimeFromResolver.startsWith("video/") || extFromUri in videoExts
+        val mime = when {
+            mimeFromResolver.isNotBlank() -> mimeFromResolver
+            isVideo -> if (extFromUri == "mov") "video/quicktime" else "video/mp4"
+            extFromUri == "png" -> "image/png"
+            extFromUri in imageExts && extFromUri.isNotBlank() -> "image/jpeg"
+            else -> "image/jpeg"
+        }
+
         val ext = when {
             isVideo && mime.contains("mp4") -> ".mp4"
             isVideo && mime.contains("quicktime") -> ".mov"
@@ -65,17 +91,34 @@ class FeedRepository(private val graph: AppGraph) {
             else -> ".jpg"
         }
         val mediaType = if (isVideo) {
-            (mime.ifBlank { "video/mp4" }).toMediaType()
+            "video/mp4".toMediaType()
         } else {
-            (mime.ifBlank { "image/jpeg" }).toMediaType()
+            mime.toMediaType()
         }
-        val input = resolver.openInputStream(uri) ?: error("Unable to read file")
-        val temp = File.createTempFile("feed_upload_", ext, context.cacheDir)
-        temp.outputStream().use { out -> input.use { it.copyTo(out) } }
+        val temp: File
+        if (isVideo) {
+            temp = FeedVideoPrep.prepareForFeedUpload(context, uri)
+        } else {
+            val input = resolver.openInputStream(uri) ?: error("Unable to read file")
+            temp = File.createTempFile("feed_upload_", ext, context.cacheDir)
+            temp.outputStream().use { out -> input.use { it.copyTo(out) } }
+        }
         val body = temp.asRequestBody(mediaType)
         val part = MultipartBody.Part.createFormData("file", temp.name, body)
-        val res = graph.feedApi().uploadMedia(part)
-        temp.delete()
-        return res.path ?: res.url ?: error("Upload failed")
+        val visibilityPart = visibility
+            ?.takeIf { it.isNotBlank() }
+            ?.toRequestBody("text/plain".toMediaType())
+        try {
+            val res = graph.feedApi().uploadMedia(part, visibilityPart)
+            // Private drafts (certs / contributions) must keep ?exp=&sig=&uid= so the
+            // API can prove ownership; public feed stores unsigned canonical path.
+            return if (visibility?.equals("private", ignoreCase = true) == true) {
+                res.url ?: res.path ?: error("Upload failed")
+            } else {
+                res.path ?: res.url ?: error("Upload failed")
+            }
+        } finally {
+            temp.delete()
+        }
     }
 }

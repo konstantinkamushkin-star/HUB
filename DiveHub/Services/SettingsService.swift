@@ -50,8 +50,8 @@ enum MeasurementUnit: String, Codable, CaseIterable {
     
     var displayName: String {
         switch self {
-        case .metric: return "Metric (m, °C)"
-        case .imperial: return "Imperial (ft, °F)"
+        case .metric: return LocalizationService.shared.localizedString("unitMetric", table: "settings")
+        case .imperial: return LocalizationService.shared.localizedString("unitImperial", table: "settings")
         }
     }
 }
@@ -87,6 +87,8 @@ class SettingsService: ObservableObject {
     @Published var measurementUnits = MeasurementUnits.metric
     @Published var themePreference: AppThemePreference = .system
     @Published var interfaceScalePreset: InterfaceScalePreset = .standard
+    /// Last failed privacy/notification sync (user-facing); cleared on success.
+    @Published var settingsSyncError: String?
 
     private let notificationSettingsKey = "notification_settings"
     private let privacySettingsKey = "privacy_settings"
@@ -142,76 +144,281 @@ class SettingsService: ObservableObject {
     }
     
     func saveNotificationSettings() {
-        if let data = try? JSONEncoder().encode(notificationSettings) {
-            UserDefaults.standard.set(data, forKey: notificationSettingsKey)
-        }
-        
-        // Also save to API
-        Task {
-            await syncNotificationSettingsToAPI()
+        // Optimistic UI already mutated `notificationSettings`; only persist after API OK
+        // (parity with Android ProfilePreferencesRepository rollback).
+        let attempted = notificationSettings
+        let previous = persistedNotificationSettings()
+        Task { @MainActor in
+            let ok = await syncNotificationSettingsToAPI()
+            if ok {
+                if let data = try? JSONEncoder().encode(attempted) {
+                    UserDefaults.standard.set(data, forKey: notificationSettingsKey)
+                }
+            } else {
+                notificationSettings = previous
+            }
         }
     }
     
     func savePrivacySettings() {
+        let attempted = privacySettings
+        let previous = persistedPrivacySettings()
+        let previousShare = AuthenticationService.shared.currentUser?.shareLocation
+        let previousShowInSearch = AuthenticationService.shared.currentUser?.showInFriendSearch
+
+        // Optimistic in-memory profile so UI stays consistent until sync finishes.
+        if var user = AuthenticationService.shared.currentUser {
+            user.shareLocation = privacySettings.shareLocation
+            user.showInFriendSearch = privacySettings.showInFriendSearch
+            AuthenticationService.shared.currentUser = user
+        }
+        
+        Task { @MainActor in
+            let ok = await syncPrivacySettingsToAPI()
+            if ok {
+                if privacySettings.shareLocation {
+                    // POST /location also sends shareLocation:true if privacy PATCH lagged.
+                    let locOk = await LocationSharingService.shared.syncLastKnownToServerIfSharing()
+                    let newlyEnabled = attempted.shareLocation && !previous.shareLocation
+                    if !locOk && newlyEnabled {
+                        // Keep share ON (already patched). Never roll local prefs back
+                        // while the server still has sharing enabled (fake "off").
+                        if let data = try? JSONEncoder().encode(attempted) {
+                            UserDefaults.standard.set(data, forKey: privacySettingsKey)
+                        }
+                        settingsSyncError = LocalizationService.shared.localizedString(
+                            "locationUploadFailed",
+                            table: "settings"
+                        )
+                        return
+                    }
+                } else {
+                    LocationSharingService.shared.stopUpdates()
+                }
+                if let data = try? JSONEncoder().encode(attempted) {
+                    UserDefaults.standard.set(data, forKey: privacySettingsKey)
+                }
+            } else {
+                // Do not leave toggles/UserDefaults looking like a successful cloud save.
+                privacySettings = previous
+                if var user = AuthenticationService.shared.currentUser {
+                    user.shareLocation = previousShare
+                    user.showInFriendSearch = previousShowInSearch
+                    AuthenticationService.shared.currentUser = user
+                }
+            }
+        }
+    }
+
+    private func persistedNotificationSettings() -> NotificationSettings {
+        if let data = UserDefaults.standard.data(forKey: notificationSettingsKey),
+           let settings = try? JSONDecoder().decode(NotificationSettings.self, from: data) {
+            return settings
+        }
+        return NotificationSettings()
+    }
+
+    private func persistedPrivacySettings() -> PrivacySettings {
+        if let data = UserDefaults.standard.data(forKey: privacySettingsKey),
+           let settings = try? JSONDecoder().decode(PrivacySettings.self, from: data) {
+            return settings
+        }
+        return PrivacySettings()
+    }
+
+    /// Merge privacy flags from authenticated user profile (server source of truth).
+    func applyPrivacyFromServerUser(_ user: User) {
+        var changed = false
+        if let share = user.shareLocation, privacySettings.shareLocation != share {
+            privacySettings.shareLocation = share
+            changed = true
+        }
+        if let show = user.showInFriendSearch, privacySettings.showInFriendSearch != show {
+            privacySettings.showInFriendSearch = show
+            changed = true
+        }
+        if let rev = user.privacySettingsRev, privacySettings.privacySettingsRev != rev {
+            privacySettings.privacySettingsRev = rev
+            changed = true
+        }
+        if let ns = user.diverProfile?.notificationSettings {
+            if let v = ns.pushNotifications, notificationSettings.pushNotifications != v {
+                notificationSettings.pushNotifications = v
+                changed = true
+            }
+            if let v = ns.bookingReminders, notificationSettings.bookingReminders != v {
+                notificationSettings.bookingReminders = v
+                changed = true
+            }
+            if let v = ns.friendActivity, notificationSettings.friendActivity != v {
+                notificationSettings.friendActivity = v
+                changed = true
+            }
+            if let v = ns.newMessages, notificationSettings.newMessages != v {
+                notificationSettings.newMessages = v
+                changed = true
+            }
+        }
+        if let rev = user.diverProfile?.notificationSettingsRev,
+           notificationSettings.notificationSettingsRev != rev {
+            notificationSettings.notificationSettingsRev = rev
+            changed = true
+        }
+        guard changed else { return }
         if let data = try? JSONEncoder().encode(privacySettings) {
             UserDefaults.standard.set(data, forKey: privacySettingsKey)
         }
-        
-        // Also save to API
-        Task {
-            await syncPrivacySettingsToAPI()
+        if let data = try? JSONEncoder().encode(notificationSettings) {
+            UserDefaults.standard.set(data, forKey: notificationSettingsKey)
         }
     }
+
+    func syncPrivacyToServer() async {
+        _ = await syncPrivacySettingsToAPI()
+    }
     
-    private func syncNotificationSettingsToAPI() async {
+    @discardableResult
+    private func syncNotificationSettingsToAPI() async -> Bool {
         do {
             struct SettingsRequest: Codable {
                 let pushNotifications: Bool
                 let bookingReminders: Bool
                 let friendActivity: Bool
                 let newMessages: Bool
+                let expectedNotificationSettingsRev: Int
+            }
+            struct SettingsResponse: Codable {
+                let ok: Bool?
+                let notificationSettingsRev: Int?
             }
             
             let request = SettingsRequest(
                 pushNotifications: notificationSettings.pushNotifications,
                 bookingReminders: notificationSettings.bookingReminders,
                 friendActivity: notificationSettings.friendActivity,
-                newMessages: notificationSettings.newMessages
+                newMessages: notificationSettings.newMessages,
+                expectedNotificationSettingsRev: notificationSettings.notificationSettingsRev
             )
             
-            _ = try await NetworkService.shared.request(
+            let res: SettingsResponse = try await NetworkService.shared.request(
                 endpoint: "/api/users/me/settings/notifications",
                 method: .patch,
                 body: request
-            ) as EmptyResponse
+            )
+            if let rev = res.notificationSettingsRev {
+                notificationSettings.notificationSettingsRev = rev
+                if let data = try? JSONEncoder().encode(notificationSettings) {
+                    UserDefaults.standard.set(data, forKey: notificationSettingsKey)
+                }
+            }
+            settingsSyncError = nil
+            return true
         } catch {
-            // Silently fail - settings are saved locally
+            if NetworkError.isConflict(error) {
+                await rebasePrefsFromServer()
+            }
+            settingsSyncError = NetworkError.userFacingMessage(error)
+            return false
         }
     }
     
-    private func syncPrivacySettingsToAPI() async {
+    @discardableResult
+    private func syncPrivacySettingsToAPI() async -> Bool {
         do {
             struct PrivacyRequest: Codable {
                 let shareLocation: Bool
                 let publicProfile: Bool
                 let showInFriendSearch: Bool
                 let shareLogbook: Bool
+                let expectedPrivacySettingsRev: Int
+            }
+            struct PrivacyResponse: Codable {
+                let ok: Bool?
+                let privacySettingsRev: Int?
             }
             
             let request = PrivacyRequest(
                 shareLocation: privacySettings.shareLocation,
                 publicProfile: privacySettings.publicProfile,
                 showInFriendSearch: privacySettings.showInFriendSearch,
-                shareLogbook: privacySettings.shareLogbook
+                shareLogbook: privacySettings.shareLogbook,
+                expectedPrivacySettingsRev: privacySettings.privacySettingsRev
             )
             
-            _ = try await NetworkService.shared.request(
+            let res: PrivacyResponse = try await NetworkService.shared.request(
                 endpoint: "/api/users/me/settings/privacy",
                 method: .patch,
                 body: request
-            ) as EmptyResponse
+            )
+            if let rev = res.privacySettingsRev {
+                privacySettings.privacySettingsRev = rev
+                if var user = AuthenticationService.shared.currentUser {
+                    user.privacySettingsRev = rev
+                    AuthenticationService.shared.currentUser = user
+                }
+                if let data = try? JSONEncoder().encode(privacySettings) {
+                    UserDefaults.standard.set(data, forKey: privacySettingsKey)
+                }
+            }
+            settingsSyncError = nil
+            return true
         } catch {
-            // Silently fail - settings are saved locally
+            if NetworkError.isConflict(error) {
+                await rebasePrefsFromServer()
+            }
+            settingsSyncError = NetworkError.userFacingMessage(error)
+            return false
+        }
+    }
+
+    /// Persist `diverProfile.privacy` show* flags (PATCH /auth/me strips nested `privacy`).
+    @discardableResult
+    func syncProfilePrivacyFlags(_ privacy: DiverPrivacyPayload) async -> Bool {
+        do {
+            struct ProfilePrivacyRequest: Codable {
+                let profilePrivacy: DiverPrivacyPayload
+                let expectedPrivacySettingsRev: Int
+            }
+            struct PrivacyResponse: Codable {
+                let ok: Bool?
+                let privacySettingsRev: Int?
+            }
+            let request = ProfilePrivacyRequest(
+                profilePrivacy: privacy,
+                expectedPrivacySettingsRev: privacySettings.privacySettingsRev
+            )
+            let res: PrivacyResponse = try await NetworkService.shared.request(
+                endpoint: "/api/users/me/settings/privacy",
+                method: .patch,
+                body: request
+            )
+            if let rev = res.privacySettingsRev {
+                privacySettings.privacySettingsRev = rev
+                if var user = AuthenticationService.shared.currentUser {
+                    user.privacySettingsRev = rev
+                    AuthenticationService.shared.currentUser = user
+                }
+                if let data = try? JSONEncoder().encode(privacySettings) {
+                    UserDefaults.standard.set(data, forKey: privacySettingsKey)
+                }
+            }
+            settingsSyncError = nil
+            return true
+        } catch {
+            if NetworkError.isConflict(error) {
+                await rebasePrefsFromServer()
+            }
+            settingsSyncError = NetworkError.userFacingMessage(error)
+            return false
+        }
+    }
+
+    private func rebasePrefsFromServer() async {
+        _ = await AuthenticationService.shared.refreshSessionUserFromServer()
+        if let user = AuthenticationService.shared.currentUser {
+            await MainActor.run {
+                applyPrivacyFromServerUser(user)
+            }
         }
     }
     
@@ -243,6 +450,12 @@ extension Notification.Name {
     static let diveHubExploreApplyDiveSitesMap = Notification.Name("diveHubExploreApplyDiveSitesMap")
     /// Switch main tab to Social (Feed friend recommendation).
     static let diveHubNavigateToSocial = Notification.Name("diveHubNavigateToSocial")
+    /// Generic in-app deep link (`divehub://…`) from notifications / share.
+    static let diveHubOpenURL = Notification.Name("diveHubOpenURL")
+    /// `divehub://social?groupTripId=` — open Trips hub Group Trips segment.
+    static let diveHubOpenGroupTrip = Notification.Name("diveHubOpenGroupTrip")
+    /// Access/refresh tokens are invalid — `AuthenticationService` should sign out.
+    static let diveHubSessionExpired = Notification.Name("diveHubSessionExpired")
 }
 
 struct NotificationSettings: Codable {
@@ -250,6 +463,7 @@ struct NotificationSettings: Codable {
     var bookingReminders: Bool = true
     var friendActivity: Bool = true
     var newMessages: Bool = true
+    var notificationSettingsRev: Int = 0
 }
 
 struct PrivacySettings: Codable {
@@ -257,4 +471,5 @@ struct PrivacySettings: Codable {
     var publicProfile: Bool = false
     var showInFriendSearch: Bool = true
     var shareLogbook: Bool = false // Allow others to see dives at dive sites
+    var privacySettingsRev: Int = 0
 }

@@ -29,6 +29,14 @@ struct ShopsManagementView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
+                if let err = viewModel.error, !err.isEmpty {
+                    Text(err)
+                        .font(.subheadline)
+                        .foregroundColor(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                }
                 if viewModel.isLoading {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -40,6 +48,12 @@ struct ShopsManagementView: View {
                         Text("ui_admin_no_shops_found".localized)
                             .font(.headline)
                             .foregroundColor(.gray)
+                        if viewModel.error != nil {
+                            Button(localizationService.localizedString("retry", table: "common")) {
+                                Task { await viewModel.loadShops() }
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         Button("ui_add_first_shop".localized) {
                             showingAddShop = true
                         }
@@ -70,19 +84,15 @@ struct ShopsManagementView: View {
                     }
                 }
             }
-            .searchable(text: $searchText, prompt: "Search shops")
+            .searchable(text: $searchText, prompt: localizationService.localizedString("adminSearchShops", table: "admin"))
             .sheet(isPresented: $showingAddShop) {
                 AddEditShopView(shop: nil) { shop in
-                    Task {
-                        await viewModel.createShop(shop)
-                    }
+                    try await viewModel.createShop(shop)
                 }
             }
             .sheet(item: $selectedShop) { shop in
                 AddEditShopView(shop: shop) { updatedShop in
-                    Task {
-                        await viewModel.updateShop(shop.id, updatedShop)
-                    }
+                    try await viewModel.updateShop(shop.id, updatedShop)
                 }
             }
             .onAppear {
@@ -97,7 +107,12 @@ struct ShopsManagementView: View {
         for index in offsets {
             let shop = filteredShops[index]
             Task {
-                await viewModel.deleteShop(shop.id)
+                do {
+                    try await viewModel.deleteShop(shop.id)
+                } catch {
+                    // Error surfaced via viewModel.error; list reloads to restore row.
+                    await viewModel.loadShops()
+                }
             }
         }
     }
@@ -173,7 +188,7 @@ struct ShopRowView: View {
 
 struct AddEditShopView: View {
     let shop: Shop?
-    let onSave: (Shop) -> Void
+    let onSave: (Shop) async throws -> Void
     
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -192,10 +207,19 @@ struct AddEditShopView: View {
     @State private var website = ""
     @State private var photoUrls: [String] = []
     @State private var newPhotoUrl = ""
+    @State private var isSaving = false
+    @State private var saveError: String?
     
     var body: some View {
         NavigationView {
             Form {
+                if let saveError, !saveError.isEmpty {
+                    Section {
+                        Text(saveError)
+                            .foregroundColor(.red)
+                            .font(.subheadline)
+                    }
+                }
                 Section("ui_basic_information".localized) {
                     TextField("ui_admin_name".localized, text: $name)
                     TextField("ui_admin_description".localized, text: $description, axis: .vertical)
@@ -277,12 +301,17 @@ struct AddEditShopView: View {
                     Button("ui_cancel".localized) {
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("ui_save".localized) {
-                        saveShop()
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("ui_save".localized) {
+                            Task { await saveShop() }
+                        }
+                        .disabled(name.isEmpty || isSaving)
                     }
-                    .disabled(name.isEmpty)
                 }
             }
             .onAppear {
@@ -310,7 +339,12 @@ struct AddEditShopView: View {
         photoUrls = shop.photos
     }
     
-    private func saveShop() {
+    private func saveShop() async {
+        guard !isSaving else { return }
+        isSaving = true
+        saveError = nil
+        defer { isSaving = false }
+
         var updatedShop = shop ?? Shop(
             id: UUID().uuidString,
             name: name,
@@ -356,8 +390,12 @@ struct AddEditShopView: View {
             website: website.isEmpty ? nil : website
         )
         
-        onSave(updatedShop)
-        dismiss()
+        do {
+            try await onSave(updatedShop)
+            dismiss()
+        } catch {
+            saveError = NetworkError.userFacingMessage(error)
+        }
     }
 }
 
@@ -384,133 +422,132 @@ class ShopsAdminViewModel: ObservableObject {
             )
             
             shops = response.data
-        } catch let err {
-            error = err.localizedDescription
-            print("Error loading shops: \(err.localizedDescription)")
+        } catch {
+            self.error = NetworkError.userFacingMessage(error)
         }
         
         isLoading = false
     }
     
-    func createShop(_ shop: Shop) async {
+    func createShop(_ shop: Shop) async throws {
+        error = nil
+        struct CreateShopRequest: Codable {
+            let name: String
+            let description: String
+            let type: String
+            let brands: [String]
+            let serviceAvailable: Bool
+            let latitude: Double?
+            let longitude: Double?
+            let country: String?
+            let city: String?
+            let address: String?
+            let email: String?
+            let phone: String?
+            let website: String?
+            let photoUrls: [String]
+        }
+        
+        let request = CreateShopRequest(
+            name: shop.name,
+            description: shop.description,
+            type: shop.type.rawValue,
+            brands: shop.brands,
+            serviceAvailable: shop.serviceAvailable,
+            latitude: shop.location.latitude,
+            longitude: shop.location.longitude,
+            country: shop.location.country,
+            city: shop.location.city,
+            address: shop.location.address,
+            email: shop.contactInfo?.email,
+            phone: shop.contactInfo?.phone,
+            website: shop.contactInfo?.website,
+            photoUrls: shop.photos
+        )
+        
+        struct ShopResponse: Codable {
+            let success: Bool
+            let data: Shop
+        }
+        
         do {
-            struct CreateShopRequest: Codable {
-                let name: String
-                let description: String
-                let type: String
-                let brands: [String]
-                let serviceAvailable: Bool
-                let latitude: Double?
-                let longitude: Double?
-                let country: String?
-                let city: String?
-                let address: String?
-                let email: String?
-                let phone: String?
-                let website: String?
-                let photoUrls: [String]
-            }
-            
-            let request = CreateShopRequest(
-                name: shop.name,
-                description: shop.description,
-                type: shop.type.rawValue,
-                brands: shop.brands,
-                serviceAvailable: shop.serviceAvailable,
-                latitude: shop.location.latitude,
-                longitude: shop.location.longitude,
-                country: shop.location.country,
-                city: shop.location.city,
-                address: shop.location.address,
-                email: shop.contactInfo?.email,
-                phone: shop.contactInfo?.phone,
-                website: shop.contactInfo?.website,
-                photoUrls: shop.photos
-            )
-            
-            struct ShopResponse: Codable {
-                let success: Bool
-                let data: Shop
-            }
-            
             let _: ShopResponse = try await NetworkService.shared.request(
                 endpoint: "/api/v1/shops",
                 method: .post,
                 body: request
             )
-            
             await loadShops()
-        } catch let err {
-            error = err.localizedDescription
-            print("Error creating shop: \(err.localizedDescription)")
+        } catch {
+            self.error = NetworkError.userFacingMessage(error)
+            throw error
         }
     }
     
-    func updateShop(_ id: String, _ shop: Shop) async {
+    func updateShop(_ id: String, _ shop: Shop) async throws {
+        error = nil
+        struct UpdateShopRequest: Codable {
+            let name: String?
+            let description: String?
+            let type: String?
+            let brands: [String]?
+            let serviceAvailable: Bool?
+            let latitude: Double?
+            let longitude: Double?
+            let country: String?
+            let city: String?
+            let address: String?
+            let email: String?
+            let phone: String?
+            let website: String?
+            let photoUrls: [String]?
+        }
+        
+        let request = UpdateShopRequest(
+            name: shop.name,
+            description: shop.description,
+            type: shop.type.rawValue,
+            brands: shop.brands,
+            serviceAvailable: shop.serviceAvailable,
+            latitude: shop.location.latitude,
+            longitude: shop.location.longitude,
+            country: shop.location.country,
+            city: shop.location.city,
+            address: shop.location.address,
+            email: shop.contactInfo?.email,
+            phone: shop.contactInfo?.phone,
+            website: shop.contactInfo?.website,
+            photoUrls: shop.photos
+        )
+        
+        struct ShopResponse: Codable {
+            let success: Bool
+            let data: Shop
+        }
+        
         do {
-            struct UpdateShopRequest: Codable {
-                let name: String?
-                let description: String?
-                let type: String?
-                let brands: [String]?
-                let serviceAvailable: Bool?
-                let latitude: Double?
-                let longitude: Double?
-                let country: String?
-                let city: String?
-                let address: String?
-                let email: String?
-                let phone: String?
-                let website: String?
-                let photoUrls: [String]?
-            }
-            
-            let request = UpdateShopRequest(
-                name: shop.name,
-                description: shop.description,
-                type: shop.type.rawValue,
-                brands: shop.brands,
-                serviceAvailable: shop.serviceAvailable,
-                latitude: shop.location.latitude,
-                longitude: shop.location.longitude,
-                country: shop.location.country,
-                city: shop.location.city,
-                address: shop.location.address,
-                email: shop.contactInfo?.email,
-                phone: shop.contactInfo?.phone,
-                website: shop.contactInfo?.website,
-                photoUrls: shop.photos
-            )
-            
-            struct ShopResponse: Codable {
-                let success: Bool
-                let data: Shop
-            }
-            
             let _: ShopResponse = try await NetworkService.shared.request(
                 endpoint: "/api/v1/shops/\(id)",
                 method: .put,
                 body: request
             )
-            
             await loadShops()
-        } catch let err {
-            error = err.localizedDescription
-            print("Error updating shop: \(err.localizedDescription)")
+        } catch {
+            self.error = NetworkError.userFacingMessage(error)
+            throw error
         }
     }
     
-    func deleteShop(_ id: String) async {
+    func deleteShop(_ id: String) async throws {
+        error = nil
         do {
             let _: [String: String] = try await NetworkService.shared.request(
                 endpoint: "/api/v1/shops/\(id)",
                 method: .delete
             )
-            
             await loadShops()
-        } catch let err {
-            error = err.localizedDescription
-            print("Error deleting shop: \(err.localizedDescription)")
+        } catch {
+            self.error = NetworkError.userFacingMessage(error)
+            throw error
         }
     }
 }

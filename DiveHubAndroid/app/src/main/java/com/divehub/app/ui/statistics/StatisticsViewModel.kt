@@ -9,6 +9,7 @@ import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.LogbookRepository
 import com.divehub.app.data.remote.dto.DiveLogDto
+import com.divehub.app.util.userFacingErrorMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,17 +64,30 @@ class StatisticsViewModel(
                 refreshError = null,
             )
             val res = getApplication<Application>().resources
+            val offline = runCatching { repo.loadOfflinePendingDtos() }.getOrDefault(emptyList())
             runCatching { repo.list() }
                 .onSuccess { logs ->
+                    val merged = repo.mergeWithOffline(logs, offline)
                     _state.value = StatisticsUiState(
                         loading = false,
-                        stats = computeStats(res, logs),
+                        stats = computeStats(res, merged),
                         error = null,
                         refreshError = null,
                     )
                 }
                 .onFailure { e ->
-                    val msg = e.message ?: res.getString(R.string.common_error)
+                    val msg = getApplication<Application>().userFacingErrorMessage(e)
+                    // Still count pending offline creates when remote list fails.
+                    if (offline.isNotEmpty()) {
+                        val merged = repo.mergeWithOffline(emptyList(), offline)
+                        _state.value = StatisticsUiState(
+                            loading = false,
+                            stats = computeStats(res, merged),
+                            error = null,
+                            refreshError = msg,
+                        )
+                        return@onFailure
+                    }
                     _state.value = if (previous == null) {
                         StatisticsUiState(loading = false, stats = null, error = msg, refreshError = null)
                     } else {

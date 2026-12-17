@@ -3,7 +3,7 @@
 #   docker compose up --build
 # Затем прогоните миграции (с хоста при DB на localhost:5432 или через exec в api после npm ci в образе — см. docs/PRODUCTION_PREP.md).
 #
-# Обязательно задайте JWT_SECRET и CORS_ORIGINS для реального деплоя; для локального docker подойдут переменные окружения хоста или .env рядом с compose.
+# JWT_SECRET обязателен в `.env` (compose падает без него — слабого default нет). CORS_ORIGINS — для реального деплоя.
 #
 # Опционально: локальный перевод без Google (LibreTranslate). Первый старт скачивает модели — долго и тяжело по RAM.
 #   docker compose --profile translate up -d libretranslate
@@ -32,6 +32,7 @@ services:
     image: redis:7-alpine
     # Порт 6379 только внутри сети compose (иначе конфликт с redis на хосте).
     command: redis-server --appendonly yes
+    restart: unless-stopped
     volumes:
       - divehub_redis:/data
 
@@ -48,6 +49,7 @@ services:
 
   api:
     build: .
+    restart: unless-stopped
     # Секреты и OAuth из backend/.env (APPLE_CLIENT_IDS, GOOGLE_CLIENT_ID, SMTP, …).
     env_file:
       - .env
@@ -60,7 +62,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
-      JWT_SECRET: ${JWT_SECRET:-docker-local-only-generate-real-secret-for-prod}
+      # Required — no weak default. Set in `.env` (see `.env.example` / `.env.production.example`).
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env — openssl rand -base64 48}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001}
       DB_HOST: postgres
       DB_PORT: "5432"
@@ -69,11 +72,19 @@ services:
       DB_DATABASE: ${POSTGRES_DB:-divehub}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      # Russian account PII. Empty host keeps a single database (local/dev).
+      RU_DB_HOST: ${RU_DB_HOST:-}
+      RU_DB_PORT: ${RU_DB_PORT:-5432}
+      RU_DB_USERNAME: ${RU_DB_USERNAME:-}
+      RU_DB_PASSWORD: ${RU_DB_PASSWORD:-}
+      RU_DB_DATABASE: ${RU_DB_DATABASE:-ru_accounts}
       # Контейнерный UVM (сервис uvm). Для UVM на хосте задайте в .env: UVM_URL=http://host.docker.internal:8011
       UVM_URL: ${UVM_URL:-http://uvm:8010}
       # Подводный AI в редакторе фото: Nest зовёт POST {AI_UNDERWATER_SERVICE_URL}/process (при 404 — fallback на UVM /v1/...).
       # Должен совпадать с UVM/ai-service в той же docker-сети, иначе health вернёт available:false.
       AI_UNDERWATER_SERVICE_URL: ${AI_UNDERWATER_SERVICE_URL:-http://uvm:8010}
+      # Intermediate Dive Editor uploads; results go to uploads/media. Keep on shared uploads volume.
+      IMAGE_PROCESSING_WORK_DIR: ${IMAGE_PROCESSING_WORK_DIR:-/app/uploads/image-processing}
       # OAuth (значения из .env; fallback для Apple — Bundle ID приложения)
       APPLE_CLIENT_ID: ${APPLE_CLIENT_ID:-}
       APPLE_CLIENT_IDS: ${APPLE_CLIENT_IDS:-Dive-Hub.ru}
@@ -81,6 +92,15 @@ services:
       GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
       # Раскомментируйте при `docker compose --profile translate up`:
       # LIBRETRANSLATE_URL: http://libretranslate:5000
+      # Push (FCM / APNs) — paths inside container; see secrets/ + .env
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+      FIREBASE_SERVICE_ACCOUNT_PATH: ${FIREBASE_SERVICE_ACCOUNT_PATH:-}
+      APNS_KEY_PATH: ${APNS_KEY_PATH:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-Dive-Hub.ru}
+      APNS_USE_SANDBOX: ${APNS_USE_SANDBOX:-false}
     depends_on:
       postgres:
         condition: service_healthy
@@ -90,6 +110,7 @@ services:
         condition: service_healthy
     volumes:
       - divehub_uploads:/app/uploads
+      - ./secrets:/app/secrets:ro
 
   libretranslate:
     profiles: ["translate"]

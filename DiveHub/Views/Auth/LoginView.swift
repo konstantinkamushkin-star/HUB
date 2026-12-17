@@ -17,6 +17,13 @@ struct LoginView: View {
     @State private var showSignUp = false
     @State private var showForgotPassword = false
     @State private var showDiveCenterRegistration = false
+    @State private var pendingOAuthProvider: OAuthConsentProvider?
+    @State private var showOAuthConsentSheet = false
+    @State private var pendingOAuthLink: PendingOAuthLink?
+    @State private var showOAuthLinkSheet = false
+    /// Held until the consent sheet is gone, then shown as the sign-up form.
+    @State private var queuedOAuthSignup: PendingOAuthSignup?
+    @State private var pendingOAuthSignup: PendingOAuthSignup?
     @State private var errorMessage: String?
     
     var body: some View {
@@ -26,11 +33,31 @@ struct LoginView: View {
                 DiveHubLogoMark(color: .divePrimary)
                     .aspectRatio(1, contentMode: .fit)
                     .frame(width: 92, height: 92)
-                Text(localizationService.localizedString("appName"))
+                Text(AppBrand.name)
                     .font(.largeTitle)
                     .fontWeight(.bold)
+                #if DEBUG
+                Text(email.isEmpty || password.isEmpty ? "prefill:off" : "prefill:on")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("auth_prefill_status")
+                #endif
             }
             .padding(.top, 60)
+            .onAppear {
+                applyUITestPrefillIfNeeded()
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains(where: {
+                    $0 == "-DH_UI_TEST_AUTOSUBMIT"
+                        || $0 == "DH_UI_TEST_AUTOSUBMIT"
+                        || $0.hasPrefix("DH_UI_TEST_AUTOSUBMIT=")
+                }) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        signIn()
+                    }
+                }
+                #endif
+            }
             
             // Form
             VStack(spacing: 16) {
@@ -38,9 +65,11 @@ struct LoginView: View {
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .keyboardType(.emailAddress)
                     .autocapitalization(.none)
+                    .accessibilityIdentifier("auth_email")
                 
                 SecureField(localizationService.localizedString("password", table: "auth"), text: $password)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .accessibilityIdentifier("auth_password")
                 
                 // Forgot Password Link
                 HStack {
@@ -50,12 +79,14 @@ struct LoginView: View {
                     }
                     .font(.caption)
                     .foregroundColor(.divePrimary)
+                    .accessibilityIdentifier("auth_forgot_password")
                 }
                 
                 if let error = errorMessage {
                     Text(error)
                         .font(.caption)
                         .foregroundColor(.red)
+                        .accessibilityIdentifier("auth_error")
                 }
                 
                 Button(action: signIn) {
@@ -73,6 +104,7 @@ struct LoginView: View {
                 .foregroundColor(.white)
                 .cornerRadius(12)
                 .disabled(authService.isLoading || email.isEmpty || password.isEmpty)
+                .accessibilityIdentifier("auth_sign_in")
                 
                 // Divider
                 HStack {
@@ -89,9 +121,8 @@ struct LoginView: View {
                 }
                 .padding(.vertical, 8)
 
-                // OAuth: галка согласия только на экране регистрации; для API при входе уходит тот же юридический текст.
                 VStack(spacing: 12) {
-                    Button(action: { Task { await signInWithAppleTapped() } }) {
+                    Button(action: { beginOAuthSignIn(.apple) }) {
                         HStack(spacing: 10) {
                             Image(systemName: "applelogo")
                                 .font(.title3)
@@ -107,7 +138,7 @@ struct LoginView: View {
                     .buttonStyle(.plain)
                     .disabled(authService.isLoading)
 
-                    Button(action: signInWithGoogle) {
+                    Button(action: { beginOAuthSignIn(.google) }) {
                         GoogleSignInBrandButtonLabel(
                             title: localizationService.localizedString("signInWithGoogle", table: "auth")
                         )
@@ -152,6 +183,51 @@ struct LoginView: View {
         .sheet(isPresented: $showDiveCenterRegistration) {
             DiveCenterRegistrationView()
         }
+        .sheet(isPresented: $showOAuthConsentSheet, onDismiss: {
+            pendingOAuthProvider = nil
+            if let queued = queuedOAuthSignup {
+                queuedOAuthSignup = nil
+                pendingOAuthSignup = queued
+            }
+        }) {
+            OAuthPersonalDataConsentSheet(
+                onAccept: {
+                    Task {
+                        await completeOAuthSignInAfterConsent()
+                        showOAuthConsentSheet = false
+                    }
+                },
+                onCancel: {
+                    pendingOAuthProvider = nil
+                    showOAuthConsentSheet = false
+                }
+            )
+        }
+        .sheet(isPresented: $showOAuthLinkSheet, onDismiss: {
+            pendingOAuthLink = nil
+        }) {
+            if let pending = pendingOAuthLink {
+                OAuthLinkConfirmSheet(
+                    pending: pending,
+                    onLinked: {
+                        pendingOAuthLink = nil
+                        showOAuthLinkSheet = false
+                    },
+                    onCancel: {
+                        pendingOAuthLink = nil
+                        showOAuthLinkSheet = false
+                    }
+                )
+            }
+        }
+        .sheet(item: $pendingOAuthSignup) { pending in
+            OAuthSignupView(
+                pending: pending,
+                onCancel: { pendingOAuthSignup = nil },
+                onCreated: { pendingOAuthSignup = nil }
+            )
+            .environmentObject(authService)
+        }
     }
     
     private func signIn() {
@@ -174,71 +250,72 @@ struct LoginView: View {
             do {
                 try await authService.signIn(email: email, password: password)
             } catch {
-                if let authError = error as? AuthError {
-                    errorMessage = authError.errorDescription
-                } else {
-                    errorMessage = error.localizedDescription
+                await MainActor.run {
+                    if let authError = error as? AuthError {
+                        errorMessage = authError.errorDescription
+                    } else {
+                        errorMessage = NetworkError.userFacingMessage(error)
+                    }
                 }
             }
         }
     }
     
+    private func beginOAuthSignIn(_ provider: OAuthConsentProvider) {
+        errorMessage = nil
+        pendingOAuthProvider = provider
+        showOAuthConsentSheet = true
+    }
+
+    /// Maestro / XCUITest prefill (DEBUG only).
+    /// Maestro: `launchApp.arguments.DH_UI_TEST_EMAIL` / `DH_UI_TEST_PASSWORD`
+    private func applyUITestPrefillIfNeeded() {
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        if let e = env["DH_UI_TEST_EMAIL"], !e.isEmpty {
+            email = e
+        }
+        if let p = env["DH_UI_TEST_PASSWORD"], !p.isEmpty {
+            password = p
+        }
+        // Maestro iOS launch arguments: often `-KEY` `value` pairs or `KEY=value`
+        let args = ProcessInfo.processInfo.arguments
+        for i in 0..<args.count {
+            let a = args[i]
+            if a == "-DH_UI_TEST_EMAIL" || a == "DH_UI_TEST_EMAIL", i + 1 < args.count {
+                email = args[i + 1]
+            } else if a.hasPrefix("-DH_UI_TEST_EMAIL=") {
+                email = String(a.dropFirst("-DH_UI_TEST_EMAIL=".count))
+            } else if a.hasPrefix("DH_UI_TEST_EMAIL=") {
+                email = String(a.dropFirst("DH_UI_TEST_EMAIL=".count))
+            }
+            if a == "-DH_UI_TEST_PASSWORD" || a == "DH_UI_TEST_PASSWORD", i + 1 < args.count {
+                password = args[i + 1]
+            } else if a.hasPrefix("-DH_UI_TEST_PASSWORD=") {
+                password = String(a.dropFirst("-DH_UI_TEST_PASSWORD=".count))
+            } else if a.hasPrefix("DH_UI_TEST_PASSWORD=") {
+                password = String(a.dropFirst("DH_UI_TEST_PASSWORD=".count))
+            }
+        }
+        #endif
+    }
+
     @MainActor
-    private func signInWithAppleTapped() async {
-        errorMessage = nil
-        do {
-            let authorization = try await OAuthService.shared.signInWithApple()
-            try await authService.signInWithApple(
-                authorization: authorization,
-                personalDataConsent: true,
-                personalDataConsentText: ConsentTexts.registrationConsentText()
-            )
-        } catch {
-            if let appleErr = error as? ASAuthorizationError {
-                if appleErr.code == .canceled { return }
-                errorMessage = userFriendlyAppleAuthError(appleErr)
-            } else if let authErr = error as? AuthError {
-                errorMessage = authErr.errorDescription
-            } else {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func signInWithGoogle() {
-        errorMessage = nil
-        Task { @MainActor in
-            do {
-                try await GoogleSignInCoordinator.signInAndAuthenticate(
-                    authService: authService,
-                    personalDataConsent: true,
-                    personalDataConsentText: ConsentTexts.registrationConsentText()
-                )
-            } catch {
-                if GoogleSignInCoordinator.wasUserCanceled(error) {
-                    return
-                }
-                if let authError = error as? AuthError {
-                    errorMessage = authError.errorDescription
-                } else {
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    private func userFriendlyAppleAuthError(_ error: ASAuthorizationError) -> String {
-        switch error.code {
-        case .unknown:
-            return "Не удалось выполнить вход через Apple (AuthorizationError 1000). Проверьте: 1) в таргете включен Sign in with Apple, 2) app Bundle ID зарегистрирован в Apple Developer, 3) для этого App ID включен Sign in with Apple, 4) устройство/симулятор авторизован в Apple ID."
-        case .invalidResponse:
-            return "Apple вернул некорректный ответ. Попробуйте снова."
-        case .notHandled:
-            return "Запрос Apple Sign In не был обработан. Проверьте конфигурацию Signing & Capabilities."
-        case .failed:
-            return "Вход через Apple не выполнен. Проверьте интернет и настройки Apple ID."
-        default:
-            return error.localizedDescription
+    private func completeOAuthSignInAfterConsent() async {
+        guard let provider = pendingOAuthProvider else { return }
+        pendingOAuthProvider = nil
+        switch await OAuthSignInAfterConsent.perform(provider: provider, authService: authService) {
+        case .success, .cancelled:
+            errorMessage = nil
+        case .failed(let message):
+            errorMessage = message
+        case .linkRequired(let pending):
+            errorMessage = localizationService.localizedString("oauthLinkRequired", table: "errors")
+            pendingOAuthLink = pending
+            showOAuthLinkSheet = true
+        case .signupRequired(let pending):
+            errorMessage = nil
+            queuedOAuthSignup = pending
         }
     }
 }
@@ -247,13 +324,25 @@ struct SignUpView: View {
     @StateObject private var authService = AuthenticationService.shared
     @StateObject private var localizationService = LocalizationService.shared
     @Environment(\.dismiss) var dismiss
+    @State private var username = ""
     @State private var email = ""
     @State private var password = ""
     @State private var showPassword = false
     @State private var personalDataConsentAccepted = false
+    @State private var usernameFieldError: String?
+    @State private var pendingOAuthProvider: OAuthConsentProvider?
+    @State private var showOAuthConsentSheet = false
+    @State private var pendingOAuthLink: PendingOAuthLink?
+    @State private var showOAuthLinkSheet = false
+    /// Held until the consent sheet is gone, then shown as the sign-up form.
+    @State private var queuedOAuthSignup: PendingOAuthSignup?
+    @State private var pendingOAuthSignup: PendingOAuthSignup?
     @State private var errorMessage: String?
     @State private var emailFieldError: String?
     @State private var passwordFieldError: String?
+    @State private var avatarPresetURL: String?
+    @State private var avatarImage: UIImage?
+    @State private var countryCode = ""
 
     private var emailTrimmed: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var passwordTrimmed: String { password.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -280,6 +369,8 @@ struct SignUpView: View {
 
     private var isCreateButtonDisabled: Bool {
         if authService.isLoading || !personalDataConsentAccepted { return true }
+        if countryCode.count != 2 { return true }
+        if SocialUsername.normalized(from: username) == nil { return true }
         if emailTrimmed.isEmpty || passwordTrimmed.isEmpty { return true }
         let emailRegex = "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,64}"
         let emailPredicate = NSPredicate(format: "SELF MATCHES %@", emailRegex)
@@ -301,7 +392,7 @@ struct SignUpView: View {
                         .foregroundStyle(.secondary)
 
                     VStack(spacing: 12) {
-                        Button(action: { Task { await signUpWithAppleTapped() } }) {
+                        Button(action: { beginOAuthSignUp(.apple) }) {
                             HStack(spacing: 10) {
                                 Image(systemName: "applelogo")
                                     .font(.title3)
@@ -315,15 +406,15 @@ struct SignUpView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
-                        .disabled(authService.isLoading || !personalDataConsentAccepted)
+                        .disabled(authService.isLoading)
 
-                        Button(action: signUpWithGoogle) {
+                        Button(action: { beginOAuthSignUp(.google) }) {
                             GoogleSignInBrandButtonLabel(
                                 title: localizationService.localizedString("continueWithGoogle", table: "auth")
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(authService.isLoading || !personalDataConsentAccepted)
+                        .disabled(authService.isLoading)
                     }
 
                     HStack {
@@ -334,6 +425,34 @@ struct SignUpView: View {
                         Rectangle().fill(Color.gray.opacity(0.3)).frame(height: 1)
                     }
                     .padding(.vertical, 4)
+
+                    ProfileAvatarChooser(
+                        avatarURL: $avatarPresetURL,
+                        image: $avatarImage,
+                        disabled: authService.isLoading
+                    )
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(localizationService.localizedString("profileOnboardingUsername", table: "onboarding"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("ui_auth_username".localized, text: $username)
+                            .textContentType(.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onChange(of: username) { newValue in
+                                let lowered = newValue.lowercased()
+                                if lowered != newValue { username = lowered }
+                                usernameFieldError = nil
+                            }
+                            .padding(12)
+                            .background(RoundedRectangle(cornerRadius: 10).stroke(Color.gray.opacity(0.35)))
+                        Text(usernameFieldError ?? localizationService.localizedString("usernameInvalidFormat", table: "onboarding"))
+                            .font(.caption)
+                            .foregroundStyle(usernameFieldError == nil ? Color.secondary : Color.red)
+                    }
+
+                    RegistrationCountryField(countryCode: $countryCode, disabled: authService.isLoading)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text(localizationService.localizedString("emailLabel", table: "onboarding"))
@@ -390,7 +509,7 @@ struct SignUpView: View {
                         }
                     }
 
-                    consentRow
+                    PersonalDataConsentRow(isAccepted: $personalDataConsentAccepted)
 
                     if let error = errorMessage {
                         Text(error)
@@ -437,58 +556,95 @@ struct SignUpView: View {
                     Button(localizationService.localizedString("cancel", table: "common")) { dismiss() }
                 }
             }
-        }
-    }
-
-    private var consentRow: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Button {
-                personalDataConsentAccepted.toggle()
-            } label: {
-                Image(systemName: personalDataConsentAccepted ? "checkmark.square.fill" : "square")
-                    .font(.title3)
-                    .foregroundStyle(personalDataConsentAccepted ? Color.divePrimary : .secondary)
-            }
-            .buttonStyle(.plain)
-            VStack(alignment: .leading, spacing: 4) {
-                if localizationService.currentLanguage == .english {
-                    Text(englishConsentAttributed)
-                        .font(.footnote)
-                } else {
-                    Text(localizationService.localizedString("consentCheckboxShort", table: "onboarding"))
-                        .font(.footnote)
-                    HStack(spacing: 10) {
-                        Link(
-                            localizationService.localizedString("privacyPolicyLinkTitle", table: "auth"),
-                            destination: ConsentTexts.privacyPolicyURL
-                        )
-                        Link(
-                            localizationService.localizedString("userAgreementLinkTitle", table: "auth"),
-                            destination: ConsentTexts.userAgreementURL
-                        )
+            .sheet(isPresented: $showOAuthConsentSheet, onDismiss: {
+                pendingOAuthProvider = nil
+                if let queued = queuedOAuthSignup {
+                    queuedOAuthSignup = nil
+                    pendingOAuthSignup = queued
+                }
+            }) {
+                OAuthPersonalDataConsentSheet(
+                    onAccept: {
+                        Task {
+                            await completeOAuthSignUpAfterConsent()
+                            showOAuthConsentSheet = false
+                        }
+                    },
+                    onCancel: {
+                        pendingOAuthProvider = nil
+                        showOAuthConsentSheet = false
                     }
-                    .font(.caption)
+                )
+            }
+            .sheet(isPresented: $showOAuthLinkSheet, onDismiss: {
+                pendingOAuthLink = nil
+            }) {
+                if let pending = pendingOAuthLink {
+                    OAuthLinkConfirmSheet(
+                        pending: pending,
+                        onLinked: {
+                            pendingOAuthLink = nil
+                            showOAuthLinkSheet = false
+                            dismiss()
+                        },
+                        onCancel: {
+                            pendingOAuthLink = nil
+                            showOAuthLinkSheet = false
+                        }
+                    )
                 }
             }
+            .sheet(item: $pendingOAuthSignup) { pending in
+                OAuthSignupView(
+                    pending: pending,
+                    onCancel: { pendingOAuthSignup = nil },
+                    onCreated: {
+                        pendingOAuthSignup = nil
+                        dismiss()
+                    }
+                )
+                .environmentObject(authService)
+            }
         }
     }
 
-    private var englishConsentAttributed: AttributedString {
-        var a = AttributedString("I agree to the ")
-        var p = AttributedString("Privacy Policy")
-        p.link = ConsentTexts.privacyPolicyURL
-        let mid = AttributedString(" and ")
-        var t = AttributedString("Terms of Use")
-        t.link = ConsentTexts.userAgreementURL
-        a.append(p)
-        a.append(mid)
-        a.append(t)
-        return a
+    private func beginOAuthSignUp(_ provider: OAuthConsentProvider) {
+        errorMessage = nil
+        emailFieldError = nil
+        passwordFieldError = nil
+        pendingOAuthProvider = provider
+        showOAuthConsentSheet = true
+    }
+
+    @MainActor
+    private func completeOAuthSignUpAfterConsent() async {
+        guard let provider = pendingOAuthProvider else { return }
+        pendingOAuthProvider = nil
+        switch await OAuthSignInAfterConsent.perform(provider: provider, authService: authService) {
+        case .success:
+            dismiss()
+        case .cancelled:
+            break
+        case .failed(let message):
+            errorMessage = message
+        case .linkRequired(let pending):
+            errorMessage = localizationService.localizedString("oauthLinkRequired", table: "errors")
+            pendingOAuthLink = pending
+            showOAuthLinkSheet = true
+        case .signupRequired(let pending):
+            queuedOAuthSignup = pending
+        }
     }
 
     private func signUp() {
+        usernameFieldError = nil
         emailFieldError = nil
         passwordFieldError = nil
+        guard let handle = SocialUsername.normalized(from: username) else {
+            usernameFieldError = localizationService.localizedString("usernameInvalidFormat", table: "onboarding")
+            errorMessage = nil
+            return
+        }
         let emailRegex = "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,64}"
         let emailPredicate = NSPredicate(format: "SELF MATCHES %@", emailRegex)
         guard emailPredicate.evaluate(with: emailTrimmed) else {
@@ -516,89 +672,41 @@ struct SignUpView: View {
                 try await authService.signUp(
                     email: emailTrimmed,
                     password: passwordTrimmed,
+                    username: handle,
+                    countryCode: countryCode,
                     personalDataConsent: true,
                     personalDataConsentText: ConsentTexts.registrationConsentText()
                 )
+                let presetURL = avatarPresetURL
+                let image = avatarImage
+                if presetURL != nil || image != nil {
+                    Task { await ProfileAvatarChooser.saveAfterSignup(presetURL: presetURL, image: image) }
+                }
                 dismiss()
             } catch {
                 if let authError = error as? AuthError {
-                    if case .emailAlreadyExists = authError {
+                    switch authError {
+                    case .emailAlreadyExists:
                         emailFieldError = localizationService.localizedString("emailAlreadyExists", table: "errors")
+                    case .usernameTaken, .invalidUsername:
+                        usernameFieldError = authError.errorDescription
+                    default:
+                        break
                     }
-                    errorMessage = authError.errorDescription
+                    errorMessage = usernameFieldError == nil ? authError.errorDescription : nil
+                } else if let networkError = error as? NetworkError {
+                    if case .serverErrorWithDetail(let code, let detail) = networkError,
+                       code == 400,
+                       detail.lowercased().contains("already exists") {
+                        emailFieldError = localizationService.localizedString("emailAlreadyExists", table: "errors")
+                        errorMessage = nil
+                    } else {
+                        errorMessage = networkError.errorDescription
+                    }
                 } else {
-                    errorMessage = error.localizedDescription
+                    errorMessage = NetworkError.userFacingMessage(error)
                 }
             }
-        }
-    }
-    
-    @MainActor
-    private func signUpWithAppleTapped() async {
-        guard personalDataConsentAccepted else {
-            errorMessage = localizationService.localizedString("authConsentRequired", table: "auth")
-            return
-        }
-        errorMessage = nil
-        do {
-            let authorization = try await OAuthService.shared.signInWithApple()
-            try await authService.signInWithApple(
-                authorization: authorization,
-                personalDataConsent: true,
-                personalDataConsentText: ConsentTexts.registrationConsentText()
-            )
-            dismiss()
-        } catch {
-            if let appleErr = error as? ASAuthorizationError {
-                if appleErr.code == .canceled { return }
-                errorMessage = userFriendlyAppleAuthError(appleErr)
-            } else if let authErr = error as? AuthError {
-                errorMessage = authErr.errorDescription
-            } else {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func signUpWithGoogle() {
-        guard personalDataConsentAccepted else {
-            errorMessage = localizationService.localizedString("authConsentRequired", table: "auth")
-            return
-        }
-        errorMessage = nil
-        Task { @MainActor in
-            do {
-                try await GoogleSignInCoordinator.signInAndAuthenticate(
-                    authService: authService,
-                    personalDataConsent: true,
-                    personalDataConsentText: ConsentTexts.registrationConsentText()
-                )
-                dismiss()
-            } catch {
-                if GoogleSignInCoordinator.wasUserCanceled(error) {
-                    return
-                }
-                if let authError = error as? AuthError {
-                    errorMessage = authError.errorDescription
-                } else {
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    private func userFriendlyAppleAuthError(_ error: ASAuthorizationError) -> String {
-        switch error.code {
-        case .unknown:
-            return "Не удалось выполнить вход через Apple (AuthorizationError 1000). Проверьте: 1) в таргете включен Sign in with Apple, 2) app Bundle ID зарегистрирован в Apple Developer, 3) для этого App ID включен Sign in with Apple, 4) устройство/симулятор авторизован в Apple ID."
-        case .invalidResponse:
-            return "Apple вернул некорректный ответ. Попробуйте снова."
-        case .notHandled:
-            return "Запрос Apple Sign In не был обработан. Проверьте конфигурацию Signing & Capabilities."
-        case .failed:
-            return "Вход через Apple не выполнен. Проверьте интернет и настройки Apple ID."
-        default:
-            return error.localizedDescription
         }
     }
 }

@@ -23,6 +23,8 @@ struct CheckoutView: View {
     @State private var signature: UIImage?
     @State private var showSignaturePad = false
     @State private var currentStep = 0
+    @State private var isSaving = false
+    @State private var saveError: String?
 
     private func inv(_ key: String) -> String {
         localizationService.localizedString(key, table: "inventory")
@@ -58,6 +60,7 @@ struct CheckoutView: View {
                                 currentStep -= 1
                             }
                         }
+                        .disabled(isSaving)
                     }
                     
                     Spacer()
@@ -71,7 +74,7 @@ struct CheckoutView: View {
                             }
                         }
                     }
-                    .disabled(!canProceed)
+                    .disabled(!canProceed || isSaving)
                 }
                 .padding()
             }
@@ -82,7 +85,16 @@ struct CheckoutView: View {
                     Button(inv("cancel")) {
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
+            }
+            .alert("ui_logbook_error".localized, isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("ok".localized, role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "")
             }
             .onAppear {
                 initializeItemConditions()
@@ -102,8 +114,11 @@ struct CheckoutView: View {
             }
             
             Section(inv("recipient")) {
-                TextField(inv("name"), text: $issuedToName)
-                // TODO: Add search/select for existing users
+                InventoryUserSearchField(
+                    selectedUserId: $issuedToId,
+                    selectedUserName: $issuedToName,
+                    placeholder: inv("name")
+                )
             }
             
             Section(inv("rentalDetails")) {
@@ -239,33 +254,33 @@ struct CheckoutView: View {
     }
     
     private func completeCheckout() {
-        // Create checkout record
-        let _ = Checkout(
-            id: UUID().uuidString,
-            diveCenterId: items.first?.diveCenterId ?? "",
-            gearItemIds: items.map { $0.id },
-            issuedBy: "", // TODO: Get from auth
-            issuedByName: nil,
-            issuedTo: issuedToId,
-            issuedToName: issuedToName,
-            issuedToType: issuedToType,
-            bookingId: nil,
-            dueDate: dueDate,
-            returnedAt: nil,
-            status: .open,
-            conditionAtIssue: Array(itemConditions.values),
-            conditionAtReturn: nil,
-            notes: notes.isEmpty ? nil : notes,
-            signature: signature?.pngData()?.base64EncodedString(),
-            depositAmount: Double(depositAmount),
-            depositCurrency: "USD",
-            depositReturned: false,
-            createdAt: Date(),
-            updatedAt: Date()
-        )
-        
-        // TODO: Save checkout and update item statuses
-        dismiss()
+        guard !isSaving else { return }
+        isSaving = true
+        saveError = nil
+        Task {
+            do {
+                try await viewModel.completeCheckout(
+                    items: items,
+                    issuedToName: issuedToName,
+                    issuedToId: issuedToId,
+                    issuedToType: issuedToType,
+                    dueDate: dueDate,
+                    notes: notes.isEmpty ? nil : notes,
+                    signatureBase64: signature?.pngData()?.base64EncodedString(),
+                    handedOffBy: AuthenticationService.shared.currentUser?.displayName,
+                    conditions: Array(itemConditions.values)
+                )
+                await MainActor.run {
+                    isSaving = false
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    saveError = NetworkError.userFacingMessage(error)
+                }
+            }
+        }
     }
     
     private func formatDate(_ date: Date) -> String {

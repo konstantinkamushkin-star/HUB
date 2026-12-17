@@ -16,7 +16,7 @@ struct ServicesManagementView: View {
             List {
                 Section {
                     Toggle("ui_admin_show_inactive".localized, isOn: $includeInactive)
-                        .onChange(of: includeInactive) { _, _ in
+                        .onValueChange(of: includeInactive) { _, _ in
                             Task { await loadServices() }
                         }
                 }
@@ -139,25 +139,27 @@ struct ServicesManagementView: View {
     }
 
     private func resolveDiveCenterId() async -> String? {
-        if let id = authService.currentUser?.diveCenterId, !id.isEmpty {
+        if let id = authService.currentUser?.diveCenterId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !id.isEmpty {
             return id
         }
-        guard authService.currentUser?.role == .diveCenterAdmin,
-              let email = authService.currentUser?.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !email.isEmpty else {
-            return nil
-        }
+        // Partner-managed centers only (Android / inventory parity) — never public email match.
         do {
-            let centers = try await NetworkService.shared.getDiveCenters()
-            if let matched = centers.first(where: { $0.contactInfo.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == email }) {
-                if var current = authService.currentUser {
-                    current.diveCenterId = matched.id
-                    authService.updateUser(current)
+            let managed = try await NetworkService.shared.listManagedDiveCenters()
+            if let first = managed.first {
+                let id = first.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !id.isEmpty {
+                    if var current = authService.currentUser {
+                        current.diveCenterId = id
+                        authService.updateUser(current)
+                    }
+                    return id
                 }
-                return matched.id
             }
             return nil
         } catch {
+            errorMessage = userFacingServicesError(error)
             return nil
         }
     }
@@ -173,7 +175,7 @@ struct ServicesManagementView: View {
             || lowered.contains("relation") && lowered.contains("does not exist") {
             return "ui_admin_services_backend_not_deployed".localized
         }
-        return raw
+        return NetworkError.userFacingMessage(error)
     }
 }
 
@@ -212,12 +214,10 @@ private struct AdminServiceRow: View {
     }
 
     private func localizedPricingUnit(_ rawValue: String) -> String {
-        switch rawValue {
-        case "per_person":
-            return "ui_pricing_unit_per_person".localized
-        default:
-            return rawValue.replacingOccurrences(of: "_", with: " ")
-        }
+        let key = "ui_pricing_unit_\(rawValue)"
+        let localized = key.localized
+        if localized != key { return localized }
+        return rawValue.replacingOccurrences(of: "_", with: " ")
     }
 }
 
@@ -260,9 +260,9 @@ private struct ServiceEditorView: View {
     
     private let pricingUnitOptions: [PricingUnitOption] = [
         .init(value: "per_person", title: "ui_pricing_unit_per_person".localized),
-        .init(value: "per_group", title: "Per group"),
-        .init(value: "per_day", title: "Per day"),
-        .init(value: "per_session", title: "Per session")
+        .init(value: "per_group", title: "ui_pricing_unit_per_group".localized),
+        .init(value: "per_day", title: "ui_pricing_unit_per_day".localized),
+        .init(value: "per_session", title: "ui_pricing_unit_per_session".localized)
     ]
     
     private let currencyOptions: [String] = ["USD", "EUR", "RUB", "EGP"]
@@ -353,7 +353,7 @@ private struct ServiceEditorView: View {
                 }
             }
             .onAppear(perform: bootstrap)
-            .onChange(of: type) { _, newValue in
+            .onValueChange(of: type) { _, newValue in
                 applyTypeDefaultsIfNeeded(for: newValue)
             }
         }
@@ -450,7 +450,7 @@ private struct ServiceEditorView: View {
             onSaved()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
 

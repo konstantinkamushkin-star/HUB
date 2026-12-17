@@ -14,6 +14,9 @@ interface NotificationsApi {
     @POST("notifications/read-all")
     suspend fun markAllRead(): OkDto
 
+    @POST("notifications/{id}/read")
+    suspend fun markRead(@Path("id") id: String): OkDto
+
     @DELETE("notifications/{id}")
     suspend fun delete(@Path("id") id: String)
 }

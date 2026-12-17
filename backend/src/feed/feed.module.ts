@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { FriendsModule } from '../friends/friends.module';
+import { MediaModule } from '../media/media.module';
 import { FeedPost } from './entities/feed-post.entity';
 import { FeedPostLike } from './entities/feed-post-like.entity';
 import { FeedPostComment } from './entities/feed-post-comment.entity';
@@ -21,6 +22,7 @@ import { FeedController } from './feed.controller';
     ]),
     AuthModule,
     FriendsModule,
+    MediaModule,
   ],
   controllers: [FeedController],
   providers: [FeedService],

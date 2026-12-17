@@ -35,6 +35,9 @@ interface SocialApi {
     @DELETE("friends/requests/{friendshipId}")
     suspend fun declineRequest(@Path("friendshipId") friendshipId: String): EmptyOkResponse
 
+    @DELETE("friends/{userId}")
+    suspend fun unfriend(@Path("userId") userId: String): EmptyOkResponse
+
     @GET("friends/locations")
     suspend fun friendLocations(
         @Query("lat") lat: Double? = null,

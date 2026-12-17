@@ -1,5 +1,5 @@
-import Link from "next/link";
 import { BrandLogo } from "@/components/BrandLogo";
+import { PublicBackLink } from "@/components/landing/PublicBackLink";
 
 type Props = {
   title: string;
@@ -19,12 +19,7 @@ export function LegalShell({
           <div className="flex items-center gap-3">
             <BrandLogo variant="mark" className="h-11 w-11 shrink-0" maskedMark />
             <div className="min-w-0 flex-1">
-              <Link
-                href={backHref}
-                className="text-sm font-medium text-sky-600 hover:text-sky-700"
-              >
-                ← На главную
-              </Link>
+              <PublicBackLink href={backHref} />
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
                 {title}
               </h1>

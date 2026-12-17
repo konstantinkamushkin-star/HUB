@@ -1,0 +1,10 @@
+appId: com.divehub.app
+---
+- runFlow: helpers/reach_login.yaml
+- tapOn:
+    text: ".*Создать аккаунт.*|.*Create account.*|.*Sign Up.*"
+- extendedWaitUntil:
+    visible:
+      text: ".*Регистрация.*|.*Register.*|.*Создать.*|.*Create.*|.*email.*|.*Email.*"
+    timeout: 10000
+- takeScreenshot: android_auth_register_screen

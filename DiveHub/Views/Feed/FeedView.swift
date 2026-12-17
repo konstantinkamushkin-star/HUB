@@ -7,12 +7,14 @@
 
 import SwiftUI
 import UIKit
+import AVKit
 
 struct FeedView: View {
     @StateObject private var viewModel = FeedViewModel()
     @StateObject private var localizationService = LocalizationService.shared
     @State private var showCreatePost = false
-    
+    @State private var activeHashtag: String?
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -26,6 +28,23 @@ struct FeedView: View {
                         ProgressView()
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding()
+                    } else if let error = viewModel.error, viewModel.posts.isEmpty {
+                        VStack(spacing: 16) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 50))
+                                .foregroundColor(.orange)
+                            Text(localizationService.localizedString("errorLoadingData", table: "errors"))
+                                .font(.headline)
+                            Text(NetworkError.userFacingMessage(error))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button(localizationService.localizedString("retry")) {
+                                Task { await viewModel.loadFeed() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .padding()
                     } else if viewModel.posts.isEmpty {
                         VStack(spacing: 16) {
                             Image(systemName: "newspaper")
@@ -38,6 +57,13 @@ struct FeedView: View {
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
+                            Button {
+                                showCreatePost = true
+                            } label: {
+                                Text(localizationService.localizedString("createPost", table: "feed"))
+                                    .fontWeight(.semibold)
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
                         .padding()
                     } else {
@@ -87,6 +113,7 @@ struct FeedView: View {
                 await viewModel.loadFeed()
                 await viewModel.loadRecommendations()
             }
+            .feedHashtagNavigation(activeHashtag: $activeHashtag)
         }
     }
 }
@@ -94,7 +121,15 @@ struct FeedView: View {
 struct FeedPostRow: View {
     let post: FeedPost
     @ObservedObject var viewModel: FeedViewModel
+    @StateObject private var localizationService = LocalizationService.shared
     @State private var showComments = false
+    @State private var showDeleteConfirm = false
+    @State private var fullscreenPhotos: FullscreenImagePresentation?
+
+    private var isOwnPost: Bool {
+        guard let me = viewModel.currentUserId else { return false }
+        return post.userId == me
+    }
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -103,22 +138,7 @@ struct FeedPostRow: View {
                 if let user = post.user {
                     NavigationLink(destination: UserProfileView(userId: user.id)) {
                         HStack(spacing: 8) {
-                            if let avatarURL = user.avatarURL, let url = URL(string: avatarURL.hasPrefix("http") ? avatarURL : NetworkService.shared.baseURL + avatarURL) {
-                                AsyncImage(url: url) { image in
-                                    image
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fill)
-                                } placeholder: {
-                                    Image(systemName: "person.circle.fill")
-                                        .foregroundColor(.secondary)
-                                }
-                                .frame(width: 40, height: 40)
-                                .clipShape(Circle())
-                            } else {
-                                Image(systemName: "person.circle.fill")
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 40, height: 40)
-                            }
+                            DiveHubUserAvatarView(avatarURL: user.avatarURL, size: 40)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(user.displayName)
                                     .font(.headline)
@@ -132,13 +152,28 @@ struct FeedPostRow: View {
                     .buttonStyle(PlainButtonStyle())
                 }
                 Spacer()
+                if isOwnPost {
+                    Menu {
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label(
+                                localizationService.localizedString("deletePost", table: "feed"),
+                                systemImage: "trash"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                }
             }
             
             // Post content
             if let content = post.content {
-                Text(content)
-                    .font(.body)
-                    .foregroundStyle(.primary)
+                FeedPostContentText(content: content)
             }
             
             // Dive log preview
@@ -152,15 +187,24 @@ struct FeedPostRow: View {
             // Photos
             if !post.photos.isEmpty {
                 TabView {
-                    ForEach(post.photos, id: \.self) { photoURL in
-                        AsyncImage(url: URL(string: photoURL.hasPrefix("http") ? photoURL : NetworkService.shared.baseURL + photoURL)) { image in
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        } placeholder: {
-                            Rectangle()
-                                .fill(Color.gray.opacity(0.3))
-                        }
+                    ForEach(Array(post.photos.enumerated()), id: \.offset) { index, photoURL in
+                        RemoteImageView(urlString: photoURL, displayMode: .fill)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            .onTapOpenFullscreen {
+                                fullscreenPhotos = .remote(post.photos, startAt: index)
+                            }
+                    }
+                }
+                .frame(height: 300)
+                .tabViewStyle(.page)
+            }
+
+            // Videos
+            if !post.videos.isEmpty {
+                TabView {
+                    ForEach(post.videos, id: \.self) { videoURL in
+                        FeedPostVideoPlayer(urlString: videoURL)
                     }
                 }
                 .frame(height: 300)
@@ -202,6 +246,22 @@ struct FeedPostRow: View {
         .cornerRadius(12)
         .sheet(isPresented: $showComments) {
             PostCommentsView(postId: post.id)
+        }
+        .fullscreenImageCover($fullscreenPhotos)
+        .confirmationDialog(
+            localizationService.localizedString("deletePost", table: "feed"),
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(
+                localizationService.localizedString("deletePost", table: "feed"),
+                role: .destructive
+            ) {
+                Task { await viewModel.deletePost(postId: post.id) }
+            }
+            Button(localizationService.localizedString("cancel", table: "common"), role: .cancel) {}
+        } message: {
+            Text(localizationService.localizedString("deletePostConfirm", table: "feed"))
         }
     }
 }
@@ -287,6 +347,7 @@ struct PostCommentsView: View {
     @StateObject private var localizationService = LocalizationService.shared
     @Environment(\.dismiss) var dismiss
     @State private var commentText = ""
+    @State private var isPosting = false
     
     var body: some View {
         NavigationStack {
@@ -297,16 +358,30 @@ struct PostCommentsView: View {
                     }
                 }
                 
+                if let error = viewModel.error {
+                    Text(NetworkError.userFacingMessage(error))
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
+                
                 HStack {
                     TextField(localizationService.localizedString("addComment", table: "feed"), text: $commentText)
                         .textFieldStyle(RoundedBorderTextFieldStyle())
                     Button(localizationService.localizedString("post", table: "feed")) {
                         Task {
-                            await viewModel.addComment(postId: postId, content: commentText)
-                            commentText = ""
+                            guard !isPosting else { return }
+                            isPosting = true
+                            viewModel.error = nil
+                            let posted = await viewModel.addComment(postId: postId, content: commentText)
+                            if posted {
+                                commentText = ""
+                            }
+                            isPosting = false
                         }
                     }
-                    .disabled(commentText.isEmpty)
+                    .disabled(commentText.isEmpty || isPosting)
                 }
                 .padding()
             }
@@ -331,23 +406,8 @@ struct CommentRow: View {
     
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            if let user = comment.user {
-                if let avatarURL = user.avatarURL, let url = URL(string: avatarURL.hasPrefix("http") ? avatarURL : NetworkService.shared.baseURL + avatarURL) {
-                    AsyncImage(url: url) { image in
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } placeholder: {
-                        Image(systemName: "person.circle.fill")
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(width: 32, height: 32)
-                    .clipShape(Circle())
-                } else {
-                    Image(systemName: "person.circle.fill")
-                        .foregroundColor(.secondary)
-                        .frame(width: 32, height: 32)
-                }
+            if comment.user != nil {
+                DiveHubUserAvatarView(avatarURL: comment.user?.avatarURL, size: 32)
             }
             
             VStack(alignment: .leading, spacing: 4) {
@@ -356,8 +416,7 @@ struct CommentRow: View {
                         .font(.caption)
                         .fontWeight(.semibold)
                 }
-                Text(comment.content)
-                    .font(.body)
+                FeedPostContentText(content: comment.content)
                 Text(comment.createdAt.formatted(date: .abbreviated, time: .shortened))
                     .font(.caption2)
                     .foregroundColor(.secondary)
@@ -386,6 +445,73 @@ struct RecommendationsSection: View {
                     }
                 }
                 .padding(.horizontal)
+            }
+        }
+    }
+}
+
+struct FeedPostVideoPlayer: View {
+    let urlString: String
+    @State private var player: AVPlayer?
+    @State private var failed = false
+
+    private var resolvedURL: URL? {
+        guard let full = NetworkService.shared.fullImageURL(from: urlString) else { return nil }
+        return URL(string: full)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.92)
+            if failed {
+                VStack(spacing: 8) {
+                    Image(systemName: "play.slash")
+                        .font(.title)
+                        .foregroundStyle(.secondary)
+                    Text("ui_feed_video_unavailable".localized)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding()
+            } else if let player {
+                VideoPlayer(player: player)
+            } else {
+                ProgressView()
+            }
+        }
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .task(id: urlString) {
+            await loadPlayer()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+
+    @MainActor
+    private func loadPlayer() async {
+        failed = false
+        player?.pause()
+        player = nil
+        guard let url = resolvedURL else {
+            failed = true
+            return
+        }
+        let item = AVPlayerItem(url: url)
+        let p = AVPlayer(playerItem: item)
+        player = p
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if item.status == .failed {
+                failed = true
+                player = nil
+                return
+            }
+            if item.status == .readyToPlay {
+                return
             }
         }
     }

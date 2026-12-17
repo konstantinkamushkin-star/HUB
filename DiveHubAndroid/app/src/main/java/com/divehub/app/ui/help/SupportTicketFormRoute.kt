@@ -1,29 +1,22 @@
 package com.divehub.app.ui.help
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +32,14 @@ import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.SupportTicketsRepository
+import com.divehub.app.ui.components.IosFormTextFieldRow
+import com.divehub.app.ui.components.IosGroupedSection
+import com.divehub.app.ui.components.IosProminentButton
+import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.components.IosSectionHeader
+import com.divehub.app.ui.theme.iosChromePageBackground
 import kotlinx.coroutines.launch
+import com.divehub.app.util.userFacingErrorMessage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,89 +67,96 @@ fun SupportTicketFormRoute(
     val scope = rememberCoroutineScope()
     val tickets = remember(graph) { SupportTicketsRepository(graph) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(screenTitle) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-        ) {
-            if (sent) {
-                Text(
-                    stringResource(R.string.support_ticket_sent),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            } else {
-            OutlinedTextField(
-                value = subject,
-                onValueChange = { subject = it },
-                label = { Text(stringResource(R.string.support_ticket_subject)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = body,
-                onValueChange = { body = it },
-                label = { Text(stringResource(R.string.support_ticket_body)) },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 5,
-            )
-            error?.let {
-                Spacer(Modifier.height(12.dp))
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            }
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = {
-                    if (loading) return@Button
-                    if (subject.isBlank() || body.isBlank()) {
-                        error = ctx.getString(R.string.support_ticket_fill_required)
-                        return@Button
-                    }
-                    scope.launch {
-                        loading = true
-                        error = null
-                        runCatching {
-                            tickets.submit(
-                                subject = subject,
-                                body = body,
-                                category = effectiveCategory,
-                            )
-                        }.onSuccess {
-                            sent = true
-                        }.onFailure { e ->
-                            error = e.message ?: ctx.getString(R.string.chat_error_generic)
-                        }
-                        loading = false
-                    }
-                },
-                enabled = !loading,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    if (loading) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(R.string.support_ticket_send))
+    if (sent) {
+        AlertDialog(
+            onDismissRequest = { innerNav.popBackStack() },
+            title = { Text(stringResource(R.string.support_ticket_sent)) },
+            confirmButton = {
+                TextButton(onClick = { innerNav.popBackStack() }) {
+                    Text(stringResource(R.string.common_ok))
                 }
-            }
+            },
+        )
+    }
+
+    Scaffold(
+        containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = screenTitle,
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                useLargeTitle = false,
+            )
+            Box(Modifier.fillMaxSize().weight(1f)) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
+                ) {
+                    IosSectionHeader(stringResource(R.string.support_ticket_message_section))
+                    IosGroupedSection {
+                        IosFormTextFieldRow(
+                            placeholder = stringResource(R.string.support_ticket_subject),
+                            value = subject,
+                            onValueChange = { subject = it },
+                            showDivider = true,
+                        )
+                        IosFormTextFieldRow(
+                            placeholder = stringResource(R.string.support_ticket_body),
+                            value = body,
+                            onValueChange = { body = it },
+                            singleLine = false,
+                            minLines = 5,
+                            showDivider = false,
+                        )
+                    }
+                    error?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    IosProminentButton(
+                        text = stringResource(R.string.support_ticket_send),
+                        onClick = {
+                            if (loading) return@IosProminentButton
+                            if (subject.isBlank() || body.isBlank()) {
+                                error = ctx.getString(R.string.support_ticket_fill_required)
+                                return@IosProminentButton
+                            }
+                            scope.launch {
+                                loading = true
+                                error = null
+                                runCatching {
+                                    tickets.submit(
+                                        subject = subject,
+                                        body = body,
+                                        category = effectiveCategory,
+                                    )
+                                }.onSuccess {
+                                    sent = true
+                                }.onFailure { e ->
+                                    error = ctx.userFacingErrorMessage(e)
+                                }
+                                loading = false
+                            }
+                        },
+                        enabled = !loading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                    )
+                }
+                if (loading) {
+                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
             }
         }
     }

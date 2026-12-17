@@ -14,22 +14,29 @@ class CourseViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     
+    /// After PaymentSheet succeeds, reuse this PI on retry so we never charge twice.
+    private var paidTransactionIdForRetry: String?
+    private var clientRequestIdForRetry: String?
+
     enum CourseBookingError: LocalizedError {
         case notAuthenticated
         case missingDiveCenter
         case emptyParticipants
         case instructorRequired
+        case paidCreateFailed(String)
         
         var errorDescription: String? {
             switch self {
             case .notAuthenticated:
-                return "User is not authenticated."
+                return LocalizationService.shared.localizedString("courseNotSignedIn", table: "courses")
             case .missingDiveCenter:
-                return "Course is not linked to a dive center."
+                return LocalizationService.shared.localizedString("courseNoCenter", table: "courses")
             case .emptyParticipants:
-                return "At least one participant is required."
+                return LocalizationService.shared.localizedString("courseNeedParticipant", table: "courses")
             case .instructorRequired:
-                return NSLocalizedString("mustSelectInstructor", tableName: "courses", comment: "")
+                return LocalizationService.shared.localizedString("mustSelectInstructor", table: "courses")
+            case .paidCreateFailed(let detail):
+                return String(format: LocalizationService.shared.localizedString("paySavedFailed", table: "trips"), detail)
             }
         }
     }
@@ -53,11 +60,8 @@ class CourseViewModel: ObservableObject {
             courses = loadedCourses
             isLoading = false
         } catch {
-            #if DEBUG
-            // Fallback to test data on error in DEBUG mode
-            courses = TestData.testCourses
-            #endif
-            errorMessage = error.localizedDescription
+            // Never inject test courses on API failure — that looks like a real catalog.
+            errorMessage = NetworkError.userFacingMessage(error)
             isLoading = false
         }
     }
@@ -106,7 +110,67 @@ class CourseViewModel: ObservableObject {
             resolvedInstructor = instructorUserId ?? course.instructorId
         }
         
-        let booking = Booking(
+        // Server model: courses.price_amount is per person × guest count.
+        let unitQuoted = course.quotedPriceOrNil
+        let payCurrency = unitQuoted != nil ? course.quotedCurrencyOrUSD : "USD"
+        let guestCount = max(1, participants.count)
+        let payAmount = (unitQuoted ?? 0) * Double(guestCount)
+        let requestedCard =
+            paymentMethod == .online || paymentMethod == .applePay || paymentMethod == .googlePay
+        // Card only with a positive quote — never invent $0 for PaymentSheet.
+        let wantsCardConfirm = requestedCard && (unitQuoted ?? 0) > 0
+        if requestedCard && !wantsCardConfirm {
+            throw StripeBookingPaymentError.amountRequired
+        }
+        var noteLines: [String] = []
+        if let notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            noteLines.append(notes.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let unitQuoted {
+            noteLines.append(
+                "client_price_estimate=\(String(format: "%.2f %@", payAmount, payCurrency)) (\(String(format: "%.2f", unitQuoted)) × \(guestCount))"
+            )
+            noteLines.append("price_verification=manual_by_dive_center")
+        } else {
+            noteLines.append(LocalizationService.shared.localizedString("coursePriceOnRequest", table: "trips"))
+        }
+
+        // Course.duration is days; PI daySpan matches Android open-water semantics
+        // (between start→end). End = start + days so span == days when days > 1.
+        let courseDays = max(1, min(365, course.duration))
+        let bookingDateEnd: Date? =
+            courseDays > 1
+            ? Calendar.current.date(byAdding: .day, value: courseDays, to: preferredDate)
+            : nil
+
+        var transactionId: String? = nil
+        let resolvedMethod: Booking.Payment.PaymentMethod
+        if wantsCardConfirm {
+            if let existingPi = paidTransactionIdForRetry {
+                // Retry after create failure — reuse confirmed PI (no second charge).
+                transactionId = existingPi
+            } else {
+                // Confirm with PaymentSheet first; paid status comes from webhook only.
+                transactionId = try await StripeBookingPayment.confirmOnlinePayment(
+                    diveCenterId: diveCenterId,
+                    amount: payAmount,
+                    currency: payCurrency,
+                    courseId: course.id,
+                    participantsCount: guestCount,
+                    days: courseDays,
+                    bookingDate: preferredDate,
+                    bookingDateEnd: bookingDateEnd
+                )
+                paidTransactionIdForRetry = transactionId
+            }
+            resolvedMethod = paymentMethod
+        } else {
+            resolvedMethod = .onSite
+        }
+
+        let clientRequestId = clientRequestIdForRetry ?? UUID().uuidString
+        clientRequestIdForRetry = clientRequestId
+        var booking = Booking(
             id: UUID().uuidString,
             userId: user.id,
             diveCenterId: diveCenterId,
@@ -118,19 +182,54 @@ class CourseViewModel: ObservableObject {
             participants: participants,
             gearRental: nil,
             payment: Booking.Payment(
-                method: paymentMethod,
-                amount: 0,
-                currency: "USD",
+                method: resolvedMethod,
+                amount: payAmount,
+                currency: payCurrency,
                 status: .pending,
-                transactionId: nil,
+                transactionId: transactionId,
                 paidAt: nil
             ),
             status: .pending,
-            notes: notes,
+            notes: noteLines.isEmpty ? nil : noteLines.joined(separator: "\n"),
+            dateEnd: bookingDateEnd,
             createdAt: Date(),
             updatedAt: Date()
         )
-        
-        return try await NetworkService.shared.createBooking(booking)
+        booking.clientRequestId = clientRequestId
+
+        do {
+            var created: Booking
+            do {
+                created = try await NetworkService.shared.createBooking(booking)
+            } catch {
+                // Paid PI already succeeded — reclaim, then retry create so the
+                // orphan skeleton upgrades with real participants / instructor.
+                guard wantsCardConfirm,
+                      let pi = transactionId,
+                      StripeBookingPayment.isReclaimablePaymentIntentId(pi) else {
+                    throw error
+                }
+                _ = try await NetworkService.shared.reclaimPaymentIntent(pi)
+                created = try await NetworkService.shared.createBooking(booking)
+            }
+            if wantsCardConfirm, let pi = transactionId {
+                let status = await StripeBookingPayment.pollServerPaymentStatus(
+                    bookingId: created.id,
+                    paymentIntentId: pi
+                )
+                if status == .paid {
+                    created.payment.status = .paid
+                }
+            }
+            paidTransactionIdForRetry = nil
+            clientRequestIdForRetry = nil
+            return created
+        } catch {
+            if paidTransactionIdForRetry != nil {
+                let detail = NetworkError.userFacingMessage(error)
+                throw CourseBookingError.paidCreateFailed(detail)
+            }
+            throw error
+        }
     }
 }

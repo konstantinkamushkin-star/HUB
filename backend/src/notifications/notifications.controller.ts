@@ -34,6 +34,17 @@ export class NotificationsController {
     return { ok: true };
   }
 
+  @Post(':id/read')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Mark one notification as read' })
+  async markOneRead(
+    @Request() req: { user: { sub: string } },
+    @Param('id') id: string,
+  ) {
+    await this.notificationsService.markOneRead(req.user.sub, id);
+    return { ok: true };
+  }
+
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete one notification' })

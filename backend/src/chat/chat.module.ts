@@ -5,6 +5,7 @@ import { FriendsModule } from '../friends/friends.module';
 import { BuddySearchModule } from '../buddy-search/buddy-search.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PushModule } from '../push/push.module';
+import { MediaModule } from '../media/media.module';
 import { User } from '../users/entities/user.entity';
 import { DiveCenterEntity } from '../dive-centers/entities/dive-center.entity';
 import { ShopEntity } from '../shops/entities/shop.entity';
@@ -14,6 +15,7 @@ import { ChatMessageEntity } from './entities/chat-message.entity';
 import { ChatService } from './chat.service';
 import { ChatController } from './chat.controller';
 import { ChatGateway } from './chat.gateway';
+import { ChatRedisFanoutService } from './chat-redis-fanout.service';
 
 @Module({
   imports: [
@@ -30,9 +32,10 @@ import { ChatGateway } from './chat.gateway';
     BuddySearchModule,
     NotificationsModule,
     PushModule,
+    MediaModule,
   ],
   controllers: [ChatController],
-  providers: [ChatService, ChatGateway],
+  providers: [ChatService, ChatGateway, ChatRedisFanoutService],
   exports: [ChatService],
 })
 export class ChatModule {}

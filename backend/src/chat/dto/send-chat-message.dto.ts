@@ -30,7 +30,8 @@ export class SendChatMessageDto {
   content?: string;
 
   @IsOptional()
-  @IsIn(['text', 'photo', 'voice', 'location', 'system'])
+  // Clients must not forge system/location messages (IDOR / spoofed UI).
+  @IsIn(['text', 'photo', 'voice'])
   messageType?: string;
 
   @IsOptional()

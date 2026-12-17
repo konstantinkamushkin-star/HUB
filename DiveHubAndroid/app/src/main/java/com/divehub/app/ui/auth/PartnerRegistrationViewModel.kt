@@ -6,8 +6,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.divehub.app.AppGraph
 import com.divehub.app.data.AuthRepository
+import com.divehub.app.data.remote.dto.CreatePartnerRegistrationSessionRequestDto
 import com.divehub.app.data.remote.dto.SubmitPartnerRegistrationRequestDto
+import com.divehub.app.data.remote.dto.VerifyPartnerRegistrationOtpRequestDto
 import com.divehub.app.util.ConsentTexts
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,10 +21,16 @@ enum class PartnerRegKind { DIVE_CENTER, SHOP }
 
 enum class PartnerRegShopType { OFFLINE, ONLINE }
 
+data class PartnerRegOtpPrompt(
+    val hintCode: String?,
+    val deferred: CompletableDeferred<String>,
+)
+
 data class PartnerRegUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val successMessage: String? = null,
+    val otpPrompt: PartnerRegOtpPrompt? = null,
 )
 
 class PartnerRegistrationViewModel(
@@ -38,6 +47,22 @@ class PartnerRegistrationViewModel(
 
     fun clearSuccess() {
         _state.update { it.copy(successMessage = null) }
+    }
+
+    fun confirmOtp(code: String) {
+        val prompt = _state.value.otpPrompt ?: return
+        _state.update { it.copy(otpPrompt = null) }
+        prompt.deferred.complete(code.trim())
+    }
+
+    fun cancelOtp() {
+        val prompt = _state.value.otpPrompt ?: return
+        _state.update { it.copy(otpPrompt = null, loading = false) }
+        prompt.deferred.completeExceptionally(
+            IllegalStateException(
+                graph.application.getString(R.string.catalog_claim_otp_cancelled),
+            ),
+        )
     }
 
     fun submit(
@@ -75,26 +100,55 @@ class PartnerRegistrationViewModel(
             return
         }
 
-        val body = SubmitPartnerRegistrationRequestDto(
-            kind = if (kind == PartnerRegKind.DIVE_CENTER) "dive_center" else "shop",
-            name = name.trim(),
-            description = description.trim().takeIf { it.isNotEmpty() },
-            contactEmail = contactEmail.trim(),
-            contactPhone = contactPhone.trim(),
-            country = country.trim(),
-            city = city.trim(),
-            address = address.trim().takeIf { it.isNotEmpty() },
-            website = website.trim().takeIf { it.isNotEmpty() },
-            shopType = if (kind == PartnerRegKind.SHOP) shopType.name.lowercase() else null,
-            latitude = lat,
-            longitude = lng,
-            personalDataConsent = personalDataConsent,
-            personalDataConsentText = ConsentTexts.registrationConsentText(),
-        )
-
         viewModelScope.launch {
             _state.update { PartnerRegUiState(loading = true) }
-            runCatching { graph.partnerRegistrationApi().submit(body) }
+            runCatching {
+                val email = contactEmail.trim()
+                val api = graph.partnerRegistrationApi()
+                val session = api.createSession(
+                    CreatePartnerRegistrationSessionRequestDto(email = email),
+                )
+                if (session.otpRequired == true) {
+                    val code = session.otpCode?.takeIf { it.isNotBlank() }
+                        ?: run {
+                            val deferred = CompletableDeferred<String>()
+                            _state.update {
+                                it.copy(
+                                    loading = true,
+                                    otpPrompt = PartnerRegOtpPrompt(
+                                        hintCode = session.otpCode,
+                                        deferred = deferred,
+                                    ),
+                                )
+                            }
+                            deferred.await()
+                        }
+                    api.verifySessionOtp(
+                        VerifyPartnerRegistrationOtpRequestDto(
+                            sessionToken = session.sessionToken,
+                            code = code.trim(),
+                        ),
+                    )
+                }
+                val body = SubmitPartnerRegistrationRequestDto(
+                    kind = if (kind == PartnerRegKind.DIVE_CENTER) "dive_center" else "shop",
+                    name = name.trim(),
+                    description = description.trim().takeIf { it.isNotEmpty() },
+                    contactEmail = email,
+                    contactPhone = contactPhone.trim(),
+                    country = country.trim(),
+                    city = city.trim(),
+                    address = address.trim().takeIf { it.isNotEmpty() },
+                    website = website.trim().takeIf { it.isNotEmpty() },
+                    shopType = if (kind == PartnerRegKind.SHOP) shopType.name.lowercase() else null,
+                    latitude = lat,
+                    longitude = lng,
+                    personalDataConsent = personalDataConsent,
+                    personalDataConsentText = ConsentTexts.registrationConsentText(),
+                    registrationSessionToken = session.sessionToken,
+                )
+                api.submit(body)
+            }
                 .onSuccess { res ->
                     _state.update {
                         PartnerRegUiState(loading = false, successMessage = res.message.ifBlank { null })
@@ -149,11 +203,12 @@ class PartnerRegistrationViewModel(
     }
 
     companion object {
-        fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return PartnerRegistrationViewModel(graph, AuthRepository(graph)) as T
+        fun factory(graph: AppGraph): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return PartnerRegistrationViewModel(graph, AuthRepository(graph)) as T
+                }
             }
-        }
     }
 }

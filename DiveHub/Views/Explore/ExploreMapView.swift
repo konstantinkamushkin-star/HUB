@@ -17,6 +17,7 @@ struct ExploreMapView: View {
     let onItemTapped: (any ExploreItem) -> Void
     @Binding var region: MapRegion
     @Binding var showsUserLocation: Bool
+    var cameraRevision: Int = 0
     
     @State private var annotations: [DiveMapAnnotation] = []
     
@@ -25,6 +26,7 @@ struct ExploreMapView: View {
             region: $region,
             annotations: $annotations,
             showsUserLocation: $showsUserLocation,
+            cameraRevision: cameraRevision,
             onAnnotationTapped: { annotation in
                 // Convert DiveMapAnnotation back to ExploreItem
                 if let site = annotation.site {
@@ -40,20 +42,20 @@ struct ExploreMapView: View {
         .onAppear {
             updateAnnotations()
         }
-        .onChange(of: category) { _, _ in
+        .onValueChange(of: category) { _, _ in
             updateAnnotations()
         }
-        .onChange(of: diveSites) { _, _ in
+        .onValueChange(of: diveSites) { _, _ in
             if category == .diveSites {
                 updateAnnotations()
             }
         }
-        .onChange(of: diveCenters) { _, _ in
+        .onValueChange(of: diveCenters) { _, _ in
             if category == .diveCenters {
                 updateAnnotations()
             }
         }
-        .onChange(of: shops) { _, _ in
+        .onValueChange(of: shops) { _, _ in
             if category == .shops {
                 updateAnnotations()
             }
@@ -76,8 +78,9 @@ struct ExploreMapView: View {
                 )
             }
         case .diveCenters:
-            annotations = diveCenters.map { center in
-                DiveMapAnnotation(
+            annotations = diveCenters.compactMap { center in
+                guard Self.hasMapCoordinate(center.location.coordinate) else { return nil }
+                return DiveMapAnnotation(
                     id: center.id,
                     coordinate: center.location.coordinate,
                     title: center.exploreName,
@@ -89,8 +92,10 @@ struct ExploreMapView: View {
                 )
             }
         case .shops:
-            annotations = shops.map { shop in
-                DiveMapAnnotation(
+            annotations = shops.compactMap { shop in
+                guard shop.type != .online,
+                      Self.hasMapCoordinate(shop.location.coordinate) else { return nil }
+                return DiveMapAnnotation(
                     id: shop.id,
                     coordinate: shop.location.coordinate,
                     title: shop.exploreName,
@@ -102,5 +107,9 @@ struct ExploreMapView: View {
                 )
             }
         }
+    }
+
+    private static func hasMapCoordinate(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        abs(coordinate.latitude) > 0.0001 || abs(coordinate.longitude) > 0.0001
     }
 }

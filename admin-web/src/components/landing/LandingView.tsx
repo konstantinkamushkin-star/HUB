@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { usePublicLocale } from "./PublicLocale";
 import { PublicBackdrop } from "./PublicBackdrop";
 import { PublicFooter } from "./PublicFooter";
 import { PublicHeader } from "./PublicHeader";
@@ -19,6 +20,7 @@ const imgs = {
 } as const;
 
 function StoreButtons() {
+  const { copy } = usePublicLocale();
   const hasAppStore = Boolean(appStoreUrl);
   const hasPlay = Boolean(playStoreUrl);
   const btn =
@@ -43,19 +45,12 @@ function StoreButtons() {
           </svg>
           <span className="text-left leading-tight">
             <span className="block text-[10px] font-normal uppercase tracking-wide text-slate-500">
-              Загрузить в
+              {copy.storeOnAppStore}
             </span>
             App Store
           </span>
         </a>
-      ) : (
-        <span
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 px-5 py-3 text-sm text-slate-500"
-          title="Добавьте NEXT_PUBLIC_APP_STORE_URL в .env.local"
-        >
-          App Store (ссылка не задана)
-        </span>
-      )}
+      ) : null}
       {hasPlay ? (
         <a
           href={playStoreUrl}
@@ -73,54 +68,59 @@ function StoreButtons() {
           </svg>
           <span className="text-left leading-tight">
             <span className="block text-[10px] font-normal uppercase tracking-wide text-slate-500">
-              Доступно в
+              {copy.storeGetItOn}
             </span>
             Google Play
           </span>
         </a>
       ) : (
-        <span
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-emerald-200 bg-emerald-50/50 px-5 py-3 text-sm text-slate-500"
-          title="Добавьте NEXT_PUBLIC_GOOGLE_PLAY_URL в .env.local"
-        >
-          Google Play (ссылка не задана)
-        </span>
+        <Link href="/download/android" className={btn}>
+          <svg
+            className="h-7 w-7 shrink-0 text-emerald-600"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden
+          >
+            <path d="M3.609 1.814L13.792 12 3.61 22.186a.996.996 0 0 1-.61-.92V2.734a1 1 0 0 1 .609-.92zm10.89 10.893l2.302 2.302-10.937 6.333 8.635-8.635zm3.199-3.198l2.807 1.626a1 1 0 0 1 0 1.73l-2.808 1.626L15.206 12l2.492-2.491zM5.864 2.658L16.802 8.99l-2.303 2.303-8.635-8.635z" />
+          </svg>
+          <span className="text-left leading-tight">
+            <span className="block text-[10px] font-normal uppercase tracking-wide text-slate-500">
+              {copy.storeDownload}
+            </span>
+            Android APK
+          </span>
+        </Link>
       )}
     </div>
   );
 }
 
-const features: {
-  title: string;
-  text: string;
-  emoji: string;
-  image: string;
-  alt: string;
-}[] = [
-  {
-    title: "Карта и каталог",
-    text: "Находите дайв-сайты и центры, планируйте погружения и открывайте новые локации.",
-    emoji: "🗺️",
-    image: imgs.feature1,
-    alt: "Подводная съёмка, Филиппины",
-  },
-  {
-    title: "Бронирования и логбук",
-    text: "Записывайтесь на дайвинг, ведите дневник погружений и историю активности.",
-    emoji: "🌊",
-    image: imgs.feature2,
-    alt: "Подводный мир",
-  },
-  {
-    title: "Для бизнеса",
-    text: "Дайв-центры и магазины подключаются к каталогу после верификации супер-админом.",
-    emoji: "🤝",
-    image: imgs.feature3,
-    alt: "Дайвинг, Филиппины",
-  },
-];
-
 export function LandingView() {
+  const { copy } = usePublicLocale();
+  const features = [
+    {
+      title: copy.featureMapTitle,
+      text: copy.featureMapText,
+      emoji: "🗺️",
+      image: imgs.feature1,
+      alt: copy.featureMapAlt,
+    },
+    {
+      title: copy.featureBookTitle,
+      text: copy.featureBookText,
+      emoji: "🌊",
+      image: imgs.feature2,
+      alt: copy.featureBookAlt,
+    },
+    {
+      title: copy.featureBizTitle,
+      text: copy.featureBizText,
+      emoji: "🤝",
+      image: imgs.feature3,
+      alt: copy.featureBizAlt,
+    },
+  ];
+
   return (
     <div className="relative min-h-screen bg-gradient-to-b from-slate-50 via-sky-50/50 to-white text-slate-800">
       <PublicBackdrop />
@@ -134,25 +134,23 @@ export function LandingView() {
                 <span aria-hidden>✨</span> DiveHub
               </p>
               <h1 className="mt-6 text-4xl font-bold tracking-tight text-slate-900 sm:text-5xl sm:leading-[1.08]">
-                Платформа для дайверов, инструкторов и дайв-центров
+                {copy.heroTitle}
               </h1>
               <p className="mt-6 max-w-xl text-lg leading-relaxed text-slate-600">
-                Карта погружений, бронирования и логбук в одном приложении. Для
-                бизнеса — заявка в каталог: после проверки карточка появится у
-                пользователей DiveHub.
+                {copy.heroBody}
               </p>
               <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
                 <a
                   href="#download"
                   className="inline-flex items-center justify-center rounded-2xl bg-gradient-to-r from-sky-600 to-cyan-600 px-6 py-3.5 text-sm font-semibold text-white shadow-lg shadow-sky-600/25 transition hover:from-sky-500 hover:to-cyan-500"
                 >
-                  Скачать приложение
+                  {copy.ctaDownload}
                 </a>
                 <Link
                   href="/register"
                   className="inline-flex items-center justify-center rounded-2xl border-2 border-sky-200 bg-white px-6 py-3.5 text-sm font-semibold text-sky-900 transition hover:border-sky-400 hover:bg-sky-50"
                 >
-                  Заявка для дайв-центра или магазина
+                  {copy.ctaPartner}
                 </Link>
               </div>
             </div>
@@ -161,7 +159,7 @@ export function LandingView() {
               <div className="relative overflow-hidden rounded-3xl border border-white/80 shadow-2xl shadow-sky-900/20 ring-1 ring-sky-100/80">
                 <Image
                   src={imgs.hero}
-                  alt="Подводная съёмка, Филиппины 2024"
+                  alt={copy.heroPhotoAlt}
                   width={2000}
                   height={1500}
                   className="h-auto w-full object-cover"
@@ -170,7 +168,7 @@ export function LandingView() {
                 />
               </div>
               <p className="mt-3 text-center text-xs text-slate-500">
-                Фото: Филиппины, 2024
+                {copy.heroPhotoCaption}
               </p>
             </div>
           </div>
@@ -182,12 +180,10 @@ export function LandingView() {
         >
           <div className="mx-auto max-w-5xl px-4 sm:px-6">
             <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              Кратко о DiveHub
+              {copy.aboutTitle}
             </h2>
             <p className="mt-4 max-w-2xl text-lg leading-relaxed text-slate-600">
-              Мобильное приложение объединяет любителей подводного мира и
-              профессиональные площадки: от поиска точек до бронирований и
-              сообщества.
+              {copy.aboutBody}
             </p>
             <ul className="mt-12 grid gap-8 sm:grid-cols-3">
               {features.map((f) => (
@@ -229,7 +225,7 @@ export function LandingView() {
                 <div className="relative min-h-[220px] lg:min-h-[320px]">
                   <Image
                     src={imgs.download}
-                    alt="Подводная съёмка для блока «Скачать»"
+                    alt={copy.downloadPhotoAlt}
                     fill
                     className="object-cover"
                     sizes="(max-width: 1024px) 100vw, 50vw"
@@ -237,12 +233,9 @@ export function LandingView() {
                 </div>
                 <div className="flex flex-col justify-center p-8 sm:p-10">
                   <h2 className="text-2xl font-bold text-slate-900 sm:text-3xl">
-                    Скачать приложение
+                    {copy.downloadTitle}
                   </h2>
-                  <p className="mt-3 text-slate-600">
-                    Установите DiveHub на iPhone или Android. Ссылки на магазины
-                    задаются в переменных окружения для продакшена.
-                  </p>
+                  <p className="mt-3 text-slate-600">{copy.downloadBody}</p>
                   <div className="mt-8">
                     <StoreButtons />
                   </div>
@@ -255,17 +248,16 @@ export function LandingView() {
         <section className="border-t border-sky-100/80 bg-gradient-to-b from-white to-sky-50/70 py-14 sm:py-20">
           <div className="mx-auto max-w-2xl px-4 text-center sm:px-6">
             <h2 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              Дайв-центру или магазину
+              {copy.bizTitle}
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-600 sm:text-base">
-              Подайте заявку на подключение к каталогу — отдельная страница с
-              формой и картой точки на карте.
+              {copy.bizBody}
             </p>
             <Link
               href="/register"
               className="mt-8 inline-flex items-center justify-center rounded-2xl bg-gradient-to-r from-sky-600 to-cyan-600 px-8 py-3.5 text-sm font-semibold text-white shadow-lg shadow-sky-600/20 transition hover:from-sky-500 hover:to-cyan-500"
             >
-              Открыть форму заявки
+              {copy.bizCta}
             </Link>
           </div>
         </section>

@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsBoolean, IsArray, IsNumber, IsEmail, ValidateNested } from 'class-validator';
+import { IsString, IsOptional, IsEnum, IsBoolean, IsArray, IsNumber, IsEmail, IsUrl, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateShopDto {
@@ -56,7 +56,7 @@ export class CreateShopDto {
   phone?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
   website?: string;
 
   @IsOptional()
@@ -122,7 +122,7 @@ export class UpdateShopDto {
   phone?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
   website?: string;
 
   @IsOptional()

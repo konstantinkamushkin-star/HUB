@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
@@ -67,14 +71,11 @@ import com.divehub.app.ui.logbook.LogbookRoute
 import com.divehub.app.ui.profile.ProfileScreen
 import com.divehub.app.ui.social.SocialRoute
 import com.divehub.app.ui.trips.TripsTabRoute
-
-private val IosNavBlue = Color(0xFF007AFF)
-private val IosBarFill = Color(0xE6FFFFFF)
-private val IosScreenBg = Color(0xFFF2F2F7)
-private val IosActiveIconBg = Color(0xFFE8E8ED)
-
-/** Bottom area under scrollable content: tab row + gesture bar (matches iOS `tabBarContentHeight` + home indicator). */
-private val DiverTabBarContentHeight = 52.dp
+import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DiverAppShell(
@@ -91,10 +92,45 @@ fun DiverAppShell(
         diveEditorEnabled = graph.tokenStore.isDiveEditorEnabled()
     }
 
-    var tab by remember { mutableIntStateOf(0) }
-    var openChatFriendId by remember { mutableStateOf<String?>(null) }
+    // Survive push of trip/profile/etc. onto innerNav — plain remember resets to Explore (0).
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var openChatFriendId by rememberSaveable { mutableStateOf<String?>(null) }
+    var hideTabBar by remember { mutableStateOf(false) }
+    var messagesTabUnread by remember { mutableIntStateOf(0) }
+    val imeVisible = diveHubImeVisible()
+    val showTabBar = !hideTabBar && !imeVisible
     val app = LocalContext.current.diveHubApp()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
+    suspend fun refreshMessagesTabUnread() {
+        messagesTabUnread = withContext(Dispatchers.IO) {
+            runCatching {
+                val chatUnread = graph.chatApi().conversations()
+                    .sumOf { it.unreadCount.coerceAtLeast(0) }
+                val notifPage = graph.notificationsApi().list()
+                val notifUnread = notifPage.unreadTotal
+                    ?: notifPage.notifications.count { !it.isRead }
+                chatUnread + notifUnread.coerceAtLeast(0)
+            }.getOrDefault(0)
+        }
+    }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            refreshMessagesTabUnread()
+            while (true) {
+                delay(45_000L)
+                refreshMessagesTabUnread()
+            }
+        }
+    }
+
+    LaunchedEffect(tab) {
+        if (tab != DiverTabIndices.CHAT) {
+            hideTabBar = false
+            refreshMessagesTabUnread()
+        }
+    }
     LaunchedEffect(Unit) {
         app.diverTabEvents.collect { tab = it }
     }
@@ -125,43 +161,45 @@ fun DiverAppShell(
     }
 
     Scaffold(
-        containerColor = IosScreenBg,
-        contentColor = Color.Black,
-    ) { padding ->
+        containerColor = iosChromePageBackground(),
+        contentColor = iosLabelPrimaryColor(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { _ ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .background(IosScreenBg),
+                .background(iosChromePageBackground()),
         ) {
-            val bottomInset = DiverTabBarContentHeight + 10.dp
             when (tab) {
-                DiverTabIndices.EXPLORE -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
-                    ExploreRoute(graph = graph, innerNav = innerNav)
-                }
-                DiverTabIndices.FEED -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) { FeedRoute(graph, innerNav) }
-                DiverTabIndices.LOGBOOK -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) { LogbookRoute(graph, innerNav) }
-                DiverTabIndices.TRIPS -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
-                    TripsTabRoute(graph = graph, innerNav = innerNav, currentUser = user)
-                }
-                DiverTabIndices.SOCIAL -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
-                    SocialRoute(
-                        graph = graph,
-                        innerNav = innerNav,
-                        onOpenChat = { friendId ->
-                            openChatFriendId = friendId
-                            tab = DiverTabIndices.CHAT
-                        },
-                    )
-                }
-                DiverTabIndices.CHAT -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
-                    ChatRoute(
-                        graph = graph,
-                        openFriendId = openChatFriendId,
-                        onOpenFriendConsumed = { openChatFriendId = null },
-                    )
-                }
-                DiverTabIndices.DIVE_EDITOR -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
+                DiverTabIndices.EXPLORE -> ExploreRoute(
+                    graph = graph,
+                    innerNav = innerNav,
+                    onSignIn = onLoggedOut,
+                )
+                DiverTabIndices.FEED -> FeedRoute(graph, innerNav)
+                DiverTabIndices.LOGBOOK -> LogbookRoute(
+                    graph,
+                    innerNav,
+                    onSignIn = onLoggedOut,
+                )
+                DiverTabIndices.TRIPS -> TripsTabRoute(graph = graph, innerNav = innerNav, currentUser = user)
+                DiverTabIndices.SOCIAL -> SocialRoute(
+                    graph = graph,
+                    innerNav = innerNav,
+                    onOpenChat = { friendId ->
+                        openChatFriendId = friendId
+                        tab = DiverTabIndices.CHAT
+                    },
+                    onSignIn = onLoggedOut,
+                )
+                DiverTabIndices.CHAT -> ChatRoute(
+                    graph = graph,
+                    innerNav = innerNav,
+                    openFriendId = openChatFriendId,
+                    onOpenFriendConsumed = { openChatFriendId = null },
+                    onHideTabBarChange = { hideTabBar = it },
+                )
+                DiverTabIndices.DIVE_EDITOR -> {
                     if (diveEditorEnabled) {
                         DiveEditorRoute()
                     } else {
@@ -175,113 +213,55 @@ fun DiverAppShell(
                         )
                     }
                 }
-                DiverTabIndices.PROFILE_WITH_EDITOR -> Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
-                    ProfileScreen(
-                        graph = graph,
-                        sessionVm = sessionVm,
-                        user = user,
-                        innerNav = innerNav,
-                        rootNav = rootNav,
-                        onLoggedOut = onLoggedOut,
-                    )
-                }
+                DiverTabIndices.PROFILE_WITH_EDITOR,
+                DiverTabIndices.PROFILE_NO_EDITOR,
+                -> ProfileScreen(
+                    graph = graph,
+                    sessionVm = sessionVm,
+                    user = user,
+                    innerNav = innerNav,
+                    rootNav = rootNav,
+                    onLoggedOut = onLoggedOut,
+                )
             }
 
-            DiverIosScrollTabBar(
-                diveEditorEnabled = diveEditorEnabled,
-                selectedTab = tab,
-                onSelectTab = { tab = it },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            if (showTabBar) {
+                DiveHubIosScrollTabBar(
+                    items = diverScrollTabItems(
+                        diveEditorEnabled = diveEditorEnabled,
+                        messagesUnread = messagesTabUnread,
+                    ),
+                    selectedIndex = tab,
+                    onSelectIndex = { tab = it },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
         }
     }
 }
 
-/**
- * iOS `DiverTabView`: horizontal scroll, all diver roots visible (explore … profile),
- * `.regularMaterial` bar + divider.
- */
 @Composable
-private fun DiverIosScrollTabBar(
+private fun diverScrollTabItems(
     diveEditorEnabled: Boolean,
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scroll = rememberScrollState()
-    val entries: List<Triple<Int, ImageVector, String>> = buildList {
-            add(Triple(DiverTabIndices.EXPLORE, Icons.Default.Search, stringResource(R.string.nav_explore)))
-            add(Triple(DiverTabIndices.FEED, Icons.AutoMirrored.Filled.Article, stringResource(R.string.nav_feed)))
-            add(Triple(DiverTabIndices.LOGBOOK, Icons.AutoMirrored.Filled.MenuBook, stringResource(R.string.nav_logbook)))
-            add(Triple(DiverTabIndices.TRIPS, Icons.Default.Flight, stringResource(R.string.nav_trips)))
-            add(Triple(DiverTabIndices.SOCIAL, Icons.Default.People, stringResource(R.string.nav_social)))
-            add(Triple(DiverTabIndices.CHAT, Icons.AutoMirrored.Filled.Chat, stringResource(R.string.nav_chat)))
-            if (diveEditorEnabled) {
-                add(Triple(DiverTabIndices.DIVE_EDITOR, Icons.Default.CameraEnhance, stringResource(R.string.nav_dive_editor)))
-                add(Triple(DiverTabIndices.PROFILE_WITH_EDITOR, Icons.Default.AccountCircle, stringResource(R.string.nav_profile)))
-            } else {
-                add(Triple(DiverTabIndices.PROFILE_NO_EDITOR, Icons.Default.AccountCircle, stringResource(R.string.nav_profile)))
-            }
-        }
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = IosBarFill,
-        shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars),
-        ) {
-            HorizontalDivider(color = Color(0x33000000), thickness = 0.5.dp)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(scroll)
-                    .height(DiverTabBarContentHeight)
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start,
-            ) {
-                entries.forEach { (tabIndex, icon, label) ->
-                    val selected = selectedTab == tabIndex
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .padding(horizontal = 6.dp)
-                            .widthIn(min = 64.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTab(tabIndex) }
-                            .padding(vertical = 2.dp, horizontal = 2.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) IosActiveIconBg else Color.Transparent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = if (selected) IosNavBlue else Color(0xFF3C3C43),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = label,
-                            fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) IosNavBlue else Color(0xFF3C3C43),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
+    messagesUnread: Int,
+): List<DiveHubScrollTabItem> = buildList {
+    add(DiveHubScrollTabItem(DiverTabIndices.EXPLORE, Icons.Default.Search, stringResource(R.string.nav_explore)))
+    add(DiveHubScrollTabItem(DiverTabIndices.FEED, Icons.AutoMirrored.Filled.Article, stringResource(R.string.nav_feed)))
+    add(DiveHubScrollTabItem(DiverTabIndices.LOGBOOK, Icons.AutoMirrored.Filled.MenuBook, stringResource(R.string.nav_logbook)))
+    add(DiveHubScrollTabItem(DiverTabIndices.TRIPS, Icons.Default.Flight, stringResource(R.string.nav_trips)))
+    add(DiveHubScrollTabItem(DiverTabIndices.SOCIAL, Icons.Default.People, stringResource(R.string.nav_social)))
+    add(
+        DiveHubScrollTabItem(
+            DiverTabIndices.CHAT,
+            Icons.AutoMirrored.Filled.Chat,
+            stringResource(R.string.nav_chat),
+            badgeCount = messagesUnread.coerceAtLeast(0),
+        ),
+    )
+    if (diveEditorEnabled) {
+        add(DiveHubScrollTabItem(DiverTabIndices.DIVE_EDITOR, Icons.Default.CameraEnhance, stringResource(R.string.nav_dive_editor)))
+        add(DiveHubScrollTabItem(DiverTabIndices.PROFILE_WITH_EDITOR, Icons.Default.AccountCircle, stringResource(R.string.nav_profile)))
+    } else {
+        add(DiveHubScrollTabItem(DiverTabIndices.PROFILE_NO_EDITOR, Icons.Default.AccountCircle, stringResource(R.string.nav_profile)))
     }
 }

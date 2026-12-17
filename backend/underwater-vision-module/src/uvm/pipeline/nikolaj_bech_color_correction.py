@@ -118,9 +118,12 @@ def get_color_filter_matrix_rgba(pixels: np.ndarray, width: int, height: int) ->
     span_r = max(1, adjust_r[1] - adjust_r[0])
     span_g = max(1, adjust_g[1] - adjust_g[0])
     span_b = max(1, adjust_b[1] - adjust_b[0])
-    red_gain = 256.0 / span_r
-    green_gain = 256.0 / span_g
-    blue_gain = 256.0 / span_b
+    # Peaked underwater histograms (open blue water) make span tiny → gain 20–32
+    # and hard clip/posterize. Cap like a gentle stretch, not a LUT explode.
+    _max_gain = 2.75
+    red_gain = min(256.0 / span_r, _max_gain)
+    green_gain = min(256.0 / span_g, _max_gain)
+    blue_gain = min(256.0 / span_b, _max_gain)
 
     red_offset = (-adjust_r[0] / 256.0) * red_gain
     green_offset = (-adjust_g[0] / 256.0) * green_gain

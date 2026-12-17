@@ -52,6 +52,8 @@ export class AdminBillingPlansController {
 
   @Post()
   @RequirePermissions(Permission.MANAGE_BILLING)
+  @DangerousAction('subscription-plan-create')
+  @UseGuards(DangerousActionGuard)
   create(
     @Body() dto: CreateSubscriptionPlanDto,
     @Req() req: { user?: { sub?: string } },
@@ -67,6 +69,8 @@ export class AdminBillingPlansController {
 
   @Patch(':id')
   @RequirePermissions(Permission.MANAGE_BILLING)
+  @DangerousAction('subscription-plan-update')
+  @UseGuards(DangerousActionGuard)
   update(
     @Param('id') id: string,
     @Body() dto: UpdateSubscriptionPlanDto,

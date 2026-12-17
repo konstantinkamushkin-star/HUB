@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -14,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosGroupedCardColor
 
 @Composable
 fun AuthScaffold(
@@ -24,7 +27,8 @@ fun AuthScaffold(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(iosChromePageBackground())
+            .imePadding(),
     ) {
         Surface(
             modifier = Modifier
@@ -34,7 +38,7 @@ fun AuthScaffold(
             shape = IosDesign.CardCorner,
             tonalElevation = 0.dp,
             shadowElevation = IosDesign.CardElevation,
-            color = MaterialTheme.colorScheme.surface,
+            color = iosGroupedCardColor(),
         ) {
             Column(modifier = Modifier.padding(IosDesign.ScreenPadding)) {
                 Text(title, style = MaterialTheme.typography.headlineMedium)

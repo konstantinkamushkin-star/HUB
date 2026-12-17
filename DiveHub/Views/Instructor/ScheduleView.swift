@@ -40,7 +40,7 @@ struct InstructorScheduleView: View {
             VStack(spacing: 0) {
                 // View Mode Picker
                 Picker("ui_admin_view_mode".localized, selection: $viewMode) {
-                    Text(localizationService.localizedString("calendar", table: "common")).tag(ViewMode.calendar)
+                    Text(localizationService.localizedString("calendar", table: "admin")).tag(ViewMode.calendar)
                     Text(localizationService.localizedString("list", table: "common")).tag(ViewMode.list)
                 }
                 .pickerStyle(.segmented)
@@ -75,11 +75,19 @@ struct InstructorScheduleView: View {
                         // Filter Picker
                         Picker(localizationService.localizedString("filterByStatus", table: "instructor"), selection: $selectedStatus) {
                             Text(localizationService.localizedString("all", table: "common")).tag("all")
-                            ForEach([Booking.BookingStatus.pending, .quoted, .confirmed, .completed, .cancelled], id: \.self) { status in
-                                Text(status.rawValue.capitalized).tag(status.rawValue)
+                            ForEach([
+                                Booking.BookingStatus.pending,
+                                .quoted,
+                                .confirmed,
+                                .completed,
+                                .cancelled,
+                                .refunded,
+                                .needsReview,
+                            ], id: \.self) { status in
+                                Text(status.displayName).tag(status.rawValue)
                             }
                         }
-                        .pickerStyle(.segmented)
+                        .pickerStyle(.menu)
                         .padding()
                         
                         // Bookings List

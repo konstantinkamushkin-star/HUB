@@ -49,11 +49,9 @@ struct DiveSiteContributionSheet: View {
     
     // MARK: New site — location
     @State private var pickedCoordinate: CLLocationCoordinate2D?
-    @State private var cameraPosition: MapCameraPosition = .region(
-        MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: 27.25, longitude: 33.83),
-            span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)
-        )
+    @State private var mapRegion = MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 27.25, longitude: 33.83),
+        span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)
     )
     @State private var coordLatText = ""
     @State private var coordLngText = ""
@@ -86,6 +84,8 @@ struct DiveSiteContributionSheet: View {
     
     @State private var isSending = false
     @State private var errorText: String?
+    @State private var chatWarningText: String?
+    @State private var showChatWarning = false
     
     var body: some View {
         NavigationStack {
@@ -101,6 +101,11 @@ struct DiveSiteContributionSheet: View {
                         Text(errorText)
                             .foregroundColor(.red)
                             .font(.footnote)
+                        if errorText == localizationService.localizedString("contributionLoginRequired", table: "diveSite") {
+                            Button(localizationService.localizedString("signIn", table: "auth")) {
+                                AuthenticationService.shared.signOut()
+                            }
+                        }
                     }
                 }
             }
@@ -121,6 +126,16 @@ struct DiveSiteContributionSheet: View {
             }
             .sheet(isPresented: $showMarineLifePicker) {
                 FishSpeciesPickerView(selectedSpecies: $selectedMarineLife)
+            }
+            .alert(
+                localizationService.localizedString("contributionSend", table: "diveSite"),
+                isPresented: $showChatWarning
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    dismiss()
+                }
+            } message: {
+                Text(chatWarningText ?? "")
             }
             .onAppear {
                 if case .correction(let site) = mode {
@@ -158,38 +173,25 @@ struct DiveSiteContributionSheet: View {
             }
             
             Section {
-                MapReader { proxy in
-                    Map(position: $cameraPosition) {
-                        if let coord = pickedCoordinate {
-                            Annotation("", coordinate: coord) {
-                                Image(systemName: "mappin.circle.fill")
-                                    .font(.title)
-                                    .foregroundStyle(.red)
-                                    .background(Circle().fill(.white).padding(-4))
-                            }
-                        }
+                CoordinatePickerMapView(
+                    region: $mapRegion,
+                    pickedCoordinate: $pickedCoordinate,
+                    height: 220,
+                    onPick: { coord in
+                        applyPickedCoordinate(coord)
+                        errorText = nil
                     }
-                    .mapStyle(.standard(elevation: .realistic))
-                    .frame(height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                    .onTapGesture { point in
-                        if let coord = proxy.convert(point, from: .local) {
-                            applyPickedCoordinate(coord)
-                            errorText = nil
-                        }
-                    }
-                }
+                )
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 
                 TextField(localizationService.localizedString("contributionLatitude", table: "diveSite"), text: $coordLatText)
                     .keyboardType(.numbersAndPunctuation)
-                    .onChange(of: coordLatText) { _ in
+                    .onValueChange(of: coordLatText) { _ in
                         syncCoordinateFromFields()
                     }
                 TextField(localizationService.localizedString("contributionLongitude", table: "diveSite"), text: $coordLngText)
                     .keyboardType(.numbersAndPunctuation)
-                    .onChange(of: coordLngText) { _ in
+                    .onValueChange(of: coordLngText) { _ in
                         syncCoordinateFromFields()
                     }
             } header: {
@@ -319,7 +321,7 @@ struct DiveSiteContributionSheet: View {
                 PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10, matching: .images) {
                     Label(localizationService.localizedString("addPhotos", table: "logbook"), systemImage: "photo.on.rectangle")
                 }
-                .onChange(of: selectedPhotos) { _, newItems in
+                .onValueChange(of: selectedPhotos) { _, newItems in
                     Task {
                         selectedPhotoImages = []
                         for item in newItems {
@@ -492,7 +494,8 @@ struct DiveSiteContributionSheet: View {
                     guard let data = image.jpegData(compressionQuality: 0.85) else { continue }
                     let url = try await NetworkService.shared.uploadMediaImage(
                         data,
-                        fileName: "dive_site_correction_\(site.id.prefix(8))_\(index).jpg"
+                        fileName: "dive_site_correction_\(site.id.prefix(8))_\(index).jpg",
+                        visibility: "private"
                     )
                     uploaded.append(url)
                 }
@@ -502,12 +505,14 @@ struct DiveSiteContributionSheet: View {
                     errorText = localizationService.localizedString("contributionCorrectionEmptyPayload", table: "diveSite")
                     return
                 }
-                try await NetworkService.shared.submitDiveSiteContribution(
+                let result = try await NetworkService.shared.submitDiveSiteContribution(
                     type: "correction",
                     diveSiteId: site.id,
                     message: trimmedMessage.isEmpty ? nil : messageText,
                     proposedData: proposed
                 )
+                presentContributionSuccess(result)
+                return
             case .newSite:
                 guard let coord = currentCoordinate() else {
                     errorText = localizationService.localizedString("contributionCoordsRequired", table: "diveSite")
@@ -518,22 +523,41 @@ struct DiveSiteContributionSheet: View {
                     guard let data = image.jpegData(compressionQuality: 0.85) else { continue }
                     let url = try await NetworkService.shared.uploadMediaImage(
                         data,
-                        fileName: "dive_site_suggest_\(index).jpg"
+                        fileName: "dive_site_suggest_\(index).jpg",
+                        visibility: "private"
                     )
                     photoURLs.append(url)
                 }
                 let proposed = buildNewSiteProposed(coordinate: coord, photoURLs: photoURLs)
-                try await NetworkService.shared.submitDiveSiteContribution(
+                let result = try await NetworkService.shared.submitDiveSiteContribution(
                     type: "new_site",
                     diveSiteId: nil,
                     message: nil,
                     proposedData: proposed
                 )
+                presentContributionSuccess(result)
+                return
             }
-            dismiss()
         } catch {
-            errorText = error.localizedDescription
+            errorText = NetworkError.userFacingMessage(error)
         }
+    }
+
+    private func presentContributionSuccess(
+        _ result: NetworkService.DiveSiteContributionSubmitResult
+    ) {
+        let warning = result.chatWarning?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !warning.isEmpty {
+            chatWarningText = warning
+            showChatWarning = true
+            return
+        }
+        if result.chatConversationId == nil {
+            chatWarningText = LocalizationService.shared.localizedString("contributionChatMissing", table: "errors")
+            showChatWarning = true
+            return
+        }
+        dismiss()
     }
     
     private func buildNewSiteProposed(coordinate: CLLocationCoordinate2D, photoURLs: [String]) -> [String: Any] {
@@ -617,11 +641,9 @@ struct DiveSiteContributionSheet: View {
         pickedCoordinate = c
         coordLatText = String(format: "%.6f", c.latitude)
         coordLngText = String(format: "%.6f", c.longitude)
-        cameraPosition = .region(
-            MKCoordinateRegion(
-                center: c,
-                span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.5)
-            )
+        mapRegion = MKCoordinateRegion(
+            center: c,
+            span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.5)
         )
         
         if !site.diveTypes.isEmpty {

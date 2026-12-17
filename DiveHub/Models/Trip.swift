@@ -12,8 +12,13 @@ struct Trip: Identifiable, Codable, Equatable {
     var organizerId: String // User ID or Dive Center ID
     var organizerType: OrganizerType // dive_center or user
     var tripType: TripType
-    var hotelId: String? // For daily trips
-    var yachtId: String? // For safari trips
+    var name: String
+    var hotelId: String? // For daily trips (legacy catalog id; usually nil)
+    var yachtId: String? // For safari trips (legacy catalog id; usually nil)
+    /// Free-text hotel name persisted on the trip (Android parity / migration 006).
+    var hotelLabel: String?
+    /// Free-text yacht name persisted on the trip.
+    var yachtLabel: String?
     var country: String
     var region: String?
     var startDate: Date
@@ -35,6 +40,12 @@ struct Trip: Identifiable, Codable, Equatable {
     var priceDetails: PriceDetails
     var createdAt: Date
     var updatedAt: Date
+
+    /// Mirrors backend `tripRequiresPayment` — catalog and/or positive expenses.
+    var requiresPayment: Bool {
+        if priceDetails.hasPositivePrice { return true }
+        return additionalExpenses.contains { $0.cost > 0 }
+    }
     
     // Map backend's "programDays" to frontend's "program"
     enum CodingKeys: String, CodingKey {
@@ -42,8 +53,11 @@ struct Trip: Identifiable, Codable, Equatable {
         case organizerId
         case organizerType
         case tripType
+        case name
         case hotelId
         case yachtId
+        case hotelLabel
+        case yachtLabel
         case country
         case region
         case startDate
@@ -78,8 +92,11 @@ struct Trip: Identifiable, Codable, Equatable {
         organizerId = try container.decode(String.self, forKey: .organizerId)
         organizerType = try container.decode(OrganizerType.self, forKey: .organizerType)
         tripType = try container.decode(TripType.self, forKey: .tripType)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         hotelId = try container.decodeIfPresent(String.self, forKey: .hotelId)
         yachtId = try container.decodeIfPresent(String.self, forKey: .yachtId)
+        hotelLabel = try container.decodeIfPresent(String.self, forKey: .hotelLabel)
+        yachtLabel = try container.decodeIfPresent(String.self, forKey: .yachtLabel)
         country = try container.decode(String.self, forKey: .country)
         region = try container.decodeIfPresent(String.self, forKey: .region)
         startDate = try container.decode(Date.self, forKey: .startDate)
@@ -116,8 +133,11 @@ struct Trip: Identifiable, Codable, Equatable {
         try container.encode(organizerId, forKey: .organizerId)
         try container.encode(organizerType, forKey: .organizerType)
         try container.encode(tripType, forKey: .tripType)
+        try container.encode(name, forKey: .name)
         try container.encodeIfPresent(hotelId, forKey: .hotelId)
         try container.encodeIfPresent(yachtId, forKey: .yachtId)
+        try container.encodeIfPresent(hotelLabel, forKey: .hotelLabel)
+        try container.encodeIfPresent(yachtLabel, forKey: .yachtLabel)
         try container.encode(country, forKey: .country)
         try container.encodeIfPresent(region, forKey: .region)
         try container.encode(startDate, forKey: .startDate)
@@ -145,8 +165,11 @@ struct Trip: Identifiable, Codable, Equatable {
         organizerId: String,
         organizerType: OrganizerType,
         tripType: TripType,
+        name: String = "",
         hotelId: String?,
         yachtId: String?,
+        hotelLabel: String? = nil,
+        yachtLabel: String? = nil,
         country: String,
         region: String? = nil,
         startDate: Date,
@@ -173,8 +196,11 @@ struct Trip: Identifiable, Codable, Equatable {
         self.organizerId = organizerId
         self.organizerType = organizerType
         self.tripType = tripType
+        self.name = name
         self.hotelId = hotelId
         self.yachtId = yachtId
+        self.hotelLabel = hotelLabel
+        self.yachtLabel = yachtLabel
         self.country = country
         self.region = region
         self.startDate = startDate
@@ -206,15 +232,32 @@ struct Trip: Identifiable, Codable, Equatable {
     enum TripType: String, Codable {
         case daily = "daily"
         case safari = "safari"
+
+        var displayName: String {
+            LocalizationService.shared.localizedString(rawValue, table: "trips")
+        }
     }
     
+    struct RequestedCourse: Codable, Equatable {
+        var id: String
+        var name: String
+    }
+
     struct TripParticipant: Identifiable, Codable, Equatable {
         let id: String
-        var userId: String
+        /// Only the booker is account-linked; guests have no user id.
+        var userId: String?
         var name: String
         var email: String?
         var phoneNumber: String?
         var certificationLevel: String?
+        var instructorLanguage: String? = nil
+        var numberOfDives: Int? = nil
+        var canSwim: Bool? = nil
+        var heightCm: Double? = nil
+        var weightKg: Double? = nil
+        var lastDiveDate: String? = nil
+        var requestedCourses: [RequestedCourse]? = nil
         var isDiving: Bool // Diving or non-diving participant
         var bookedAt: Date
     }
@@ -241,6 +284,8 @@ struct Trip: Identifiable, Codable, Equatable {
         var description: String
         var cost: Double
         var currency: String
+        /// `per_person` (default) or `per_booking` / `once` / `per_trip`.
+        var pricingUnit: String?
         
         enum ExpenseType: String, Codable {
             case flight = "flight"
@@ -248,6 +293,40 @@ struct Trip: Identifiable, Codable, Equatable {
             case nutrition = "nutrition"
             case reserve = "reserve"
             case other = "other"
+
+            var displayName: String {
+                LocalizationService.shared.localizedString(rawValue, table: "trips")
+            }
+        }
+        
+        init(
+            id: String,
+            expenseType: ExpenseType,
+            description: String,
+            cost: Double,
+            currency: String,
+            pricingUnit: String? = nil
+        ) {
+            self.id = id
+            self.expenseType = expenseType
+            self.description = description
+            self.cost = cost
+            self.currency = currency
+            self.pricingUnit = pricingUnit
+        }
+        
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            expenseType = try container.decode(ExpenseType.self, forKey: .expenseType)
+            description = try container.decode(String.self, forKey: .description)
+            cost = try container.decode(Double.self, forKey: .cost)
+            currency = try container.decode(String.self, forKey: .currency)
+            pricingUnit = try container.decodeIfPresent(String.self, forKey: .pricingUnit)
+        }
+        
+        enum CodingKeys: String, CodingKey {
+            case id, expenseType, description, cost, currency, pricingUnit
         }
     }
     
@@ -257,6 +336,77 @@ struct Trip: Identifiable, Codable, Equatable {
         var divingPrice: Double? // Price for diving participants
         var nonDivingPrice: Double? // Price for non-diving participants
         var currency: String
+
+        /// Mirrors backend `tripHasPositiveCatalogPrice` — catalog units only.
+        var hasPositivePrice: Bool {
+            func positive(_ n: Double?) -> Bool {
+                guard let n else { return false }
+                return n > 0
+            }
+            if positive(divingPrice) || positive(nonDivingPrice) { return true }
+            if let roomPrices {
+                for row in roomPrices {
+                    if row.divingPrice > 0 || row.nonDivingPrice > 0 { return true }
+                }
+            }
+            if let yachtPrices {
+                for row in yachtPrices {
+                    if row.divingPrice > 0 || row.nonDivingPrice > 0 { return true }
+                }
+            }
+            return false
+        }
+
+        /// True when room/yacht catalog has positive prices (selection required to quote).
+        var requiresPriceOptionSelection: Bool {
+            if let roomPrices {
+                for row in roomPrices where row.divingPrice > 0 || row.nonDivingPrice > 0 {
+                    return true
+                }
+            }
+            if let yachtPrices {
+                for row in yachtPrices where row.divingPrice > 0 || row.nonDivingPrice > 0 {
+                    return true
+                }
+            }
+            return false
+        }
+
+        /// Room/yacht catalog without a selected option cannot be quoted honestly.
+        func hasUnquotableRoomYachtPrices(selectedOptionId: String? = nil) -> Bool {
+            guard requiresPriceOptionSelection else { return false }
+            guard let selectedOptionId, !selectedOptionId.isEmpty else { return true }
+            if let roomPrices, roomPrices.contains(where: { $0.id == selectedOptionId }) {
+                return false
+            }
+            if let yachtPrices, yachtPrices.contains(where: { $0.id == selectedOptionId }) {
+                return false
+            }
+            return true
+        }
+
+        /// Diving / non-diving units from selected cabin/room option, or root prices.
+        func guestUnitPrices(selectedOptionId: String?) -> (dive: Double, non: Double)? {
+            if requiresPriceOptionSelection {
+                guard let selectedOptionId, !selectedOptionId.isEmpty else { return nil }
+                if let room = roomPrices?.first(where: { $0.id == selectedOptionId }) {
+                    return (room.divingPrice, room.nonDivingPrice)
+                }
+                if let cabin = yachtPrices?.first(where: { $0.id == selectedOptionId }) {
+                    return (cabin.divingPrice, cabin.nonDivingPrice)
+                }
+                return nil
+            }
+            // Both root units absent → $0 catalog (expense-only). Partial nil = on request.
+            switch (divingPrice, nonDivingPrice) {
+            case let (dive?, non?):
+                return (dive, non)
+            case (nil, nil):
+                return (0, 0)
+            default:
+                return nil
+            }
+        }
         
         struct RoomPrice: Identifiable, Codable, Equatable {
             let id: String
@@ -317,6 +467,16 @@ struct Trip: Identifiable, Codable, Equatable {
                 case id, cabinType, cabinCount, divingPrice, nonDivingPrice
             }
         }
+    }
+    
+    /// Title for lists and cards; falls back for trips created before `name` existed.
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let region = region?.trimmingCharacters(in: .whitespacesAndNewlines), !region.isEmpty {
+            return region
+        }
+        return country
     }
     
     var availableSpots: Int {

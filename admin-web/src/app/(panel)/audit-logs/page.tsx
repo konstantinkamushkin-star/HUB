@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { AuditLogsClient } from "./AuditLogsClient";
 
 export default function AuditLogsPage() {
   return (
-    <JsonPanel
-      title="Аудит действий администраторов"
-      description="Фильтры: adminId, action, targetType, targetId, limit."
-      apiPath="/admin/audit-logs"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/audit-logs" />
+      <AuditLogsClient />
+    </div>
   );
 }

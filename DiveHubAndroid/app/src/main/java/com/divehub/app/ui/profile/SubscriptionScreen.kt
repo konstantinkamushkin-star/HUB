@@ -7,19 +7,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,7 +31,9 @@ import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.remote.dto.UserDto
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.main.SessionViewModel
+import com.divehub.app.ui.theme.iosChromePageBackground
 import kotlinx.coroutines.launch
 
 private fun UserDto.hasProEntitlement(): Boolean {
@@ -53,7 +49,6 @@ private fun UserDto.isDiverBasic(): Boolean {
     return r.isEmpty() || r == "DIVER_BASIC" || r == "DIVER"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionRoute(
     graph: AppGraph,
@@ -82,26 +77,22 @@ fun SubscriptionRoute(
     }
 
     Scaffold(
+        containerColor = iosChromePageBackground(),
         snackbarHost = { SnackbarHost(snack) },
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.screen_subscription)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-            )
-        },
     ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.screen_subscription),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+            )
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             if (busy) {
                 CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
             }
@@ -163,6 +154,7 @@ fun SubscriptionRoute(
                     }
                 }
                 else -> Text(stringResource(R.string.subscription_not_diver_hint), style = MaterialTheme.typography.bodyMedium)
+            }
             }
         }
     }

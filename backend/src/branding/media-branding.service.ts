@@ -49,20 +49,50 @@ export class MediaBrandingService {
   async watermarkMp4(mp4: Buffer): Promise<Buffer> {
     try {
       if (!mp4?.length || mp4.length < 32) return mp4;
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'divehub-brand-'));
+      const inPath = path.join(tmp, `in_${randomUUID()}.mp4`);
+      try {
+        await fs.writeFile(inPath, mp4);
+        const outPath = await this.watermarkMp4File(inPath);
+        if (!outPath) return mp4;
+        try {
+          const branded = await fs.readFile(outPath);
+          return branded.length > 0 ? branded : mp4;
+        } finally {
+          await fs.unlink(outPath).catch(() => undefined);
+        }
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      }
+    } catch (e: any) {
+      this.logger.warn(`watermarkMp4 skipped: ${e?.message || e}`);
+      return mp4;
+    }
+  }
+
+  /**
+   * Watermark an on-disk MP4; returns path to a new temp file (caller must unlink)
+   * or null if branding was skipped (caller should stream the original).
+   */
+  async watermarkMp4File(inPath: string): Promise<string | null> {
+    try {
       const hasFfmpeg = await this.commandExists('ffmpeg');
       if (!hasFfmpeg) {
         this.logger.warn('ffmpeg not found — video watermark skipped');
-        return mp4;
+        return null;
       }
+      const st = await fs.stat(inPath);
+      if (!st.isFile() || st.size < 32) return null;
 
       const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'divehub-brand-'));
-      const inPath = path.join(tmp, `in_${randomUUID()}.mp4`);
       const outPath = path.join(tmp, `out_${randomUUID()}.mp4`);
       const overlayPath = path.join(tmp, `overlay_${randomUUID()}.png`);
       try {
-        await fs.writeFile(inPath, mp4);
         const { width, height } = await this.probeVideoSize(inPath);
-        if (width < 32 || height < 32) return mp4;
+        if (width < 32 || height < 32) {
+          await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+          return null;
+        }
         const overlay = await this.buildOverlayPng(width, height);
         await fs.writeFile(overlayPath, overlay);
 
@@ -73,7 +103,11 @@ export class MediaBrandingService {
           '-i',
           overlayPath,
           '-filter_complex',
-          '[0:v][1:v]overlay=0:0:format=auto',
+          '[0:v][1:v]overlay=0:0:format=auto[v]',
+          '-map',
+          '[v]',
+          '-map',
+          '0:a?',
           '-c:v',
           'libx264',
           '-preset',
@@ -81,19 +115,28 @@ export class MediaBrandingService {
           '-crf',
           '23',
           '-c:a',
-          'copy',
+          'aac',
+          '-b:a',
+          '192k',
           '-movflags',
           '+faststart',
           outPath,
         ]);
-        const branded = await fs.readFile(outPath);
-        return branded.length > 0 ? branded : mp4;
-      } finally {
+        const outSt = await fs.stat(outPath);
+        if (!outSt.isFile() || outSt.size <= 0) {
+          await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+          return null;
+        }
+        // Keep outPath; remove overlay + leave branded file for caller.
+        await fs.unlink(overlayPath).catch(() => undefined);
+        return outPath;
+      } catch (e) {
         await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+        throw e;
       }
     } catch (e: any) {
-      this.logger.warn(`watermarkMp4 skipped: ${e?.message || e}`);
-      return mp4;
+      this.logger.warn(`watermarkMp4File skipped: ${e?.message || e}`);
+      return null;
     }
   }
 

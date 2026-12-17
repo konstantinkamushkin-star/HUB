@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { isPublicLang, type PublicLang } from "@/lib/public-copy";
+import { siteChromeCopy } from "@/lib/site-chrome-copy";
 
 /**
  * Ошибки в корневом layout — без этого Next может показать пустой экран.
@@ -13,15 +15,22 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const [lang, setLang] = useState<PublicLang>("ru");
+  const t = siteChromeCopy(lang);
+
   useEffect(() => {
     console.error("admin-web global error:", error);
+    const saved = localStorage.getItem("divehub_public_lang");
+    const browser = navigator.language.slice(0, 2).toLowerCase();
+    const next = [saved, browser].find(isPublicLang);
+    if (next) setLang(next);
   }, [error]);
   const bg = "#09090b";
   const fg = "#e4e4e7";
   const muted = "#a1a1aa";
 
   return (
-    <html lang="ru" style={{ backgroundColor: bg }}>
+    <html lang={lang} dir={lang === "ar" ? "rtl" : "ltr"} style={{ backgroundColor: bg }}>
       <body
         style={{
           margin: 0,
@@ -38,13 +47,10 @@ export default function GlobalError({
         }}
       >
         <h1 style={{ fontSize: "1.125rem", fontWeight: 600, margin: "0 0 12px" }}>
-          Критическая ошибка интерфейса
+          {t.fatalTitle}
         </h1>
         <p style={{ maxWidth: 420, fontSize: "0.875rem", color: muted, margin: "0 0 20px" }}>
-          Обновите страницу с очисткой кэша (Ctrl+Shift+R / Cmd+Shift+R). Если
-          повторяется — проверьте, что на сервере задеплоена полная сборка{" "}
-          <code style={{ color: fg }}>admin-web</code> (папка{" "}
-          <code style={{ color: fg }}>.next</code>).
+          {t.fatalBody}
         </p>
         <button
           type="button"
@@ -60,7 +66,7 @@ export default function GlobalError({
             cursor: "pointer",
           }}
         >
-          Повторить
+          {t.retry}
         </button>
       </body>
     </html>

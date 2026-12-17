@@ -28,6 +28,8 @@ chmod +x DiveHubAndroid/scripts/prepare-play-store-release.sh
 ## Upload AAB
 
 ```bash
+# Signing: copy keystore.properties.example → keystore.properties (gitignored)
+# and point storeFile at your release .jks. Without it, release builds are unsigned.
 cd DiveHubAndroid && ./gradlew :app:bundleRelease
 # → app/build/outputs/bundle/release/app-release.aab
 ```

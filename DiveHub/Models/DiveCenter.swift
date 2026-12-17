@@ -28,6 +28,11 @@ struct DiveCenter: Identifiable, Codable, Equatable {
     var languages: [String] // e.g., ["English", "Spanish", "French"]
     var nitroxAvailable: Bool
     var priceFrom: Double? // Starting price in local currency
+    /// Open-catalog listing — contacts only, no partner booking/promo.
+    var listingOnly: Bool
+    var dataSource: String?
+    var isPartner: Bool
+    var branchLocations: [CatalogBranchLocation]
     var createdAt: Date
     var updatedAt: Date
     
@@ -84,8 +89,14 @@ struct DiveCenter: Identifiable, Codable, Equatable {
         case services
         case photos, photoUrls, photo_urls, thumbnail_url
         case videos, videoUrls, video_urls
-        case averageRating, reviewCount
-        case certificationAgency, languages, nitroxAvailable, priceFrom
+        case averageRating, average_rating
+        case reviewCount, review_count
+        case certificationAgency, certification_agency
+        case languages, nitroxAvailable, nitrox_available, priceFrom, price_from
+        case listingOnly, listing_only
+        case dataSource, data_source
+        case isPartner, is_partner
+        case locations
         case createdAt, updatedAt
     }
     
@@ -99,9 +110,9 @@ struct DiveCenter: Identifiable, Codable, Equatable {
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
         localizedDescription = try container.decodeIfPresent([String: String].self, forKey: .localizedDescription)
         
-        // Map flat location fields to nested Location
-        let latitude = try container.decode(Double.self, forKey: .latitude)
-        let longitude = try container.decode(Double.self, forKey: .longitude)
+        // Map flat location fields to nested Location (geo search / popular may omit coords).
+        let latitude = try container.decodeIfPresent(Double.self, forKey: .latitude) ?? 0
+        let longitude = try container.decodeIfPresent(Double.self, forKey: .longitude) ?? 0
         let country = try container.decodeIfPresent(String.self, forKey: .country) ?? ""
         let city = try container.decodeIfPresent(String.self, forKey: .city) ?? ""
         let address = try container.decodeIfPresent(String.self, forKey: .address) ?? ""
@@ -128,18 +139,20 @@ struct DiveCenter: Identifiable, Codable, Equatable {
             )
         }
         
-        // Decode photos - try different possible field names
+        // Decode photos - try different possible field names; drop SVG (grey square in gallery).
+        let rawPhotos: [String]
         if let photoUrls = try? container.decodeIfPresent([String].self, forKey: .photos) {
-            photos = photoUrls
+            rawPhotos = photoUrls
         } else if let photoUrls = try? container.decodeIfPresent([String].self, forKey: .photoUrls) {
-            photos = photoUrls
+            rawPhotos = photoUrls
         } else if let photoUrls = try? container.decodeIfPresent([String].self, forKey: .photo_urls) {
-            photos = photoUrls
+            rawPhotos = photoUrls
         } else if let thumbnailUrl = try? container.decodeIfPresent(String.self, forKey: .thumbnail_url), !thumbnailUrl.isEmpty {
-            photos = [thumbnailUrl]
+            rawPhotos = [thumbnailUrl]
         } else {
-            photos = []
+            rawPhotos = []
         }
+        photos = CatalogContactFormatting.galleryPhotos(from: rawPhotos)
         
         // Decode videos - try different possible field names
         if let videoUrls = try? container.decodeIfPresent([String].self, forKey: .videos) {
@@ -152,8 +165,16 @@ struct DiveCenter: Identifiable, Codable, Equatable {
             videos = []
         }
         
-        averageRating = try container.decodeIfPresent(Double.self, forKey: .averageRating) ?? 0
-        reviewCount = try container.decodeIfPresent(Int.self, forKey: .reviewCount) ?? 0
+        if let rating = try container.decodeIfPresent(Double.self, forKey: .averageRating) {
+            averageRating = rating
+        } else {
+            averageRating = try container.decodeIfPresent(Double.self, forKey: .average_rating) ?? 0
+        }
+        if let count = try container.decodeIfPresent(Int.self, forKey: .reviewCount) {
+            reviewCount = count
+        } else {
+            reviewCount = try container.decodeIfPresent(Int.self, forKey: .review_count) ?? 0
+        }
         aiSummary = nil
         instructors = []
         affiliatedSites = []
@@ -161,10 +182,41 @@ struct DiveCenter: Identifiable, Codable, Equatable {
         // Default operating hours
         operatingHours = OperatingHours()
         
-        certificationAgency = try container.decodeIfPresent(String.self, forKey: .certificationAgency)
+        if let agency = try container.decodeIfPresent(String.self, forKey: .certificationAgency) {
+            certificationAgency = agency
+        } else {
+            certificationAgency = try container.decodeIfPresent(String.self, forKey: .certification_agency)
+        }
         languages = try container.decodeIfPresent([String].self, forKey: .languages) ?? []
-        nitroxAvailable = try container.decodeIfPresent(Bool.self, forKey: .nitroxAvailable) ?? false
-        priceFrom = try container.decodeIfPresent(Double.self, forKey: .priceFrom)
+        if let nitrox = try container.decodeIfPresent(Bool.self, forKey: .nitroxAvailable) {
+            nitroxAvailable = nitrox
+        } else {
+            nitroxAvailable = try container.decodeIfPresent(Bool.self, forKey: .nitrox_available) ?? false
+        }
+        if let price = try container.decodeIfPresent(Double.self, forKey: .priceFrom) {
+            priceFrom = price
+        } else {
+            priceFrom = try container.decodeIfPresent(Double.self, forKey: .price_from)
+        }
+
+        if let listing = try container.decodeIfPresent(Bool.self, forKey: .listingOnly) {
+            listingOnly = listing
+        } else {
+            listingOnly = try container.decodeIfPresent(Bool.self, forKey: .listing_only) ?? false
+        }
+        if let source = try container.decodeIfPresent(String.self, forKey: .dataSource) {
+            dataSource = source
+        } else {
+            dataSource = try container.decodeIfPresent(String.self, forKey: .data_source)
+        }
+        if let partner = try container.decodeIfPresent(Bool.self, forKey: .isPartner) {
+            isPartner = partner
+        } else if let partner = try container.decodeIfPresent(Bool.self, forKey: .is_partner) {
+            isPartner = partner
+        } else {
+            isPartner = !listingOnly
+        }
+        branchLocations = (try? container.decodeIfPresent([CatalogBranchLocation].self, forKey: .locations)) ?? []
         
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
@@ -192,7 +244,32 @@ struct DiveCenter: Identifiable, Codable, Equatable {
     }
     
     // Memberwise initializer for manual creation (e.g., in previews)
-    init(id: String, name: String, description: String, location: Location, contactInfo: ContactInfo, photos: [String] = [], videos: [String] = [], averageRating: Double = 0, reviewCount: Int = 0, aiSummary: String? = nil, instructors: [Instructor] = [], affiliatedSites: [String] = [], services: [Service] = [], operatingHours: OperatingHours = OperatingHours(), certificationAgency: String? = nil, languages: [String] = [], nitroxAvailable: Bool = false, priceFrom: Double? = nil, createdAt: Date = Date(), updatedAt: Date = Date()) {
+    init(
+        id: String,
+        name: String,
+        description: String,
+        location: Location,
+        contactInfo: ContactInfo,
+        photos: [String] = [],
+        videos: [String] = [],
+        averageRating: Double = 0,
+        reviewCount: Int = 0,
+        aiSummary: String? = nil,
+        instructors: [Instructor] = [],
+        affiliatedSites: [String] = [],
+        services: [Service] = [],
+        operatingHours: OperatingHours = OperatingHours(),
+        certificationAgency: String? = nil,
+        languages: [String] = [],
+        nitroxAvailable: Bool = false,
+        priceFrom: Double? = nil,
+        listingOnly: Bool = false,
+        dataSource: String? = nil,
+        isPartner: Bool? = nil,
+        branchLocations: [CatalogBranchLocation] = [],
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
         self.id = id
         self.name = name
         self.description = description
@@ -211,6 +288,10 @@ struct DiveCenter: Identifiable, Codable, Equatable {
         self.languages = languages
         self.nitroxAvailable = nitroxAvailable
         self.priceFrom = priceFrom
+        self.listingOnly = listingOnly
+        self.dataSource = dataSource
+        self.isPartner = isPartner ?? !listingOnly
+        self.branchLocations = branchLocations
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }

@@ -54,8 +54,8 @@ struct DiveLogDetailView: View {
                         DiveLogInfoRow(icon: "eye", title: localizationService.localizedString("visibility", table: "logbook"), value: formatDepth(visibility))
                     }
                     
-                    if let current = log.current {
-                        DiveLogInfoRow(icon: "arrow.triangle.2.circlepath", title: localizationService.localizedString("current", table: "logbook"), value: current)
+                    if let current = log.current, !current.isEmpty {
+                        DiveLogInfoRow(icon: "arrow.triangle.2.circlepath", title: localizationService.localizedString("current", table: "logbook"), value: localizedCurrent(current))
                     }
                 }
                 .padding()
@@ -63,6 +63,16 @@ struct DiveLogDetailView: View {
                     await loadDiveSiteAndCenterNames()
                 }
                 
+                if !log.fishSpecies.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(localizationService.localizedString("marineLife", table: "logbook"))
+                            .font(.headline)
+                        Text(log.fishSpecies.map { localizedFishSpeciesName($0) }.joined(separator: ", "))
+                            .font(.body)
+                    }
+                    .padding()
+                }
+
                 if !log.notes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(localizationService.localizedString("notes", table: "logbook"))
@@ -120,6 +130,20 @@ struct DiveLogDetailView: View {
         }
     }
     
+    private func localizedCurrent(_ raw: String) -> String {
+        let key: String
+        switch raw {
+        case "None": key = "currentNone"
+        case "Mild": key = "currentMild"
+        case "Moderate": key = "currentModerate"
+        case "Strong": key = "currentStrong"
+        case "Very strong": key = "currentVeryStrong"
+        default: return raw
+        }
+        let value = localizationService.localizedString(key, table: "logbook")
+        return value == key ? raw : value
+    }
+
     private func formatDepth(_ meters: Double) -> String {
         if settingsService.measurementUnits.depth == .feet {
             let feet = Int(meters.metersToFeet())
@@ -129,15 +153,12 @@ struct DiveLogDetailView: View {
     }
     
     private var displayTitle: String {
-        if let diveSiteName = diveSiteName {
-            return diveSiteName
-        } else if let diveCenterName = diveCenterName {
-            return diveCenterName
-        } else if !log.location.name.isEmpty {
-            return log.location.name
-        } else {
-            return "Dive \(max(log.diveNumber, 1))"
-        }
+        DiveLogTitle.resolve(
+            customTitle: log.title,
+            reefOrSite: diveSiteName ?? log.locationName ?? (log.location.name.isEmpty ? nil : log.location.name),
+            date: log.date,
+            diveNumber: max(log.diveNumber, 1)
+        )
     }
     
     private func formatTemperature(_ celsius: Double) -> String {
@@ -289,7 +310,7 @@ struct ShareDiveView: View {
         } catch {
             await MainActor.run {
                 isSharing = false
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
                 showError = true
             }
         }

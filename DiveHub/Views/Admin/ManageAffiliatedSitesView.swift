@@ -73,6 +73,16 @@ struct ManageAffiliatedSitesView: View {
         }
         .task {
             await exploreViewModel.loadData()
+            await loadAffiliatedSitesFromServer()
+        }
+    }
+
+    private func loadAffiliatedSitesFromServer() async {
+        do {
+            let ids = try await NetworkService.shared.getAffiliatedSites(centerId: center.id)
+            affiliatedSiteIds = Set(ids)
+        } catch {
+            // Keep center.affiliatedSites seed; soft-fail so the list stays usable.
         }
     }
     
@@ -81,12 +91,16 @@ struct ManageAffiliatedSitesView: View {
         errorMessage = nil
         
         Task {
-            // Update dive center with new affiliated sites
-            _ = Array(affiliatedSiteIds)
-            // TODO: Call API to update dive center's affiliated sites
-            // try await NetworkService.shared.updateDiveCenterAffiliatedSites(centerId: center.id, siteIds: updatedSiteIds)
-            
-            // For now, just save locally
+            do {
+                let saved = try await NetworkService.shared.updateDiveCenterAffiliatedSites(
+                    centerId: center.id,
+                    siteIds: Array(affiliatedSiteIds)
+                )
+                affiliatedSiteIds = Set(saved)
+                errorMessage = nil
+            } catch {
+                errorMessage = NetworkError.userFacingMessage(error)
+            }
             isLoading = false
         }
     }

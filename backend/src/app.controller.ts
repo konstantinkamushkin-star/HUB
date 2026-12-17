@@ -10,12 +10,22 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
+import { RuAccountService } from './ru-accounts/ru-account.service';
+
+type HealthBody = {
+  status: string;
+  timestamp: string;
+  db: string;
+  cache: string;
+  ruDb: string;
+};
 
 @Controller()
 export class AppController {
   constructor(
     @InjectDataSource() private dataSource: DataSource,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    private readonly ruAccounts: RuAccountService,
   ) {}
 
   @Get()
@@ -26,6 +36,8 @@ export class AppController {
       try: {
         apiInfo: 'GET /api',
         health: 'GET /api/health',
+        healthLive: 'GET /api/health/live',
+        healthReady: 'GET /api/health/ready',
         privacyHtml: 'GET /privacy',
         agreementHtml: 'GET /agreement',
         authLogin: 'POST /api/auth/login',
@@ -34,32 +46,62 @@ export class AppController {
     };
   }
 
+  /** Process is up — for LB liveness; never checks deps. */
+  @SkipThrottle()
+  @Get('health/live')
+  live() {
+    return { status: 'ok', timestamp: new Date().toISOString() };
+  }
+
+  /** Full readiness (db + cache + optional ruDb). Same semantics as `/health`. */
+  @SkipThrottle()
+  @Get('health/ready')
+  async ready() {
+    return this.probeReady();
+  }
+
   @SkipThrottle()
   @Get('health')
   async health() {
-    const health = {
+    return this.probeReady();
+  }
+
+  private async probeReady(): Promise<HealthBody> {
+    const health: HealthBody = {
       status: 'healthy',
       timestamp: new Date().toISOString(),
       db: 'unknown',
       cache: 'unknown',
+      ruDb: 'disabled',
     };
 
-    // Check database
     try {
       await this.dataSource.query('SELECT 1');
       health.db = 'up';
-    } catch (error) {
+    } catch {
       health.db = 'down';
       health.status = 'unhealthy';
     }
 
-    // Check cache (Redis or in-memory)
     try {
       await this.cacheManager.get('health-check');
       health.cache = 'up';
-    } catch (error) {
-      // Cache might be down but that's not critical
+    } catch {
       health.cache = 'down';
+      // Production boots with Redis; a dead cache means half-dead API.
+      health.status = 'unhealthy';
+    }
+
+    if (this.ruAccounts.enabled) {
+      try {
+        await this.ruAccounts.ping();
+        health.ruDb = 'up';
+      } catch {
+        health.ruDb = 'down';
+        if (process.env.RU_DB_REQUIRED === 'true') {
+          health.status = 'unhealthy';
+        }
+      }
     }
 
     if (health.status === 'unhealthy') {

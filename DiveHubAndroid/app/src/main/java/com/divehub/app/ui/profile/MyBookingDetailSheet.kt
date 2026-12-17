@@ -1,8 +1,7 @@
 package com.divehub.app.ui.profile
 
 import android.content.Context
-import android.content.Intent
-import android.provider.CalendarContract
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,19 +9,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -36,13 +31,24 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.ShareCompat
 import com.divehub.app.R
 import com.divehub.app.data.remote.dto.UserBookingDto
+import com.divehub.app.data.remote.dto.gearLineSummary
+import com.divehub.app.data.remote.dto.participantLabel
+import com.divehub.app.data.remote.dto.guestBookingNotes
+import com.divehub.app.ui.trips.instructorLanguageLabel
 import com.divehub.app.data.remote.dto.manualCenterNoteFromNotes
 import com.divehub.app.data.remote.dto.manualVerifiedPriceFromNotes
+import com.divehub.app.ui.components.DetailLabelValueRow
+import com.divehub.app.ui.components.IosBorderedButton
+import com.divehub.app.ui.components.IosGroupedDivider
+import com.divehub.app.ui.components.IosGroupedSection
+import com.divehub.app.ui.components.IosProminentButton
+import com.divehub.app.ui.components.IosSectionHeader
+import com.divehub.app.util.CalendarInsertResult
+import com.divehub.app.util.bookingEventEndMillis
+import com.divehub.app.util.bookingEventStartMillis
+import com.divehub.app.util.openCalendarEventInsert
 import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.OffsetDateTime
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
@@ -118,17 +124,13 @@ private fun BookingDetailSheetContent(
         )
         Spacer(Modifier.height(20.dp))
 
-        Text(
-            stringResource(R.string.my_bookings_sheet_details_section),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(12.dp))
+        IosSectionHeader(title = stringResource(R.string.my_bookings_sheet_details_section))
 
         if (verifiedPrice != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             ) {
                 Icon(
                     Icons.Default.CheckCircle,
@@ -143,24 +145,9 @@ private fun BookingDetailSheetContent(
                     color = Color(0xFF2E7D32),
                 )
             }
-            Spacer(Modifier.height(12.dp))
         }
 
         val shortId = booking.id.take(8).uppercase(Locale.ROOT)
-        DetailRow(stringResource(R.string.my_bookings_sheet_row_id), shortId)
-        DetailRow(stringResource(R.string.my_bookings_sheet_row_date), formatBookingDateLong(booking.date))
-        DetailRow(stringResource(R.string.my_bookings_sheet_row_time), booking.startTime)
-        DetailRow(
-            stringResource(R.string.my_bookings_sheet_row_participants),
-            booking.participantsCount?.toString() ?: stringResource(R.string.my_bookings_detail_unknown),
-        )
-        DetailRow(stringResource(R.string.my_bookings_sheet_row_status), localizedBookingStatus(booking.status))
-
-        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-
-        if (verifiedPrice != null) {
-            DetailRow(stringResource(R.string.my_bookings_sheet_row_verified_price), verifiedPrice)
-        }
         val amount = booking.payment?.amount
         val currency = booking.payment?.currency?.takeIf { it.isNotBlank() } ?: "USD"
         val amountStr = if (amount != null) {
@@ -168,18 +155,106 @@ private fun BookingDetailSheetContent(
         } else {
             stringResource(R.string.my_bookings_amount_unknown)
         }
-        DetailRow(stringResource(R.string.my_bookings_sheet_row_amount), amountStr)
-        DetailRow(
-            stringResource(R.string.my_bookings_sheet_row_payment_method),
-            localizedPaymentMethod(booking.payment?.method),
-        )
-        if (centerNote != null) {
-            DetailRow(stringResource(R.string.my_bookings_sheet_row_center_note), centerNote)
+
+        IosGroupedSection {
+            BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_id), shortId)
+            IosGroupedDivider()
+            BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_date), formatBookingDateLong(booking.date))
+            booking.dateEnd?.takeIf { it.isNotBlank() }?.let { endRaw ->
+                val end = formatBookingDateLong(endRaw)
+                val start = formatBookingDateLong(booking.date)
+                if (end != start) {
+                    IosGroupedDivider()
+                    Text(
+                        stringResource(R.string.booking_end_date, end),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            IosGroupedDivider()
+            BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_time), booking.startTime)
+            booking.diveSiteName?.trim()?.takeIf { it.isNotEmpty() }?.let { site ->
+                IosGroupedDivider()
+                BookingDetailRow(stringResource(R.string.booking_step_site), site)
+            }
+            booking.instructorName?.trim()?.takeIf { it.isNotEmpty() }?.let { instructor ->
+                IosGroupedDivider()
+                BookingDetailRow(stringResource(R.string.booking_step_instructor), instructor)
+            }
+            booking.serviceName?.trim()?.takeIf { it.isNotEmpty() }?.let { title ->
+                IosGroupedDivider()
+                Text(
+                    stringResource(R.string.admin_bookings_detail_service, title),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            IosGroupedDivider()
+            BookingDetailRow(
+                stringResource(R.string.my_bookings_sheet_row_participants),
+                booking.participants?.map { participantLabel(it.name, it.certificationLevel) }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }
+                    ?.joinToString(", ")
+                    ?: booking.participantsCount?.toString()
+                    ?: stringResource(R.string.my_bookings_detail_unknown),
+            )
+            booking.instructorPreferences?.language?.trim()?.takeIf { it.isNotEmpty() }?.let { language ->
+                IosGroupedDivider()
+                BookingDetailRow(
+                    stringResource(R.string.booking_instructor_language),
+                    instructorLanguageLabel(language) ?: language,
+                )
+            }
+            if (booking.instructorPreferences?.privateInstructor == true) {
+                IosGroupedDivider()
+                Text(
+                    stringResource(R.string.booking_needs_private_instructor),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            booking.instructorPreferences?.notes?.trim()?.takeIf { it.isNotEmpty() }?.let { notes ->
+                IosGroupedDivider()
+                BookingDetailRow(stringResource(R.string.booking_instructor_notes), notes)
+            }
+            guestBookingNotes(booking)?.let { notes ->
+                IosGroupedDivider()
+                BookingDetailRow(stringResource(R.string.booking_detail_label_notes), notes)
+            }
+            if (booking.equipmentRental?.required == true && booking.gearRental.gearLineSummary() == null) {
+                IosGroupedDivider()
+                Text(
+                    stringResource(R.string.gear_rental_requested),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            booking.gearRental.gearLineSummary()?.let { gear ->
+                IosGroupedDivider()
+                BookingDetailRow(stringResource(R.string.gear_rental_requested), gear)
+            }
+            IosGroupedDivider()
+            BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_status), localizedBookingStatus(booking.status))
+            IosGroupedDivider()
+            if (verifiedPrice != null) {
+                BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_verified_price), verifiedPrice)
+                IosGroupedDivider()
+            }
+            BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_amount), amountStr)
+            IosGroupedDivider()
+            BookingDetailRow(
+                stringResource(R.string.my_bookings_sheet_row_payment_method),
+                localizedPaymentMethod(booking.payment?.method),
+            )
+            if (centerNote != null) {
+                IosGroupedDivider()
+                BookingDetailRow(stringResource(R.string.my_bookings_sheet_row_center_note), centerNote)
+            }
         }
 
         Spacer(Modifier.height(20.dp))
 
-        OutlinedButton(
+        IosBorderedButton(
             onClick = {
                 onDismiss()
                 onOpenChat()
@@ -189,15 +264,12 @@ private fun BookingDetailSheetContent(
             Text(stringResource(R.string.my_bookings_sheet_open_chat))
         }
         Spacer(Modifier.height(8.dp))
-        Button(
+        IosProminentButton(
+            text = stringResource(R.string.my_bookings_sheet_add_calendar),
             onClick = { launchCalendarIntent(ctx, booking) },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-        ) {
-            Text(stringResource(R.string.my_bookings_sheet_add_calendar))
-        }
+        )
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(
+        IosBorderedButton(
             onClick = {
                 ShareCompat.IntentBuilder(ctx)
                     .setType("text/plain")
@@ -209,7 +281,7 @@ private fun BookingDetailSheetContent(
             Text(stringResource(R.string.my_bookings_sheet_share))
         }
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(
+        IosBorderedButton(
             onClick = onDismiss,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -219,25 +291,8 @@ private fun BookingDetailSheetContent(
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.42f),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(0.58f),
-        )
-    }
+private fun BookingDetailRow(label: String, value: String) {
+    DetailLabelValueRow(label = label, value = value)
 }
 
 @Composable
@@ -248,6 +303,7 @@ private fun localizedBookingStatus(status: String): String = when (status.lowerc
     "completed" -> stringResource(R.string.admin_bookings_status_completed)
     "cancelled" -> stringResource(R.string.admin_bookings_status_cancelled)
     "refunded" -> stringResource(R.string.my_bookings_status_refunded)
+    "needs_review" -> stringResource(R.string.my_bookings_status_needs_review)
     else -> status.replaceFirstChar { c ->
         if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString()
     }
@@ -272,20 +328,6 @@ private fun formatBookingDateLong(raw: String): String =
         DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(Locale.getDefault()).format(ld)
     }.getOrElse { raw }
 
-private fun eventStartMillis(booking: UserBookingDto): Long? {
-    val date = runCatching {
-        when {
-            booking.date.contains("T") -> OffsetDateTime.parse(booking.date).toLocalDate()
-            else -> LocalDate.parse(booking.date.take(10))
-        }
-    }.getOrNull() ?: return null
-    val parts = booking.startTime.split(":")
-    val h = parts.getOrNull(0)?.toIntOrNull() ?: 0
-    val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-    val ldt = LocalDateTime.of(date, LocalTime.of(h, m))
-    return ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-}
-
 private fun localizedBookingStatusPlain(ctx: Context, status: String): String =
     when (status.lowercase(Locale.ROOT)) {
         "pending" -> ctx.getString(R.string.admin_bookings_status_pending)
@@ -294,6 +336,7 @@ private fun localizedBookingStatusPlain(ctx: Context, status: String): String =
         "completed" -> ctx.getString(R.string.admin_bookings_status_completed)
         "cancelled" -> ctx.getString(R.string.admin_bookings_status_cancelled)
         "refunded" -> ctx.getString(R.string.my_bookings_status_refunded)
+        "needs_review" -> ctx.getString(R.string.my_bookings_status_needs_review)
         else -> status.replaceFirstChar { c ->
             if (c.isLowerCase()) c.titlecase(Locale.getDefault()) else c.toString()
         }
@@ -324,7 +367,12 @@ private fun buildBookingShareText(ctx: Context, booking: UserBookingDto): String
     return buildString {
         appendLine(ctx.getString(R.string.my_bookings_share_doc_title))
         appendLine()
-        appendLine(ctx.getString(R.string.my_bookings_share_line_full_id, booking.id))
+        appendLine(
+            ctx.getString(
+                R.string.my_bookings_share_line_full_id,
+                booking.id.take(8).uppercase(Locale.US),
+            ),
+        )
         appendLine(
             ctx.getString(
                 R.string.my_bookings_share_line_status,
@@ -334,8 +382,12 @@ private fun buildBookingShareText(ctx: Context, booking: UserBookingDto): String
         appendLine(ctx.getString(R.string.my_bookings_share_line_date, formatBookingDateLong(booking.date)))
         appendLine(ctx.getString(R.string.my_bookings_share_line_time, booking.startTime))
         appendLine(ctx.getString(R.string.my_bookings_share_line_participants, participantsStr))
-        appendLine(ctx.getString(R.string.my_bookings_share_line_center, booking.diveCenterId))
-        appendLine(ctx.getString(R.string.my_bookings_share_line_service, booking.serviceId))
+        booking.diveCenterName?.trim()?.takeIf { it.isNotEmpty() }?.let { center ->
+            appendLine(ctx.getString(R.string.my_bookings_share_line_center, center))
+        }
+        booking.serviceName?.trim()?.takeIf { it.isNotEmpty() }?.let { title ->
+            appendLine(ctx.getString(R.string.admin_bookings_detail_service, title))
+        }
         appendLine(ctx.getString(R.string.my_bookings_share_line_amount, amountStr))
         appendLine(
             ctx.getString(
@@ -352,19 +404,29 @@ private fun buildBookingShareText(ctx: Context, booking: UserBookingDto): String
     }.trimEnd()
 }
 
-private fun launchCalendarIntent(ctx: android.content.Context, booking: UserBookingDto) {
-    val start = eventStartMillis(booking) ?: return
-    val intent = Intent(Intent.ACTION_INSERT).apply {
-        data = CalendarContract.Events.CONTENT_URI
-        putExtra(CalendarContract.Events.TITLE, ctx.getString(R.string.my_bookings_calendar_event_title))
-        putExtra(
-            CalendarContract.Events.DESCRIPTION,
-            ctx.getString(R.string.my_bookings_calendar_event_description, booking.id),
-        )
-        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
-        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + 3 * 60 * 60 * 1000L)
+private fun launchCalendarIntent(ctx: Context, booking: UserBookingDto) {
+    val start = bookingEventStartMillis(booking.date, booking.startTime)
+    if (start == null) {
+        Toast.makeText(ctx, ctx.getString(R.string.my_bookings_calendar_bad_date), Toast.LENGTH_LONG).show()
+        return
     }
-    runCatching {
-        ctx.startActivity(Intent.createChooser(intent, null))
+    val end = bookingEventEndMillis(booking.date, booking.startTime, booking.dateEnd) ?: (start + 3 * 60 * 60 * 1000L)
+    val title = booking.serviceName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: booking.diveCenterName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ctx.getString(R.string.my_bookings_calendar_event_title)
+    when (
+        openCalendarEventInsert(
+            context = ctx,
+            title = title,
+            description = buildBookingShareText(ctx, booking),
+            beginMillis = start,
+            endMillis = end,
+        )
+    ) {
+        CalendarInsertResult.OpenedEditor -> Unit
+        CalendarInsertResult.SharedIcs ->
+            Toast.makeText(ctx, ctx.getString(R.string.my_bookings_calendar_ics_shared), Toast.LENGTH_LONG).show()
+        is CalendarInsertResult.Failed ->
+            Toast.makeText(ctx, ctx.getString(R.string.my_bookings_calendar_failed), Toast.LENGTH_LONG).show()
     }
 }

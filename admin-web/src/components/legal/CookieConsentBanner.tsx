@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
 
 const STORAGE_KEY = "divehub_cookie_consent_v1";
 
@@ -19,6 +20,7 @@ function writeConsentCookie(value: CookieConsent) {
 }
 
 export function CookieConsentBanner() {
+  const { copy } = usePublicLocale();
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
@@ -46,10 +48,9 @@ export function CookieConsentBanner() {
     <div className="fixed inset-x-0 bottom-0 z-50 border-t border-slate-200 bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-4 text-sm text-slate-700 md:flex-row md:items-center md:justify-between">
         <p className="leading-relaxed">
-          Мы используем обязательные cookie для работы сайта и, с вашего согласия,
-          аналитические cookie для улучшения сервиса. Подробнее в{" "}
+          {copy.cookieBody}{" "}
           <Link href="/privacy" className="text-sky-700 underline hover:text-sky-800">
-            Политике конфиденциальности
+            {copy.cookiePrivacy}
           </Link>
           .
         </p>
@@ -65,7 +66,7 @@ export function CookieConsentBanner() {
               })
             }
           >
-            Только обязательные
+            {copy.cookieEssential}
           </button>
           <button
             type="button"
@@ -78,7 +79,7 @@ export function CookieConsentBanner() {
               })
             }
           >
-            Принять
+            {copy.cookieAccept}
           </button>
         </div>
       </div>

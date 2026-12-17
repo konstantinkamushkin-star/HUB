@@ -14,7 +14,11 @@ struct InventoryTabView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationView {
-                InventoryDashboardView()
+                InventoryDashboardView(
+                    onOpenList: { selectedTab = 1 },
+                    onOpenMaintenance: { selectedTab = 2 },
+                    onOpenReports: { selectedTab = 3 }
+                )
             }
             .tabItem {
                 Label("ui_shop_dashboard".localized, systemImage: "chart.bar.fill")

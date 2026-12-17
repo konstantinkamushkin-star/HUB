@@ -1,0 +1,68 @@
+{
+  "_comment": "Import as Hiddify/sing-box overlay or merge into the working LTE profile (80.247.209.244 WS). Russian sites bypass the VPN so banks/Gosuslugi see a RU carrier IP. Foreign traffic stays on the NL tunnel. Ad-like domains stay on proxy then get blocked server-side if desired.",
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-remote",
+        "address": "8.8.8.8",
+        "detour": "proxy"
+      },
+      {
+        "tag": "dns-local",
+        "address": "local",
+        "detour": "direct"
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [".ru", ".xn--p1ai"],
+        "server": "dns-local"
+      }
+    ],
+    "final": "dns-remote",
+    "strategy": "ipv4_only"
+  },
+  "route": {
+    "rules": [
+      {
+        "domain_suffix": [
+          ".ru",
+          ".xn--p1ai",
+          "vk.com",
+          "userapi.com",
+          "yandex.net",
+          "yandex.com"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain_keyword": ["wildberries", "gosuslugi", "sberbank", "tbank", "tinkoff"],
+        "outbound": "direct"
+      }
+    ],
+    "final": "proxy"
+  },
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "80.247.209.244",
+      "server_port": 443,
+      "uuid": "ca3812f5-070e-454b-8474-af5fffeb9d31",
+      "tls": {
+        "enabled": true,
+        "server_name": "dive-hub.ru",
+        "utls": { "enabled": true, "fingerprint": "chrome" },
+        "alpn": ["http/1.1"]
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/vpn",
+        "headers": { "Host": "dive-hub.ru" }
+      },
+      "packet_encoding": "xudp"
+    },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ]
+}

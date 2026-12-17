@@ -66,20 +66,6 @@ struct OnboardingView: View {
                             .tabViewStyle(.page(indexDisplayMode: .always))
                             
                             VStack {
-                                HStack {
-                                    Spacer()
-                                    Button(action: completeOnboarding) {
-                                        Text(localizationService.localizedString("skip", table: onboardingTable))
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundColor(.divePrimary)
-                                    }
-                                    .padding(.trailing, 20)
-                                    .padding(.top, 12)
-                                }
-                                Spacer()
-                            }
-                            
-                            VStack {
                                 Spacer()
                                 if currentPage < 4 {
                                     HStack(spacing: 8) {
@@ -107,6 +93,18 @@ struct OnboardingView: View {
                                     .padding(.bottom, 50)
                                 }
                             }
+                        }
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            HStack {
+                                Spacer()
+                                Button(action: completeOnboarding) {
+                                    Text(localizationService.localizedString("skip", table: onboardingTable))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.divePrimary)
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 8)
                         }
                     }
                 }
@@ -141,6 +139,7 @@ struct LanguageSelectionView: View {
                 ForEach(AppLanguage.allCases, id: \.self) { language in
                     Button(action: {
                         selectedLanguage = language
+                        localizationService.currentLanguage = language
                     }) {
                         HStack {
                             Text(language.displayName)

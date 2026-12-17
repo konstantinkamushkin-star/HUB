@@ -19,9 +19,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import com.divehub.app.ui.components.CurrencyCodeChips
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -48,17 +50,21 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import java.util.Locale
 import com.divehub.app.data.AdminBookingsRepository
 import com.divehub.app.data.remote.dto.AdminBookingLocal
+import com.divehub.app.data.remote.dto.scheduleCenterLabel
 import com.divehub.app.ui.theme.IosDesign
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.LocalDate
+import com.divehub.app.util.userFacingErrorMessage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -152,6 +158,16 @@ fun InstructorScheduleTab(graph: AppGraph) {
                         )
                     }
                 }
+                state.error?.takeIf { it.isNotBlank() }?.let { err ->
+                    item {
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                }
                 if (mode == 0) {
                     item {
                         Spacer(Modifier.height(8.dp))
@@ -171,7 +187,15 @@ fun InstructorScheduleTab(graph: AppGraph) {
                         }
                     } else {
                         items(forDay, key = { it.id }) { booking ->
-                            InstructorBookingRow(booking)
+                            InstructorBookingRow(
+                                booking = booking,
+                                completing = state.completingId == booking.id,
+                                showOverride = state.overrideBookingId == booking.id,
+                                overrideError = state.overrideError.takeIf { state.overrideBookingId == booking.id },
+                                onMarkCompleted = { amount, currency, note ->
+                                    vm.markCompleted(booking.id, amount, currency, note)
+                                },
+                            )
                         }
                     }
                 } else {
@@ -185,7 +209,15 @@ fun InstructorScheduleTab(graph: AppGraph) {
                         }
                     } else {
                         items(state.bookings, key = { it.id }) { booking ->
-                            InstructorBookingRow(booking)
+                            InstructorBookingRow(
+                                booking = booking,
+                                completing = state.completingId == booking.id,
+                                showOverride = state.overrideBookingId == booking.id,
+                                overrideError = state.overrideError.takeIf { state.overrideBookingId == booking.id },
+                                onMarkCompleted = { amount, currency, note ->
+                                    vm.markCompleted(booking.id, amount, currency, note)
+                                },
+                            )
                         }
                     }
                 }
@@ -219,9 +251,14 @@ private data class InstructorScheduleUiState(
     val loading: Boolean = true,
     val bookings: List<AdminBookingLocal> = emptyList(),
     val error: String? = null,
+    val completingId: String? = null,
+    /** Set when complete fails due to catalog mismatch — surface override fields. */
+    val overrideBookingId: String? = null,
+    val overrideError: String? = null,
 )
 
 private class InstructorScheduleViewModel(
+    private val graph: AppGraph,
     private val repo: AdminBookingsRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(InstructorScheduleUiState())
@@ -240,55 +277,228 @@ private class InstructorScheduleViewModel(
                     _state.value = prev.copy(
                         loading = false,
                         error = null,
+                        completingId = null,
+                        overrideBookingId = null,
+                        overrideError = null,
                         bookings = list.sortedByDescending { it.date + it.startTime },
                     )
                 }
                 .onFailure { e ->
-                    _state.value = prev.copy(loading = false, error = e.message ?: "Error")
+                    _state.value = prev.copy(
+                        loading = false,
+                        completingId = null,
+                        error = graph.application.userFacingErrorMessage(e),
+                    )
+                }
+        }
+    }
+
+    fun markCompleted(
+        bookingId: String,
+        finalPriceAmount: Double? = null,
+        finalPriceCurrency: String? = null,
+        manualVerificationNote: String? = null,
+    ) {
+        if (_state.value.completingId != null) return
+        viewModelScope.launch {
+            _state.update { it.copy(completingId = bookingId, error = null, overrideError = null) }
+            val bookingCurrency = _state.value.bookings
+                .firstOrNull { it.id == bookingId }
+                ?.currency
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            runCatching {
+                repo.completeInstructorBooking(
+                    bookingId,
+                    finalPriceAmount = finalPriceAmount,
+                    finalPriceCurrency = if (finalPriceAmount != null) {
+                        finalPriceCurrency?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: bookingCurrency
+                            ?: "USD"
+                    } else {
+                        null
+                    },
+                    manualVerificationNote = manualVerificationNote,
+                )
+            }
+                .onSuccess { updated ->
+                    _state.update { st ->
+                        st.copy(
+                            completingId = null,
+                            error = null,
+                            overrideBookingId = null,
+                            overrideError = null,
+                            bookings = st.bookings
+                                .map { if (it.id == bookingId) updated else it }
+                                .sortedByDescending { it.date + it.startTime },
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    val msg = graph.application.userFacingErrorMessage(e)
+                    _state.update {
+                        if (isCatalogMismatchCompleteError(msg)) {
+                            it.copy(
+                                completingId = null,
+                                overrideBookingId = bookingId,
+                                overrideError = msg,
+                            )
+                        } else {
+                            it.copy(
+                                completingId = null,
+                                error = msg,
+                            )
+                        }
+                    }
                 }
         }
     }
 
     companion object {
+        fun isCatalogMismatchCompleteError(message: String): Boolean {
+            val m = message.lowercase(Locale.US)
+            return m.contains("live catalog") ||
+                m.contains("finalpriceamount") ||
+                m.contains("provide finalpriceamount") ||
+                m.contains("manualverificationnote") ||
+                m.contains("underquote") ||
+                m.contains("does not match")
+        }
+
         fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return InstructorScheduleViewModel(AdminBookingsRepository(graph)) as T
+                return InstructorScheduleViewModel(graph, AdminBookingsRepository(graph)) as T
             }
         }
     }
 }
 
 @Composable
-private fun InstructorBookingRow(booking: AdminBookingLocal) {
+private fun InstructorBookingRow(
+    booking: AdminBookingLocal,
+    completing: Boolean,
+    showOverride: Boolean,
+    overrideError: String?,
+    onMarkCompleted: (finalPriceAmount: Double?, finalPriceCurrency: String?, manualVerificationNote: String?) -> Unit,
+) {
+    var finalPriceInput by remember(booking.id, booking.amount) {
+        mutableStateOf(
+            if (booking.amount > 0.0) String.format(Locale.US, "%.2f", booking.amount) else "",
+        )
+    }
+    var finalCurrencyInput by remember(booking.id, booking.currency) {
+        mutableStateOf(
+            booking.currency.trim().takeIf { it.isNotEmpty() } ?: "USD",
+        )
+    }
+    var manualNoteInput by remember(booking.id) { mutableStateOf("") }
+
     androidx.compose.material3.Card(
         modifier = Modifier.fillMaxWidth(),
-        elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(booking.date, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(booking.startTime, style = MaterialTheme.typography.bodySmall)
-                Text("Center: ${booking.diveCenterId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(booking.date, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(booking.startTime, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        stringResource(
+                            R.string.instructor_schedule_center,
+                            booking.scheduleCenterLabel(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val amount = runCatching { "$${"%.2f".format(booking.amount)}" }.getOrElse { "$0.00" }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(amount, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        booking.status,
+                        color = when (booking.status.lowercase()) {
+                            "pending" -> Color(0xFFF57C00)
+                            "confirmed" -> Color(0xFF1565C0)
+                            "completed" -> Color(0xFF2E7D32)
+                            "cancelled" -> Color(0xFFC62828)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
-            val amount = runCatching { "$${"%.2f".format(booking.amount)}" }.getOrElse { "$0.00" }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(amount, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    booking.status,
-                    color = when (booking.status.lowercase()) {
-                        "pending" -> Color(0xFFF57C00)
-                        "confirmed" -> Color(0xFF1565C0)
-                        "completed" -> Color(0xFF2E7D32)
-                        "cancelled" -> Color(0xFFC62828)
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                )
+            val canComplete =
+                booking.status.equals("confirmed", ignoreCase = true) ||
+                    (
+                        booking.status.equals("pending", ignoreCase = true) &&
+                            booking.diveCenterId.isBlank()
+                        )
+            if (canComplete) {
+                Spacer(Modifier.height(8.dp))
+                if (showOverride) {
+                    overrideError?.takeIf { it.isNotBlank() }?.let { err ->
+                        Text(
+                            err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        stringResource(R.string.admin_bookings_manual_verify_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    OutlinedTextField(
+                        value = finalPriceInput,
+                        onValueChange = { finalPriceInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.admin_bookings_final_amount)) },
+                        singleLine = true,
+                    )
+                    Text(stringResource(R.string.admin_bookings_currency), style = MaterialTheme.typography.labelLarge)
+                    CurrencyCodeChips(
+                        value = finalCurrencyInput,
+                        onChange = { finalCurrencyInput = it },
+                    )
+                    OutlinedTextField(
+                        value = manualNoteInput,
+                        onValueChange = { manualNoteInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.admin_bookings_verify_note)) },
+                        minLines = 2,
+                    )
+                    Text(
+                        stringResource(R.string.admin_bookings_manual_verify_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            val normalized = finalPriceInput.replace(',', '.').trim()
+                            val amount = normalized.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                            val currency = finalCurrencyInput.trim().uppercase(Locale.US)
+                                .takeIf { it.isNotEmpty() }
+                            val note = manualNoteInput.trim().takeIf { it.isNotEmpty() }
+                            onMarkCompleted(amount, currency, note)
+                        },
+                        enabled = !completing,
+                    ) {
+                        Text(stringResource(R.string.partner_schedule_mark_completed))
+                    }
+                } else {
+                    TextButton(
+                        onClick = { onMarkCompleted(null, null, null) },
+                        enabled = !completing,
+                    ) {
+                        Text(stringResource(R.string.partner_schedule_mark_completed))
+                    }
+                }
             }
         }
     }

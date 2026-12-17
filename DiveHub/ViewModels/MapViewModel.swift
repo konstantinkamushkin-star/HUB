@@ -61,6 +61,8 @@ class MapViewModel: ObservableObject {
         center: CLLocationCoordinate2D(latitude: 20.0, longitude: -80.0),
         span: MKCoordinateSpan(latitudeDelta: 50.0, longitudeDelta: 50.0) // Wider span to show more sites
     )
+    /// Bump when we intentionally move the map camera (locate / ± / fit / initial GPS).
+    @Published var cameraRevision = 0
     @Published var annotations: [DiveMapAnnotation] = []
     @Published var diveSites: [DiveSite] = []
     @Published var allDiveSites: [DiveSite] = [] // All dive sites without filters, for filter options
@@ -108,6 +110,7 @@ class MapViewModel: ObservableObject {
             .sink { [weak self] location in
                 guard let self = self else { return }
                 self.userLocation = location
+                LocationSharingService.shared.ingest(location)
 
                 if !self.didApplyInitialUserRegion {
                     self.didApplyInitialUserRegion = true
@@ -115,6 +118,7 @@ class MapViewModel: ObservableObject {
                         center: location.coordinate,
                         span: MKCoordinateSpan(latitudeDelta: 0.45, longitudeDelta: 0.45)
                     )
+                    self.cameraRevision += 1
                 }
                 
                 #if DEBUG
@@ -150,6 +154,7 @@ class MapViewModel: ObservableObject {
             center: location.coordinate,
             span: MKCoordinateSpan(latitudeDelta: 0.1, longitudeDelta: 0.1)
         )
+        cameraRevision += 1
     }
     
     // Center map on all annotations (dive sites and centers)
@@ -191,6 +196,7 @@ class MapViewModel: ObservableObject {
             center: CLLocationCoordinate2D(latitude: centerLat, longitude: centerLng),
             span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lngDelta)
         )
+        cameraRevision += 1
     }
     
     func zoomIn() {
@@ -203,6 +209,7 @@ class MapViewModel: ObservableObject {
             center: region.center,
             span: newSpan
         )
+        cameraRevision += 1
     }
     
     func zoomOut() {
@@ -215,6 +222,7 @@ class MapViewModel: ObservableObject {
             center: region.center,
             span: newSpan
         )
+        cameraRevision += 1
     }
     
     func loadDiveSites() {

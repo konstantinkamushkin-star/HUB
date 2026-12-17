@@ -1,0 +1,65 @@
+[
+  {
+    "category": "Dive site 13th Apostle",
+    "name": "13th Apostle",
+    "wikidata": "Q14213677",
+    "latitude": -33.991433,
+    "longitude": 18.332033,
+    "country": "South Africa",
+    "label": "13th Apostle"
+  },
+  {
+    "category": "Dive site Antipolis",
+    "name": "Antipolis",
+    "wikidata": "Q14213801",
+    "latitude": -33.984333,
+    "longitude": 18.356167,
+    "country": "South Africa",
+    "label": "MV Antipolis"
+  },
+  {
+    "category": "Dive site Blairgowrie Pier, Victoria",
+    "name": "Blairgowrie Pier, Victoria",
+    "wikidata": "Q115365143",
+    "latitude": -38.35593911986584,
+    "longitude": 144.77413323559057,
+    "country": "Australia",
+    "label": "Blairgowrie Pier"
+  },
+  {
+    "category": "Dive site Cleeve's Tunnel",
+    "name": "Cleeve's Tunnel",
+    "wikidata": "Q14213722",
+    "latitude": -33.94233,
+    "longitude": 18.3649,
+    "country": "South Africa",
+    "label": "Cleeve's Tunnel"
+  },
+  {
+    "category": "Dive site Monty's Pinnacles",
+    "name": "Monty's Pinnacles",
+    "wikidata": "Q41742107",
+    "latitude": -33.92995,
+    "longitude": 18.363467,
+    "country": "South Africa",
+    "label": "Monty's Pinnacles"
+  },
+  {
+    "category": "Dive site Rocky Bay",
+    "name": "Rocky Bay",
+    "wikidata": "Q14213859",
+    "latitude": -34.193083,
+    "longitude": 18.81855,
+    "country": "South Africa",
+    "label": "Rocky Bay"
+  },
+  {
+    "category": "Dive site Tafelberg Reef",
+    "name": "Tafelberg Reef",
+    "wikidata": "Q14213925",
+    "latitude": -34.07033,
+    "longitude": 18.3155,
+    "country": "South Africa",
+    "label": "Tafelberg Reef"
+  }
+]

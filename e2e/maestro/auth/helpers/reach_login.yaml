@@ -1,0 +1,34 @@
+# Shared: clear app → language → swipe onboarding → Get Started → Login.
+appId: Dive-Hub.ru
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      text: ".*Продолжить.*|.*Continue.*"
+    timeout: 20000
+- tapOn:
+    text: ".*Продолжить.*|.*Continue.*"
+- extendedWaitUntil:
+    visible:
+      text: ".*Добро пожаловать.*|.*Welcome.*|.*Пропустить.*|.*Skip.*"
+    timeout: 12000
+- swipe:
+    direction: LEFT
+    duration: 400
+- swipe:
+    direction: LEFT
+    duration: 400
+- swipe:
+    direction: LEFT
+    duration: 400
+- extendedWaitUntil:
+    visible:
+      text: ".*Начать.*|.*Get Started.*"
+    timeout: 10000
+- tapOn:
+    text: ".*Начать.*|.*Get Started.*"
+- extendedWaitUntil:
+    visible:
+      text: ".*Войти.*|.*Sign In.*"
+    timeout: 12000

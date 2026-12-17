@@ -17,6 +17,34 @@ data class SubmitPartnerRegistrationRequestDto(
     @SerializedName("longitude") val longitude: Double? = null,
     @SerializedName("personalDataConsent") val personalDataConsent: Boolean,
     @SerializedName("personalDataConsentText") val personalDataConsentText: String,
+    @SerializedName("claimShopId") val claimShopId: String? = null,
+    @SerializedName("claimDiveCenterId") val claimDiveCenterId: String? = null,
+    @SerializedName("proofDocumentUrl") val proofDocumentUrl: String? = null,
+    @SerializedName("registrationSessionToken") val registrationSessionToken: String,
+)
+
+data class CreatePartnerRegistrationSessionRequestDto(
+    @SerializedName("email") val email: String? = null,
+)
+
+data class PartnerRegistrationSessionDto(
+    @SerializedName("sessionToken") val sessionToken: String,
+    @SerializedName("expiresAt") val expiresAt: String? = null,
+    @SerializedName("expiresInSec") val expiresInSec: Int? = null,
+    @SerializedName("emailBound") val emailBound: Boolean? = null,
+    @SerializedName("otpRequired") val otpRequired: Boolean? = null,
+    @SerializedName("otpSent") val otpSent: Boolean? = null,
+    /** Dev-only when SMTP is off. */
+    @SerializedName("otpCode") val otpCode: String? = null,
+)
+
+data class VerifyPartnerRegistrationOtpRequestDto(
+    @SerializedName("sessionToken") val sessionToken: String,
+    @SerializedName("code") val code: String,
+)
+
+data class VerifyPartnerRegistrationOtpResponseDto(
+    @SerializedName("verified") val verified: Boolean = false,
 )
 
 data class PartnerRegistrationResponseDto(

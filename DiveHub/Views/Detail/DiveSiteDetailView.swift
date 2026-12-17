@@ -15,6 +15,8 @@ struct DiveSiteDetailView: View {
     @StateObject private var localizationService = LocalizationService.shared
     @State private var recentDivePhotos: [String] = []
     @State private var isLoadingDetail = false
+    @State private var fullscreenPhotos: FullscreenImagePresentation?
+    @State private var galleryIndex = 0
 
     init(site: DiveSite, onShowOnMap: (() -> Void)? = nil) {
         self.site = site
@@ -22,16 +24,16 @@ struct DiveSiteDetailView: View {
         _displayedSite = State(initialValue: site)
     }
 
-    /// Extra site photos (often dive maps / diagrams from catalog imports).
+    /// Sketch map of the dive, only when a source published one for this site.
     private var diveMapPhotos: [String] {
-        Array(displayedSite.photos.dropFirst())
+        let url = displayedSite.diveMapUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return url.isEmpty ? [] : [url]
     }
 
     private var galleryPhotos: [String] {
         var seen = Set<String>()
         var merged: [String] = []
-        let cover = displayedSite.photos.prefix(1)
-        for raw in cover + recentDivePhotos {
+        for raw in displayedSite.photos + recentDivePhotos {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if value.isEmpty { continue }
             if seen.insert(value).inserted {
@@ -44,10 +46,10 @@ struct DiveSiteDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // Photo Gallery
+                // Photo Gallery — transparent hit layer uses simultaneousGesture so paging still works.
                 if !galleryPhotos.isEmpty {
-                    TabView {
-                        ForEach(galleryPhotos, id: \.self) { photoURL in
+                    TabView(selection: $galleryIndex) {
+                        ForEach(Array(galleryPhotos.enumerated()), id: \.offset) { index, photoURL in
                             AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: photoURL) ?? "")) { image in
                                 image
                                     .resizable()
@@ -56,10 +58,36 @@ struct DiveSiteDetailView: View {
                                 Rectangle()
                                     .fill(Color.gray.opacity(0.3))
                             }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            .tag(index)
                         }
                     }
                     .frame(height: 250)
                     .tabViewStyle(.page)
+                    .overlay {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    openGalleryFullscreen()
+                                }
+                            )
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Button {
+                            openGalleryFullscreen()
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.45), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(12)
+                        .accessibilityLabel("openPhoto".localized)
+                    }
                 }
                 
                 VStack(alignment: .leading, spacing: 12) {
@@ -110,7 +138,9 @@ struct DiveSiteDetailView: View {
                     if !diveMapPhotos.isEmpty {
                         Text(localizationService.localizedString("diveMaps", table: "diveSite"))
                             .font(.headline)
-                        DiveSiteMediaStrip(urls: diveMapPhotos)
+                        DiveSiteMediaStrip(urls: diveMapPhotos) { index in
+                            fullscreenPhotos = .remote(diveMapPhotos, startAt: index)
+                        }
                     }
 
                     if !displayedSite.videos.isEmpty {
@@ -192,6 +222,14 @@ struct DiveSiteDetailView: View {
         .sheet(item: $contributionMode) { mode in
             DiveSiteContributionSheet(mode: mode)
         }
+        .toolbar(fullscreenPhotos == nil ? .automatic : .hidden, for: .navigationBar)
+        .fullscreenImageCover($fullscreenPhotos)
+    }
+
+    private func openGalleryFullscreen() {
+        guard !galleryPhotos.isEmpty else { return }
+        let index = min(max(galleryIndex, 0), galleryPhotos.count - 1)
+        fullscreenPhotos = .remote(galleryPhotos, startAt: index)
     }
 
     private func loadFullSiteIfNeeded() async {
@@ -211,27 +249,40 @@ struct DiveSiteDetailView: View {
 
 private struct DiveSiteMediaStrip: View {
     let urls: [String]
+    var onSelect: ((Int) -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                ForEach(urls, id: \.self) { raw in
-                    AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: raw) ?? "")) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        default:
-                            Rectangle()
-                                .fill(Color.gray.opacity(0.3))
-                        }
+                ForEach(Array(urls.enumerated()), id: \.offset) { index, raw in
+                    if let onSelect {
+                        mediaThumb(raw)
+                            .onTapOpenFullscreen {
+                                onSelect(index)
+                            }
+                    } else {
+                        mediaThumb(raw)
                     }
-                    .frame(width: 220, height: 160)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func mediaThumb(_ raw: String) -> some View {
+        AsyncImage(url: URL(string: NetworkService.shared.fullImageURL(from: raw) ?? "")) { phase in
+            switch phase {
+            case .success(let image):
+                image
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            default:
+                Rectangle()
+                    .fill(Color.gray.opacity(0.3))
+            }
+        }
+        .frame(width: 220, height: 160)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -281,7 +332,14 @@ struct ReviewsSection: View {
                 }
             }
             
-            if viewModel.reviews.isEmpty {
+            if viewModel.isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let loadError = viewModel.error {
+                Text(NetworkError.userFacingMessage(loadError))
+                    .font(.subheadline)
+                    .foregroundColor(.red)
+            } else if viewModel.reviews.isEmpty {
                 Text(localizationService.localizedString("noReviewsYet", table: "diveSite"))
                     .font(.subheadline)
                     .foregroundColor(.secondary)
@@ -432,7 +490,7 @@ struct AddReviewView: View {
             onDismiss()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
 
@@ -448,7 +506,7 @@ struct AddReviewView: View {
             onDismiss()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
 }
@@ -521,7 +579,7 @@ struct RecentDivesSection: View {
                 .filter { !$0.isEmpty }
             onPhotosLoaded?(Array(Set(photos)))
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
         
         isLoading = false
@@ -533,22 +591,28 @@ struct RecentDiveRow: View {
     @StateObject private var settingsService = SettingsService.shared
     @State private var user: User?
     @State private var isLoadingUser = false
+    @State private var fullscreenPhotos: FullscreenImagePresentation?
     
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if let firstPhoto = dive.photos.first,
                let fullURL = NetworkService.shared.fullImageURL(from: firstPhoto),
                let url = URL(string: fullURL) {
-                AsyncImage(url: url) { image in
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                } placeholder: {
-                    Rectangle()
-                        .fill(Color.gray.opacity(0.25))
+                Button {
+                    fullscreenPhotos = .remote(dive.photos)
+                } label: {
+                    AsyncImage(url: url) { image in
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        Rectangle()
+                            .fill(Color.gray.opacity(0.25))
+                    }
+                    .frame(width: 72, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
-                .frame(width: 72, height: 72)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .buttonStyle(.plain)
             }
             
             VStack(alignment: .leading, spacing: 4) {
@@ -608,6 +672,7 @@ struct RecentDiveRow: View {
         .task {
             await loadUser()
         }
+        .fullscreenImageCover($fullscreenPhotos)
     }
     
     private func loadUser() async {

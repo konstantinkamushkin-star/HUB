@@ -12,7 +12,7 @@ import {
 import { User } from '../../users/entities/user.entity';
 
 @Entity('user_push_devices')
-@Unique(['userId', 'token'])
+@Unique(['token'])
 @Index(['userId'])
 export class UserPushDevice {
   @PrimaryGeneratedColumn('uuid')

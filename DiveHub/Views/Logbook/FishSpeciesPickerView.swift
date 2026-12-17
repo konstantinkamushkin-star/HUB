@@ -7,6 +7,12 @@
 
 import SwiftUI
 
+func localizedFishSpeciesName(_ species: String) -> String {
+    let key = "fish_" + species.lowercased().replacingOccurrences(of: " ", with: "_")
+    let value = LocalizationService.shared.localizedString(key, table: "logbook")
+    return value == key ? species : value
+}
+
 struct FishSpeciesPickerView: View {
     @Binding var selectedSpecies: [String]
     @Environment(\.dismiss) var dismiss
@@ -24,11 +30,18 @@ struct FishSpeciesPickerView: View {
         "Sweetlips", "Goatfish", "Squirrelfish", "Cardinalfish", "Damselfish"
     ]
     
+    private func fishTitle(_ species: String) -> String {
+        localizedFishSpeciesName(species)
+    }
+
     private var filteredSpecies: [String] {
         if searchText.isEmpty {
             return allFishSpecies
         }
-        return allFishSpecies.filter { $0.localizedCaseInsensitiveContains(searchText) }
+        return allFishSpecies.filter {
+            $0.localizedCaseInsensitiveContains(searchText)
+                || fishTitle($0).localizedCaseInsensitiveContains(searchText)
+        }
     }
     
     var body: some View {
@@ -43,7 +56,7 @@ struct FishSpeciesPickerView: View {
                         }
                     }) {
                         HStack {
-                            Text(species)
+                            Text(fishTitle(species))
                                 .foregroundColor(.primary)
                             Spacer()
                             if selectedSpecies.contains(species) {
@@ -56,7 +69,7 @@ struct FishSpeciesPickerView: View {
             }
             .navigationTitle("ui_logbook_select_fish_species".localized)
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "Search fish species")
+            .searchable(text: $searchText, prompt: LocalizationService.shared.localizedString("fishSearchPrompt", table: "logbook"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("ui_feed_done".localized) {

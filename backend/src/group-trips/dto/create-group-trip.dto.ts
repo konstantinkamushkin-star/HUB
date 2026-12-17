@@ -37,7 +37,11 @@ export class CreateGroupTripDto {
   @IsDateString()
   endDate?: string;
 
-  @ApiPropertyOptional({ type: [String], description: 'Friend user IDs to invite' })
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Friend user IDs to invite (pending until accept — not auto-added to chat)',
+  })
   @IsOptional()
   @IsArray()
   @IsUUID('4', { each: true })

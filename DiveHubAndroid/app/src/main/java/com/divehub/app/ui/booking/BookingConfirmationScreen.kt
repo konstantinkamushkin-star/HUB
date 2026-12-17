@@ -1,6 +1,7 @@
 package com.divehub.app.ui.booking
 
 import android.content.Intent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,41 +11,49 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
-import com.divehub.app.diveHubApp
-import com.divehub.app.ui.main.DiverTabIndices
+import com.divehub.app.data.BookingRepository
+import com.divehub.app.localization.AppLocale
+import com.divehub.app.ui.components.IosBorderedButton
+import com.divehub.app.ui.components.IosGroupedSection
+import com.divehub.app.ui.components.IosProminentButton
+import com.divehub.app.ui.localization.stringForLanguageTag
+import com.divehub.app.ui.main.DiverTabLargeTitleHeader
+import com.divehub.app.ui.navigation.InnerRoutes
 import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
+import com.divehub.app.util.formatIsoDate
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookingConfirmationRoute(
     graph: AppGraph,
@@ -59,27 +68,60 @@ fun BookingConfirmationRoute(
 
     val summary = pending?.summary ?: return
 
+    var paymentStatus by remember(summary.bookingId) {
+        mutableStateOf(summary.paymentStatus.ifBlank { "pending" })
+    }
+    LaunchedEffect(summary.bookingId, summary.paymentMethod, summary.paymentIntentId) {
+        val method = summary.paymentMethod.lowercase()
+        val pi = summary.paymentIntentId?.trim().orEmpty()
+        val wantsPoll =
+            paymentStatus != "paid" &&
+                (method == "online" || method == "google_pay" || method == "apple_pay") &&
+                pi.startsWith("pi_") &&
+                !pi.contains("_secret_")
+        if (!wantsPoll) return@LaunchedEffect
+        // Extra refresh if confirmation opened before prior poll finished, or webhook lagged.
+        val status = BookingRepository(graph).pollServerPaymentStatus(
+            bookingId = summary.bookingId,
+            paymentIntentId = pi,
+            attempts = 4,
+            intervalMs = 1_200L,
+        )
+        paymentStatus = status
+    }
+
+    val shortId = remember(summary.bookingId) { shortBookingId(summary.bookingId) }
+    val dateDisplay = remember(summary.date) {
+        formatIsoDate(summary.date).ifBlank { summary.date }
+    }
+    val whenDisplay = if (summary.time.isNotBlank()) {
+        "$dateDisplay · ${summary.time}"
+    } else {
+        dateDisplay
+    }
+
     val shareTitle = stringResource(R.string.booking_confirmed_title)
-    val shareBookingId = stringResource(R.string.booking_confirmed_booking_id, summary.bookingId)
+    val shareBookingId = stringResource(R.string.booking_confirmed_booking_id, shortId)
     val shareCenter = stringResource(R.string.booking_confirmed_center, summary.centerName)
-    val shareWhen = stringResource(R.string.booking_confirmed_when, summary.date, summary.time)
+    val shareWhen = stringResource(R.string.booking_confirmed_when, dateDisplay, summary.time)
     val shareChooserTitle = stringResource(R.string.booking_share)
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.booking_confirmation_title)) })
-        },
-    ) { padding ->
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(iosChromePageBackground()),
+    ) {
+        DiverTabLargeTitleHeader(title = stringResource(R.string.booking_confirmation_title))
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+                .padding(horizontal = IosDesign.ScreenPadding)
+                .padding(top = 8.dp, bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            Spacer(Modifier.height(12.dp))
             Icon(
                 Icons.Default.CheckCircle,
                 contentDescription = null,
@@ -90,32 +132,50 @@ fun BookingConfirmationRoute(
                 stringResource(R.string.booking_confirmed_title),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
+                color = iosLabelPrimaryColor(),
+                textAlign = TextAlign.Center,
             )
             Text(
                 stringResource(R.string.booking_confirmed_body),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = iosSecondaryMutedTextColor(),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
             )
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = IosDesign.CardCorner,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
-            ) {
+            if (pending?.chatIntroFailed == true) {
+                Text(
+                    stringResource(R.string.booking_chat_intro_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFC93400),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .background(Color(0xFFFFE8D6), shape = MaterialTheme.shapes.medium)
+                        .padding(12.dp),
+                )
+            }
+
+            IosGroupedSection {
                 Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(
                         stringResource(R.string.booking_confirmation_details),
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        color = iosLabelPrimaryColor(),
                     )
-                    HorizontalDivider()
+                    HorizontalDivider(color = Color(0xFFE5E5EA))
                     ConfirmationRow(
                         label = stringResource(R.string.booking_detail_label_id),
-                        value = summary.bookingId,
+                        value = shortId,
                     )
                     ConfirmationRow(
                         label = stringResource(R.string.booking_detail_label_center),
@@ -127,7 +187,7 @@ fun BookingConfirmationRoute(
                     )
                     ConfirmationRow(
                         label = stringResource(R.string.booking_detail_label_when),
-                        value = "${summary.date} · ${summary.time}",
+                        value = whenDisplay,
                     )
                     val paymentLabel = stringResource(
                         when (summary.paymentMethod) {
@@ -141,16 +201,26 @@ fun BookingConfirmationRoute(
                         value = paymentLabel,
                     )
                     ConfirmationRow(
+                        label = stringResource(R.string.booking_payment_status),
+                        value = stringResource(
+                            if (paymentStatus.equals("paid", ignoreCase = true)) {
+                                R.string.booking_payment_status_paid
+                            } else {
+                                R.string.booking_payment_status_pending
+                            },
+                        ),
+                    )
+                    ConfirmationRow(
                         label = stringResource(R.string.booking_detail_label_participants),
                         value = summary.participantCount.toString(),
                     )
-                    summary.gearSummary?.let { gear ->
+                    summary.gearSummary?.takeIf { it.isNotBlank() }?.let { gear ->
                         ConfirmationRow(
                             label = stringResource(R.string.booking_detail_label_gear),
                             value = gear,
                         )
                     }
-                    summary.notes?.let { notes ->
+                    summary.notes?.takeIf { it.isNotBlank() }?.let { notes ->
                         ConfirmationRow(
                             label = stringResource(R.string.booking_detail_label_notes),
                             value = notes,
@@ -159,78 +229,116 @@ fun BookingConfirmationRoute(
                 }
             }
 
-            if (pending.chatConversationId != null) {
-                OutlinedButton(
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val openChatLabel = stringForLanguageTag(
+                    context,
+                    AppLocale.languageTag,
+                    R.string.booking_open_chat,
+                )
+                IosBorderedButton(
                     onClick = {
-                        val app = context.diveHubApp()
-                        app.requestBusinessChatOpen("dive_center", summary.centerId)
-                        app.emitDiverTab(DiverTabIndices.CHAT)
-                        innerNav.popBackStack()
+                        // Open center chat via dedicated route (opens/creates conversation,
+                        // then switches to Messages). Do not mix SharedFlow + popBackStack —
+                        // that pops the chat route right after navigating to it.
+                        innerNav.navigate(
+                            InnerRoutes.businessChatOpen("dive_center", summary.centerId),
+                        ) {
+                            popUpTo(InnerRoutes.BookingConfirmation) { inclusive = true }
+                            launchSingleTop = true
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.booking_open_chat))
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    val shareText = buildString {
-                        append(shareTitle)
-                        append("\n")
-                        append(shareBookingId)
-                        append("\n")
-                        append(shareCenter)
-                        append("\n")
-                        append(shareWhen)
-                    }
-                    context.startActivity(
-                        Intent.createChooser(
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            },
-                            shareChooserTitle,
-                        ),
+                    Text(
+                        openChatLabel,
+                        color = iosLabelPrimaryColor(),
                     )
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Share, contentDescription = null)
-                    Text(stringResource(R.string.booking_share))
                 }
-            }
 
-            Button(
-                onClick = { innerNav.popBackStack() },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.common_ok))
+                IosBorderedButton(
+                    onClick = {
+                        val shareText = buildString {
+                            append(shareTitle)
+                            append("\n")
+                            append(shareBookingId)
+                            append("\n")
+                            append(shareCenter)
+                            append("\n")
+                            append(shareWhen)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                },
+                                shareChooserTitle,
+                            ),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = null,
+                            tint = iosLabelPrimaryColor(),
+                        )
+                        Text(
+                            stringForLanguageTag(
+                                context,
+                                AppLocale.languageTag,
+                                R.string.booking_share,
+                            ),
+                            color = iosLabelPrimaryColor(),
+                        )
+                    }
+                }
+
+                IosProminentButton(
+                    text = stringForLanguageTag(
+                        context,
+                        AppLocale.languageTag,
+                        R.string.common_done,
+                    ),
+                    onClick = { innerNav.popBackStack() },
+                )
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
+
+/** iOS `booking.id.prefix(8).uppercased()`. */
+private fun shortBookingId(id: String): String =
+    id.trim().take(8).uppercase(Locale.US)
 
 @Composable
 private fun ConfirmationRow(label: String, value: String) {
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Text(
             label,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
+            color = iosSecondaryMutedTextColor(),
+            modifier = Modifier.widthIn(min = 96.dp, max = 132.dp),
         )
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
+            color = iosLabelPrimaryColor(),
+            textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

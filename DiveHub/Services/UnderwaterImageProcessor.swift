@@ -11,6 +11,17 @@ enum UnderwaterWaterType: String, CaseIterable {
     case green = "Green"
     case murky = "Murky"
     case freshwater = "Freshwater"
+
+    var displayName: String {
+        let key: String
+        switch self {
+        case .tropical: key = "waterTropical"
+        case .green: key = "waterGreen"
+        case .murky: key = "waterMurky"
+        case .freshwater: key = "waterFreshwater"
+        }
+        return LocalizationService.shared.localizedString(key, table: "imageEditing")
+    }
 }
 
 enum UnderwaterPreset: String, CaseIterable {
@@ -18,6 +29,17 @@ enum UnderwaterPreset: String, CaseIterable {
     case greenWater = "Green water"
     case deepDive = "Deep dive (20m)"
     case nightDive = "Night dive (Flash)"
+
+    var displayName: String {
+        let key: String
+        switch self {
+        case .tropical: key = "presetTropical"
+        case .greenWater: key = "presetGreenWater"
+        case .deepDive: key = "presetDeepDive"
+        case .nightDive: key = "presetNightDive"
+        }
+        return LocalizationService.shared.localizedString(key, table: "imageEditing")
+    }
 }
 
 struct UnderwaterProcessingParams {

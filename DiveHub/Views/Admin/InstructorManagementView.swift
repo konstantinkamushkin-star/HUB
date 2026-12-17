@@ -91,7 +91,7 @@ struct InstructorManagementRow: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 if let certification = instructor.certificationLevel {
-                    Text(certification)
+                    Text(DiverProfileCatalogLabels.certificationLevelLabel(for: certification))
                         .font(.caption)
                         .foregroundColor(.divePrimary)
                 }
@@ -149,7 +149,7 @@ struct AdminInstructorDetailView: View {
 
             if let cert = user.certificationLevel, !cert.isEmpty {
                 Section(header: Text(localizationService.localizedString("adminInstructorCert", table: "admin"))) {
-                    Text(cert)
+                    Text(DiverProfileCatalogLabels.certificationLevelLabel(for: cert))
                 }
             }
 
@@ -229,7 +229,7 @@ struct AdminInstructorDetailView: View {
             if let ne = error as? NetworkError {
                 errorMessage = ne.errorDescription
             } else {
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
             }
         }
         isSaving = false

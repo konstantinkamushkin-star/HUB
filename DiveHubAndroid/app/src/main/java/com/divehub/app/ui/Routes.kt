@@ -10,5 +10,7 @@ object Routes {
     const val PartnerRegistration = "partner_registration"
     const val DiveCenterRegistration = "dive_center_registration"
     const val ChangePassword = "change_password"
+    /** Profile → change password (back to profile on success; no force-logout chrome). */
+    const val ChangePasswordVoluntary = "change_password_voluntary"
     const val Main = "main"
 }

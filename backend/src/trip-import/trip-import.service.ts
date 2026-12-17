@@ -9,6 +9,7 @@ import axios, { AxiosError } from 'axios';
 import * as cheerio from 'cheerio';
 import { MediaService } from '../media/media.service';
 import { TripsWriteService } from '../trips/trips-write.service';
+import { assertFetchableUrl } from '../common/ssrf.util';
 
 const FETCH_TIMEOUT_MS = 35_000;
 const USER_AGENT =
@@ -48,35 +49,6 @@ type PriceExtraction = {
   nonDivingPrice: number | null;
   additionalExpenses: ParsedExpense[];
 };
-
-function assertFetchableUrl(raw: string): URL {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new BadRequestException('Некорректный URL');
-  }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new BadRequestException('Разрешены только http/https');
-  }
-  const host = u.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host.endsWith('.localhost')
-  ) {
-    throw new BadRequestException('Запрещённый хост');
-  }
-  if (
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-  ) {
-    throw new BadRequestException('Запрещены частные адреса');
-  }
-  return u;
-}
 
 function resolveUrl(base: string, href: string): string | null {
   try {
@@ -631,21 +603,39 @@ export class TripImportService {
   async fetchPageHtml(url: string): Promise<{ html: string; finalUrl: string }> {
     assertFetchableUrl(url);
     try {
-      const r = await axios.get<string>(url, {
-        timeout: FETCH_TIMEOUT_MS,
-        maxRedirects: 5,
-        responseType: 'text',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept:
-            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        },
-        maxContentLength: 8 * 1024 * 1024,
-        validateStatus: (s) => s >= 200 && s < 400,
-      });
-      const finalUrl = r.request?.res?.responseUrl || url;
-      return { html: r.data || '', finalUrl: String(finalUrl) };
+      // Manual redirect loop so every hop is re-checked (SSRF via 302 → metadata).
+      let current = url;
+      let html = '';
+      for (let hop = 0; hop < 5; hop++) {
+        assertFetchableUrl(current);
+        const r = await axios.get<string>(current, {
+          timeout: FETCH_TIMEOUT_MS,
+          maxRedirects: 0,
+          responseType: 'text',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept:
+              'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          },
+          maxContentLength: 8 * 1024 * 1024,
+          validateStatus: (s) => (s >= 200 && s < 400) || s === 301 || s === 302 || s === 303 || s === 307 || s === 308,
+        });
+        if ([301, 302, 303, 307, 308].includes(r.status)) {
+          const loc = r.headers?.location;
+          if (!loc || typeof loc !== 'string') {
+            throw new BadRequestException('Редирект без Location');
+          }
+          current = new URL(loc, current).href;
+          continue;
+        }
+        html = r.data || '';
+        const finalUrl = String(r.request?.res?.responseUrl || current);
+        assertFetchableUrl(finalUrl);
+        return { html, finalUrl };
+      }
+      throw new BadRequestException('Слишком много редиректов');
     } catch (e) {
+      if (e instanceof BadRequestException) throw e;
       const ax = e as AxiosError;
       this.logger.warn(`fetch ${url}: ${ax.message}`);
       throw new BadRequestException(
@@ -1021,6 +1011,7 @@ ${links.join('\n')}`;
     llm: LlmTripShape,
     imageCandidates: string[],
   ): {
+    name: string;
     description: string;
     country: string;
     region: string | null;
@@ -1076,6 +1067,7 @@ ${links.join('\n')}`;
     }
 
     return {
+      name: title,
       description,
       country,
       region: llm.region != null ? String(llm.region).trim() || null : null,
@@ -1106,6 +1098,7 @@ ${links.join('\n')}`;
         assertFetchableUrl(u);
         const r = await axios.get<ArrayBuffer>(u, {
           timeout: FETCH_TIMEOUT_MS,
+          maxRedirects: 0,
           responseType: 'arraybuffer',
           maxContentLength: 12 * 1024 * 1024,
           headers: { 'User-Agent': USER_AGENT },
@@ -1204,6 +1197,7 @@ ${links.join('\n')}`;
       organizerId: params.diveCenterId,
       organizerType: 'dive_center',
       tripType: norm.tripType,
+      name: norm.name,
       hotelId: null,
       yachtId: null,
       hotelLabel: null,

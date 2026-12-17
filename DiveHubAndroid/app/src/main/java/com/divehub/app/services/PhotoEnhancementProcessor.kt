@@ -1,25 +1,37 @@
 package com.divehub.app.services
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.divehub.app.data.diveeditor.CardLookProfile
 import com.divehub.app.data.diveeditor.DiveEditorPhotoRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 /**
- * Cloud underwater enhancement — same pipeline as iOS [PhotoEnhancementProcessor].
+ * UVM server first. On-device Bech only if the cloud path fails.
  */
 object PhotoEnhancementProcessor {
 
-    suspend fun process(jpeg: ByteArray, repo: DiveEditorPhotoRepository): ByteArray {
+    data class Result(val jpeg: ByteArray, val source: String)
+
+    suspend fun process(jpeg: ByteArray, repo: DiveEditorPhotoRepository, context: Context): ByteArray {
+        return processResult(jpeg, repo, context).jpeg
+    }
+
+    suspend fun processResult(jpeg: ByteArray, repo: DiveEditorPhotoRepository, context: Context): Result {
         val profile = CardLookProfile.default
         return runCatching {
-            repo.processPhotoUnderwaterVisionModule(
-                imageJpeg = jpeg,
-                engine = profile.engine,
-                mode = profile.mode,
+            Result(
+                repo.processPhotoUnderwaterVisionModule(
+                    imageJpeg = jpeg,
+                    engine = profile.engine,
+                    mode = profile.mode,
+                ),
+                "server",
             )
-        }.getOrElse { first ->
+        }.getOrElse {
             runCatching {
                 val imageId = repo.uploadImageForProcessing(jpeg)
                 val payload = DiveEditorPhotoRepository.ImageProcessParamsPayload(
@@ -32,15 +44,32 @@ object PhotoEnhancementProcessor {
                     pipeline = "default",
                 )
                 val job = repo.createImageProcessJob(imageId, payload)
-                repo.waitForImageProcessJob(jobId = job.jobId, maxWaitSeconds = 120)
-            }.getOrElse {
-                repo.processUnderwaterPhotoWithAI(
-                    imageJpeg = jpeg,
-                    depthMeters = 10.0,
-                    strength = profile.strength ?: 0.7,
-                    useAi = false,
-                    pipeline = "default",
+                Result(
+                    repo.waitForImageProcessJob(jobId = job.jobId, maxWaitSeconds = 120),
+                    "server",
                 )
+            }.getOrElse {
+                runCatching {
+                    Result(
+                        repo.processUnderwaterPhotoWithAI(
+                            imageJpeg = jpeg,
+                            depthMeters = 10.0,
+                            strength = profile.strength ?: 0.7,
+                            useAi = false,
+                            pipeline = "default",
+                        ),
+                        "server",
+                    )
+                }.getOrElse { last ->
+                    val strength = profile.strength ?: BechUnderwaterColorCorrection.DEFAULT_STRENGTH
+                    val local = withContext(Dispatchers.Default) {
+                        runCatching {
+                            val processed = BechUnderwaterColorCorrection.processJpeg(jpeg, strength)
+                            ProcessedMediaBranding.watermarkJpeg(context.applicationContext, processed)
+                        }.getOrNull()
+                    }
+                    if (local != null) Result(local, "offline") else throw last
+                }
             }
         }
     }

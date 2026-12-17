@@ -13,11 +13,22 @@ export class DeleteMyAccountDto {
 
   @ApiPropertyOptional({
     example: 'CurrentPassword123!',
-    description: 'Required for password-based accounts; optional for OAuth-only users',
+    description:
+      'Password re-auth. Provide this or emailCode (from POST /users/me/delete/send-code).',
   })
   @IsOptional()
   @IsString()
-  @MinLength(8)
+  @MinLength(1)
   @MaxLength(256)
   currentPassword?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Email OTP for account deletion when password re-auth is unavailable (OAuth-only).',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(4)
+  @MaxLength(32)
+  emailCode?: string;
 }

@@ -11,7 +11,23 @@ struct AdminTabView: View {
     @StateObject private var localizationService = LocalizationService.shared
     @StateObject private var authService = AuthenticationService.shared
     @State private var selectedTab = 0
+    @State private var revealedTabs: Set<String> = []
+    @State private var deepLinkAdminBookings: DeepLinkBookingNav?
+    @State private var deepLinkMyBookings: DeepLinkBookingNav?
+    @State private var deepLinkChatConversation: ChatConversation?
+    @State private var deepLinkChatPeer: DeepLinkChatPeer?
     @Environment(\.displayScale) private var displayScale
+
+    private struct DeepLinkBookingNav: Identifiable {
+        let id = UUID()
+        let bookingId: String?
+    }
+
+    private struct DeepLinkChatPeer: Identifiable {
+        let id = UUID()
+        let peerType: String
+        let peerId: String
+    }
 
     private var isSuperAdmin: Bool {
         authService.currentUser?.role == .superAdmin
@@ -22,7 +38,7 @@ struct AdminTabView: View {
     }
 
     private var visibleDiveCenterTabKeys: [String] {
-        PartnerShellTab.visibleKeys(from: diveCenterLayout)
+        PartnerShellTab.visibleKeys(from: diveCenterLayout, revealed: revealedTabs)
     }
 
     private var bottomBarScrollNonce: Int {
@@ -48,31 +64,117 @@ struct AdminTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(edges: .bottom)
         .tint(.divePrimary)
-        .sensoryFeedback(.selection, trigger: selectedTab)
-        .onChange(of: bottomBarScrollNonce) { _, _ in
+        .diveHubSelectionHaptic(trigger: selectedTab)
+        .onValueChange(of: bottomBarScrollNonce) { _ in
             if selectedTab >= visibleDiveCenterTabKeys.count {
                 selectedTab = max(0, visibleDiveCenterTabKeys.count - 1)
             }
         }
-        .onChange(of: visibleDiveCenterTabKeys.count) { _, newCount in
+        .onValueChange(of: visibleDiveCenterTabKeys.count) { newCount in
             if selectedTab >= newCount {
                 selectedTab = max(0, newCount - 1)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .diveHubNavigateToExploreDiveSitesMap)) { _ in
             guard !isSuperAdmin else { return }
-            if let idx = visibleDiveCenterTabKeys.firstIndex(of: "explore") {
-                selectedTab = idx
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    NotificationCenter.default.post(name: .diveHubExploreApplyDiveSitesMap, object: nil)
-                }
+            navigateDiveCenter(to: "explore")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                NotificationCenter.default.post(name: .diveHubExploreApplyDiveSitesMap, object: nil)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .diveHubNavigateToSocial)) { _ in
             guard !isSuperAdmin else { return }
-            if let idx = visibleDiveCenterTabKeys.firstIndex(of: "chats") {
-                selectedTab = idx
+            navigateDiveCenter(to: "chats")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .diveHubOpenURL)) { note in
+            guard let url = note.object as? URL else { return }
+            if handleDiveHubDeepLink(url) {
+                DiveHubDeepLinkBus.acknowledge(url)
             }
+        }
+        .onAppear {
+            if let url = DiveHubDeepLinkBus.peekPending(), handleDiveHubDeepLink(url) {
+                DiveHubDeepLinkBus.acknowledge(url)
+            }
+        }
+        .sheet(item: $deepLinkAdminBookings) { nav in
+            NavigationStack {
+                BookingManagementView(initialBookingId: nav.bookingId)
+            }
+        }
+        .sheet(item: $deepLinkMyBookings) { nav in
+            NavigationStack {
+                MyBookingsView(initialBookingId: nav.bookingId)
+            }
+        }
+        .sheet(item: $deepLinkChatConversation) { conversation in
+            NavigationStack {
+                ChatDetailView(conversation: conversation)
+            }
+        }
+        .sheet(item: $deepLinkChatPeer) { peer in
+            NavigationStack {
+                BusinessChatLaunchView(
+                    peerType: peer.peerType,
+                    peerId: peer.peerId,
+                    title: localizationService.localizedString("messages", table: "common")
+                )
+            }
+        }
+    }
+
+    private func bookingIdQuery(_ url: URL) -> String? {
+        guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name.lowercased() == "bookingid" })?
+            .value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    @discardableResult
+    private func handleDiveHubDeepLink(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "admin_bookings":
+            deepLinkAdminBookings = DeepLinkBookingNav(bookingId: bookingIdQuery(url))
+            return true
+        case "bookings":
+            // Diver-facing booking alerts (owner is also staff) → My Bookings.
+            navigateDiveCenter(to: "profile")
+            deepLinkMyBookings = DeepLinkBookingNav(bookingId: bookingIdQuery(url))
+            return true
+        case "chat":
+            navigateDiveCenter(to: "chats")
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let conversationId = comps?.queryItems?.first(where: { $0.name.lowercased() == "conversationid" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let peerId = comps?.queryItems?.first(where: { $0.name == "peerId" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let peerType = comps?.queryItems?.first(where: { $0.name == "peerType" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "user"
+            if let conversationId, !conversationId.isEmpty {
+                deepLinkChatConversation = ChatConversation.deepLinkStub(id: conversationId)
+            } else if let peerId, !peerId.isEmpty {
+                deepLinkChatPeer = DeepLinkChatPeer(peerType: peerType.isEmpty ? "user" : peerType, peerId: peerId)
+            }
+            return true
+        case "social":
+            // Center shell has no Buddies tab — open chats hub (friend requests land in inbox).
+            navigateDiveCenter(to: "chats")
+            return true
+        case "explore", "home", "map":
+            navigateDiveCenter(to: "explore")
+            return true
+        case "feed":
+            navigateDiveCenter(to: "feed")
+            return true
+        case "profile":
+            navigateDiveCenter(to: "profile")
+            return true
+        default:
+            return false
         }
     }
 
@@ -101,13 +203,15 @@ struct AdminTabView: View {
 
     private func navigateDiveCenter(to target: String) {
         let t = target.lowercased()
-        if t == "instructors" {
-            if let idx = visibleDiveCenterTabKeys.firstIndex(of: "profile") {
-                selectedTab = idx
-            }
-            return
+        let tabKey = t == "instructors" ? "profile" : t
+        guard PartnerShellTab.orderedKeys.contains(tabKey) else { return }
+        var nextRevealed = revealedTabs
+        nextRevealed.insert(tabKey)
+        if nextRevealed != revealedTabs {
+            revealedTabs = nextRevealed
         }
-        if let idx = visibleDiveCenterTabKeys.firstIndex(of: t) {
+        let keys = PartnerShellTab.visibleKeys(from: diveCenterLayout, revealed: nextRevealed)
+        if let idx = keys.firstIndex(of: tabKey) {
             selectedTab = idx
         }
     }

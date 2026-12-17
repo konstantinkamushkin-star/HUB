@@ -37,6 +37,14 @@ struct ProfileOnboardingView: View {
 
     @State private var errorMessage: String?
     @State private var isSaving = false
+    @State private var isAborting = false
+
+    private var oauthBasicsMode: Bool { authService.usedOAuthSignIn }
+
+    private var oauthDisplayNameLocked: Bool {
+        guard oauthBasicsMode else { return false }
+        return displayName.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
+    }
 
     /// Названия стран — на языке приложения (не `Locale.current` устройства).
     private var regionDisplayLocale: Locale {
@@ -87,6 +95,14 @@ struct ProfileOnboardingView: View {
             }
             .navigationTitle(loc.localizedString("profileOnboardingTitle", table: "onboarding"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(loc.localizedString("cancel", table: "common")) {
+                        Task { await abortAndReturnToLogin() }
+                    }
+                    .disabled(isSaving || isAborting)
+                }
+            }
             .onAppear(perform: prefill)
             .sheet(isPresented: $showCountrySheet) {
                 NavigationStack {
@@ -146,14 +162,24 @@ struct ProfileOnboardingView: View {
                 Text(loc.localizedString("profileOnboardingDisplayName", table: "onboarding"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("", text: $displayName)
-                    .textInputAutocapitalization(.words)
-                Text(loc.localizedString("profileOnboardingUsername", table: "onboarding"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("ui_auth_username".localized, text: $username)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                if oauthDisplayNameLocked {
+                    Text(displayName)
+                        .foregroundStyle(.primary)
+                    Text(loc.localizedString("profileOnboardingOAuthNameHint", table: "onboarding"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    TextField("", text: $displayName)
+                        .textInputAutocapitalization(.words)
+                }
+                if !oauthBasicsMode {
+                    Text(loc.localizedString("profileOnboardingUsername", table: "onboarding"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("ui_auth_username".localized, text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
                 Button {
                     showCountrySheet = true
                 } label: {
@@ -200,8 +226,8 @@ struct ProfileOnboardingView: View {
             Section {
                 Picker(loc.localizedString("profileOnboardingCertLevel", table: "onboarding"), selection: $certLevel) {
                     Text("ui_auth_a".localized).tag("")
-                    ForEach(DiverProfileCatalog.certificationLevels, id: \.self) { code in
-                        Text(diverCertLabel(code)).tag(code)
+                    ForEach(DiverProfileCatalogLabels.certificationLevelsForPicker(currentSelection: certLevel), id: \.self) { code in
+                        Text(DiverProfileCatalogLabels.certificationLevelLabel(for: code)).tag(code)
                     }
                 }
                 Picker(loc.localizedString("profileOnboardingDiveCount", table: "onboarding"), selection: $divesRange) {
@@ -300,7 +326,21 @@ struct ProfileOnboardingView: View {
                 displayName = u.displayName
             }
         }
-        if username.isEmpty { username = u.diverProfile?.username ?? "" }
+        if oauthBasicsMode && displayName.isEmpty {
+            let cached = AppleSignInProfileCache.load()
+            let parts = [cached.firstName, cached.lastName]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !parts.isEmpty {
+                displayName = parts.joined(separator: " ")
+            }
+        }
+        if username.isEmpty {
+            username = u.diverProfile?.username ?? ""
+        }
+        if oauthBasicsMode && username.isEmpty {
+            username = UsernameSuggestion.from(email: u.email, userId: u.id)
+        }
         if countryCode.isEmpty { countryCode = u.countryCode ?? "" }
         if city.isEmpty { city = u.diverProfile?.city ?? "" }
         certLevel = u.diverProfile?.certificationLevel ?? ""
@@ -333,9 +373,12 @@ struct ProfileOnboardingView: View {
     private func goNextFromBasics() {
         errorMessage = nil
         let dn = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if dn.count < 2 {
+        if dn.count < 2 && !oauthBasicsMode {
             errorMessage = loc.localizedString("displayNameTooShort", table: "onboarding")
             return
+        }
+        if dn.count < 2, let u = authService.currentUser {
+            displayName = u.displayName
         }
         if countryCode.isEmpty {
             errorMessage = loc.localizedString("countryRequired", table: "onboarding")
@@ -361,11 +404,31 @@ struct ProfileOnboardingView: View {
         step = 2
     }
 
+    private func resolvedDisplayNameForSave() -> String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count >= 2 { return trimmed }
+        if let u = authService.currentUser {
+            let fromUser = u.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if fromUser.count >= 2 { return fromUser }
+        }
+        return loc.localizedString("diverFallback", table: "social")
+    }
+
+    private func resolvedUsernameForSave() -> String {
+        let manual = username.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "@", with: "")
+        if manual.count >= 3 { return String(manual.prefix(30)) }
+        guard let u = authService.currentUser else { return "diver_user" }
+        if let existing = u.diverProfile?.username?.trimmingCharacters(in: .whitespacesAndNewlines), existing.count >= 3 {
+            return existing
+        }
+        return UsernameSuggestion.from(email: u.email, userId: u.id)
+    }
+
     private func splitDisplayName(_ raw: String) -> (String, String) {
         let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
             .map(String.init)
-        let first = parts.first ?? "Diver"
+        let first = parts.first ?? loc.localizedString("diverFallback", table: "social")
         let last = parts.count > 1 ? parts[1] : first
         return (first, last)
     }
@@ -378,9 +441,16 @@ struct ProfileOnboardingView: View {
         do {
             var avatarUrl: String?
             if let img = pickedImage, let data = img.jpegData(compressionQuality: 0.85) {
-                avatarUrl = try? await NetworkService.shared.uploadProfileImage(imageData: data)
+                do {
+                    avatarUrl = try await NetworkService.shared.uploadProfileImage(imageData: data)
+                } catch {
+                    // Do not continue and claim profile save succeeded without the photo the user picked.
+                    errorMessage = NetworkError.userFacingMessage(error)
+                    return
+                }
             }
-            let (fn, ln) = splitDisplayName(displayName)
+            let dnTrimmed = resolvedDisplayNameForSave()
+            let (fn, ln) = splitDisplayName(dnTrimmed)
             let noneOnly = selectedAgencies == Set(["NONE_YET"])
             let realAgencies = selectedAgencies.subtracting(["NONE_YET"]).sorted()
             let legacyAgency: String? = {
@@ -401,9 +471,8 @@ struct ProfileOnboardingView: View {
                 showContactOptions: privacyContact
             )
             var merged = authService.currentUser?.diverProfile ?? DiverProfilePayload()
-            merged.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let un = username.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "@", with: "")
-            merged.username = un.isEmpty ? nil : un
+            merged.displayName = dnTrimmed
+            merged.username = resolvedUsernameForSave()
             merged.city = city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : city.trimmingCharacters(in: .whitespacesAndNewlines)
             merged.certificationLevel = certLevel
             merged.certifyingAgency = legacyAgency
@@ -412,7 +481,8 @@ struct ProfileOnboardingView: View {
             merged.totalDivesRange = divesRange
             merged.diveInterests = selectedInterests.isEmpty ? nil : Array(selectedInterests).sorted()
             merged.ownEquipment = selectedEquipment.isEmpty ? nil : Array(selectedEquipment).sorted()
-            merged.privacy = privacy
+            // Nested privacy is stripped on PATCH /auth/me — route via settings/privacy.
+            merged.privacy = nil
             merged.onboardingCompleted = true
 
             var user = try await authService.patchAuthenticatedProfile(
@@ -428,16 +498,49 @@ struct ProfileOnboardingView: View {
                     email: nil
                 )
             )
+            let privacyOk = await SettingsService.shared.syncProfilePrivacyFlags(privacy)
+            guard privacyOk else {
+                errorMessage =
+                    SettingsService.shared.settingsSyncError
+                    ?? loc.localizedString("privacySyncFailed", table: "errors")
+                return
+            }
+            merged.privacy = privacy
             // Серверный JSON иногда не отдаёт `diverProfile` в том же виде — без этого
             // `needsDiverProfileOnboarding` остаётся true и экран «зависает» после сохранения.
             user.diverProfile = merged
             authService.updateUser(user)
+            if oauthBasicsMode {
+                AppleSignInProfileCache.clear()
+            }
         } catch {
             if let ae = error as? AuthError {
                 errorMessage = ae.errorDescription
             } else {
-                errorMessage = error.localizedDescription
+                errorMessage = NetworkError.userFacingMessage(error)
             }
+        }
+    }
+
+    /// Cancel incomplete onboarding: wipe fresh empty OAuth/register orphan, then return to login.
+    private func abortAndReturnToLogin() async {
+        guard !isAborting else { return }
+        isAborting = true
+        defer { isAborting = false }
+        struct AbortIncompleteSignupResponse: Decodable {
+            let ok: Bool?
+            let deleted: Bool?
+        }
+        do {
+            _ = try await NetworkService.shared.request(
+                endpoint: "/api/users/me/abort-incomplete-signup",
+                method: .post
+            ) as AbortIncompleteSignupResponse
+        } catch {
+            // Still sign out so the user can reach email/password login.
+        }
+        await MainActor.run {
+            authService.signOut()
         }
     }
 
@@ -447,7 +550,6 @@ struct ProfileOnboardingView: View {
         return s == key ? code : s
     }
 
-    private func diverCertLabel(_ code: String) -> String { catalogLabel(prefix: "diverCert", code: code) }
     private func diverAgencyLabel(_ code: String) -> String { catalogLabel(prefix: "diverAgency", code: code) }
     private func diverRangeLabel(_ code: String) -> String { catalogLabel(prefix: "diverRange", code: code) }
     private func diverInterestLabel(_ code: String) -> String { catalogLabel(prefix: "diverInterest", code: code) }

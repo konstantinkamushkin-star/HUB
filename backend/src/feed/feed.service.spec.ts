@@ -1,4 +1,14 @@
+jest.mock('../auth/auth.service', () => ({
+  serializeSocialUser: (u: { id?: string }) => ({
+    id: u?.id,
+  }),
+}));
+jest.mock('../friends/friends.service', () => ({
+  FriendsService: class FriendsService {},
+}));
+
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Brackets } from 'typeorm';
@@ -11,6 +21,7 @@ import { FeedPost } from './entities/feed-post.entity';
 import { FeedPostComment } from './entities/feed-post-comment.entity';
 import { FeedPostLike } from './entities/feed-post-like.entity';
 import { FeedService } from './feed.service';
+import { MediaService } from '../media/media.service';
 
 function makePost(overrides: Partial<FeedPost> = {}): FeedPost {
   return {
@@ -53,6 +64,8 @@ describe('FeedService unified feed', () => {
     create: jest.Mock;
     save: jest.Mock;
     remove: jest.Mock;
+    delete: jest.Mock;
+    insert: jest.Mock;
   };
   let commentRepository: {
     createQueryBuilder: jest.Mock;
@@ -113,15 +126,23 @@ describe('FeedService unified feed', () => {
       create: jest.fn((x) => x),
       save: jest.fn(),
       remove: jest.fn(),
+      delete: jest.fn().mockResolvedValue({ affected: 0 }),
+      insert: jest.fn().mockResolvedValue({}),
     };
 
     commentRepository = {
       createQueryBuilder: jest.fn().mockReturnValue({
         select: jest.fn().mockReturnThis(),
         addSelect: jest.fn().mockReturnThis(),
+        innerJoin: jest.fn().mockReturnThis(),
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
         groupBy: jest.fn().mockReturnThis(),
         getRawMany: jest.fn().mockResolvedValue([]),
+        getMany: jest.fn().mockResolvedValue([]),
+        getCount: jest.fn().mockResolvedValue(0),
       }),
       find: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
@@ -142,6 +163,20 @@ describe('FeedService unified feed', () => {
         { provide: getRepositoryToken(DiveLogEntity), useValue: {} },
         { provide: getRepositoryToken(DiveSiteEntity), useValue: {} },
         { provide: FriendsService, useValue: friendsService },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) =>
+              key === 'JWT_SECRET' ? 'test-secret' : 'development',
+          },
+        },
+        {
+          provide: MediaService,
+          useValue: {
+            bestEffortUnlinkPublicUrls: jest.fn().mockResolvedValue(undefined),
+            ensurePrivateUserMediaUrl: jest.fn(async (u: string) => u),
+          },
+        },
       ],
     }).compile();
 
@@ -183,17 +218,29 @@ describe('FeedService unified feed', () => {
   });
 
   it('toggleLike allows liking a published post from a non-friend', async () => {
-    const post = makePost({ userId: 'stranger-1' });
+    const post = makePost({
+      userId: 'stranger-1',
+      user: {
+        id: 'stranger-1',
+        accountStatus: UserAccountStatus.ACTIVE,
+        publicProfile: true,
+      } as User,
+    });
     postRepository.findOne
       .mockResolvedValueOnce(post)
       .mockResolvedValueOnce(post);
-    likeRepository.findOne.mockResolvedValue(null);
-    likeRepository.save.mockResolvedValue({});
+    likeRepository.delete.mockResolvedValue({ affected: 0 });
+    likeRepository.insert.mockResolvedValue({});
+    likeRepository.findOne.mockResolvedValue({ id: 'like-1' });
+    likeRepository.count.mockResolvedValue(1);
 
     const result = await service.toggleLike('viewer-1', 'post-1');
 
     expect(result.id).toBe('post-1');
-    expect(likeRepository.save).toHaveBeenCalled();
+    expect(likeRepository.insert).toHaveBeenCalledWith({
+      postId: 'post-1',
+      userId: 'viewer-1',
+    });
   });
 
   it('toggleLike rejects hidden posts from non-friends', async () => {
@@ -206,6 +253,43 @@ describe('FeedService unified feed', () => {
     await expect(service.toggleLike('viewer-1', 'post-1')).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('toggleLike rejects new likes when likesEnabled is false', async () => {
+    const post = makePost({
+      userId: 'stranger-1',
+      likesEnabled: false,
+      user: {
+        id: 'stranger-1',
+        accountStatus: UserAccountStatus.ACTIVE,
+        publicProfile: true,
+      } as User,
+    });
+    postRepository.findOne.mockResolvedValue(post);
+    likeRepository.delete.mockResolvedValue({ affected: 0 });
+
+    await expect(service.toggleLike('viewer-1', 'post-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(likeRepository.insert).not.toHaveBeenCalled();
+  });
+
+  it('addComment rejects when commentsEnabled is false', async () => {
+    const post = makePost({
+      userId: 'stranger-1',
+      commentsEnabled: false,
+      user: {
+        id: 'stranger-1',
+        accountStatus: UserAccountStatus.ACTIVE,
+        publicProfile: true,
+      } as User,
+    });
+    postRepository.findOne.mockResolvedValue(post);
+
+    await expect(
+      service.addComment('viewer-1', 'post-1', 'nice dive'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(commentRepository.save).not.toHaveBeenCalled();
   });
 
   it('listPostsForProfile allows public profile viewers', async () => {
@@ -242,6 +326,23 @@ describe('FeedService unified feed', () => {
 
     await expect(service.listComments('viewer-1', 'missing')).rejects.toBeInstanceOf(
       NotFoundException,
+    );
+  });
+
+  it('assertPostVisible rejects published posts from private non-friends', async () => {
+    const post = makePost({
+      userId: 'stranger-1',
+      moderationStatus: FeedPostStatus.PUBLISHED,
+    });
+    post.user = {
+      ...post.user,
+      id: 'stranger-1',
+      publicProfile: false,
+    } as typeof post.user;
+    postRepository.findOne.mockResolvedValue(post);
+
+    await expect(service.listComments('viewer-1', 'post-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
     );
   });
 });

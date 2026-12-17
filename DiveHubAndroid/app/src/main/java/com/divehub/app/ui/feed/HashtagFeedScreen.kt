@@ -9,21 +9,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -32,7 +31,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.data.remote.dto.DiveLogLiteDto
+import com.divehub.app.data.remote.dto.FeedPostDto
 import com.divehub.app.ui.navigation.InnerRoutes
+import com.divehub.app.ui.components.IosErrorState
+import com.divehub.app.ui.components.IosInlineErrorText
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.util.FeedHashtagParser
@@ -48,27 +52,32 @@ fun HashtagFeedRoute(
         factory = HashtagFeedViewModel.factory(graph, tag),
     )
     val state by vm.state.collectAsState()
+    val comments by vm.comments.collectAsState()
     val displayTag = rememberDisplayTag(tag)
+    var commentsFor by remember { mutableStateOf<FeedPostDto?>(null) }
+    var diveDetail by remember { mutableStateOf<DiveLogLiteDto?>(null) }
 
     LaunchedEffect(tag) { vm.load() }
 
     Scaffold(
         containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(
-                title = { Text(displayTag) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-            )
-        },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            when {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = displayTag,
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
                 state.loading && state.posts.isEmpty() -> {
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
+                state.error != null && state.posts.isEmpty() && !state.loading -> {
+                    IosErrorState(
+                        error = state.error,
+                        onRetry = { vm.load() },
+                    )
                 }
                 state.posts.isEmpty() && !state.loading -> {
                     Column(
@@ -95,13 +104,23 @@ fun HashtagFeedRoute(
                         contentPadding = PaddingValues(IosDesign.ScreenPadding),
                         verticalArrangement = Arrangement.spacedBy(IosDesign.ScreenPadding),
                     ) {
+                        if (state.error != null) {
+                            item {
+                                IosInlineErrorText(
+                                    error = state.error,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                        }
                         itemsIndexed(state.posts, key = { _, it -> it.id }) { idx, post ->
                             FeedCard(
                                 post = post,
                                 imageApiRoot = state.imageApiRoot,
+                                isOwnPost = state.meId != null && post.userId == state.meId,
                                 onLike = { vm.toggleLike(post.id) },
-                                onComments = { /* comments on main feed only */ },
-                                onOpenDiveLog = { },
+                                onComments = { commentsFor = post },
+                                onDelete = { vm.deletePost(post.id) },
+                                onOpenDiveLog = { diveDetail = it },
                                 onHashtagClick = { t ->
                                     innerNav.navigate(InnerRoutes.hashtagFeed(t)) { launchSingleTop = true }
                                 },
@@ -117,13 +136,36 @@ fun HashtagFeedRoute(
                         }
                     }
                 }
+                }
             }
+        }
+    }
+
+    commentsFor?.let { post ->
+        val commentError by vm.commentError.collectAsState()
+        FeedCommentsSheet(
+            post = post,
+            comments = comments,
+            commentError = commentError,
+            onLoad = { vm.loadComments(it) },
+            onAdd = { id, text, onSuccess -> vm.addComment(id, text, onSuccess) },
+            onClearError = { vm.clearCommentError() },
+            onDismiss = { commentsFor = null },
+        )
+    }
+    diveDetail?.let { dive ->
+        ModalBottomSheet(onDismissRequest = { diveDetail = null }) {
+            FeedDiveLogDetailSheet(
+                dive = dive,
+                imageApiRoot = state.imageApiRoot,
+                onClose = { diveDetail = null },
+            )
         }
     }
 }
 
 @Composable
 private fun rememberDisplayTag(tag: String): String {
-    val n = FeedHashtagParser.normalize(tag)
-    return if (n.isEmpty()) tag else "#$n"
+    val normalized = FeedHashtagParser.normalize(tag)
+    return if (normalized.startsWith("#")) normalized else "#$normalized"
 }

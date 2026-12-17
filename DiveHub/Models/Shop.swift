@@ -14,8 +14,10 @@ enum ShopType: String, Codable, CaseIterable {
     
     var displayName: String {
         switch self {
-        case .offline: return "Offline"
-        case .online: return "Online"
+        case .offline:
+            return LocalizationService.shared.localizedString("partnerShopTypeOffline", table: "auth")
+        case .online:
+            return LocalizationService.shared.localizedString("partnerShopTypeOnline", table: "auth")
         }
     }
 }
@@ -35,6 +37,11 @@ struct Shop: Identifiable, Codable, Equatable {
     var photos: [String] // URLs
     var contactInfo: ContactInfo?
     var ownerId: String? // Owner user ID
+    /// Open-catalog listing — contacts only, no partner booking/promo.
+    var listingOnly: Bool
+    var dataSource: String?
+    var isPartner: Bool
+    var branchLocations: [CatalogBranchLocation]
     var createdAt: Date
     var updatedAt: Date
     
@@ -54,6 +61,10 @@ struct Shop: Identifiable, Codable, Equatable {
         photos: [String],
         contactInfo: ContactInfo? = nil,
         ownerId: String? = nil,
+        listingOnly: Bool = false,
+        dataSource: String? = nil,
+        isPartner: Bool? = nil,
+        branchLocations: [CatalogBranchLocation] = [],
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -71,6 +82,10 @@ struct Shop: Identifiable, Codable, Equatable {
         self.photos = photos
         self.contactInfo = contactInfo
         self.ownerId = ownerId
+        self.listingOnly = listingOnly
+        self.dataSource = dataSource
+        self.isPartner = isPartner ?? !listingOnly
+        self.branchLocations = branchLocations
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -113,12 +128,17 @@ struct Shop: Identifiable, Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, name, description
         case localizedName, localizedDescription
-        case type, brands, serviceAvailable
+        case type, brands, serviceAvailable, service_available
         case latitude, longitude, country, city, address
         case email, phone, website
-        case photoUrls, photos
-        case averageRating, reviewCount
-        case ownerId
+        case photoUrls, photos, photo_urls
+        case averageRating, average_rating
+        case reviewCount, review_count
+        case ownerId, owner_id
+        case listingOnly, listing_only
+        case dataSource, data_source
+        case isPartner, is_partner
+        case locations
         case createdAt, updatedAt
     }
     
@@ -130,9 +150,13 @@ struct Shop: Identifiable, Codable, Equatable {
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
         localizedName = try container.decodeIfPresent([String: String].self, forKey: .localizedName)
         localizedDescription = try container.decodeIfPresent([String: String].self, forKey: .localizedDescription)
-        type = try container.decode(ShopType.self, forKey: .type)
+        type = try container.decodeIfPresent(ShopType.self, forKey: .type) ?? .offline
         brands = try container.decodeIfPresent([String].self, forKey: .brands) ?? []
-        serviceAvailable = try container.decodeIfPresent(Bool.self, forKey: .serviceAvailable) ?? false
+        if let sa = try container.decodeIfPresent(Bool.self, forKey: .serviceAvailable) {
+            serviceAvailable = sa
+        } else {
+            serviceAvailable = try container.decodeIfPresent(Bool.self, forKey: .service_available) ?? false
+        }
         
         // Map flat location fields to nested Location
         let latitude = try container.decodeIfPresent(Double.self, forKey: .latitude) ?? 0
@@ -164,17 +188,54 @@ struct Shop: Identifiable, Codable, Equatable {
             contactInfo = nil
         }
         
-        // Handle both photoUrls and photos
+        // Handle both photoUrls and photos; drop SVG placeholders.
+        let rawPhotos: [String]
         if let photoUrls = try? container.decodeIfPresent([String].self, forKey: .photoUrls) {
-            photos = photoUrls
+            rawPhotos = photoUrls
+        } else if let photoUrls = try? container.decodeIfPresent([String].self, forKey: .photo_urls) {
+            rawPhotos = photoUrls
         } else {
-            photos = try container.decodeIfPresent([String].self, forKey: .photos) ?? []
+            rawPhotos = try container.decodeIfPresent([String].self, forKey: .photos) ?? []
         }
+        photos = CatalogContactFormatting.galleryPhotos(from: rawPhotos)
         
-        averageRating = try container.decodeIfPresent(Double.self, forKey: .averageRating) ?? 0
-        reviewCount = try container.decodeIfPresent(Int.self, forKey: .reviewCount) ?? 0
-        ownerId = try container.decodeIfPresent(String.self, forKey: .ownerId)
-        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        if let rating = try container.decodeIfPresent(Double.self, forKey: .averageRating) {
+            averageRating = rating
+        } else {
+            averageRating = try container.decodeIfPresent(Double.self, forKey: .average_rating) ?? 0
+        }
+        if let count = try container.decodeIfPresent(Int.self, forKey: .reviewCount) {
+            reviewCount = count
+        } else {
+            reviewCount = try container.decodeIfPresent(Int.self, forKey: .review_count) ?? 0
+        }
+        if let owner = try container.decodeIfPresent(String.self, forKey: .ownerId) {
+            ownerId = owner
+        } else {
+            ownerId = try container.decodeIfPresent(String.self, forKey: .owner_id)
+        }
+
+        if let listing = try container.decodeIfPresent(Bool.self, forKey: .listingOnly) {
+            listingOnly = listing
+        } else {
+            listingOnly = try container.decodeIfPresent(Bool.self, forKey: .listing_only) ?? false
+        }
+        if let source = try container.decodeIfPresent(String.self, forKey: .dataSource) {
+            dataSource = source
+        } else {
+            dataSource = try container.decodeIfPresent(String.self, forKey: .data_source)
+        }
+        if let partner = try container.decodeIfPresent(Bool.self, forKey: .isPartner) {
+            isPartner = partner
+        } else if let partner = try container.decodeIfPresent(Bool.self, forKey: .is_partner) {
+            isPartner = partner
+        } else {
+            isPartner = !listingOnly
+        }
+        branchLocations = (try? container.decodeIfPresent([CatalogBranchLocation].self, forKey: .locations)) ?? []
+
+        // Listing payloads may omit timestamps — keep decode resilient.
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
     }
     

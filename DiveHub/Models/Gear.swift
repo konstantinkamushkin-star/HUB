@@ -70,23 +70,13 @@ struct GearItem: Identifiable, Codable {
         case other = "other"
         
         var displayName: String {
-            switch self {
-            case .wetsuit: return "Wetsuit"
-            case .bcd: return "BCD"
-            case .regulator: return "Regulator"
-            case .fins: return "Fins"
-            case .mask: return "Mask"
-            case .snorkel: return "Snorkel"
-            case .boot: return "Boots"
-            case .glove: return "Gloves"
-            case .weight: return "Weights"
-            case .tank: return "Tank"
-            case .computer: return "Computer"
-            case .camera: return "Camera"
-            case .flashlight: return "Flashlight"
-            case .compass: return "Compass"
-            case .other: return "Other"
-            }
+            localizedTitle(using: .shared)
+        }
+
+        func localizedTitle(using localizationService: LocalizationService) -> String {
+            let key = "ui_gear_category_\(rawValue)"
+            let localized = localizationService.localizedString(key, table: "ui")
+            return localized == key ? rawValue.capitalized : localized
         }
     }
     
@@ -99,14 +89,7 @@ struct GearItem: Identifiable, Codable {
         case scrapped = "scrapped"
         
         var displayName: String {
-            switch self {
-            case .available: return "Available"
-            case .issued: return "Issued"
-            case .maintenance: return "Maintenance"
-            case .lost: return "Lost"
-            case .retired: return "Retired"
-            case .scrapped: return "Scrapped"
-            }
+            LocalizationService.shared.localizedString("gearStatus_\(rawValue)", table: "inventory")
         }
         
         var color: String {
@@ -130,14 +113,7 @@ struct GearItem: Identifiable, Codable {
         case retired = "retired"
         
         var displayName: String {
-            switch self {
-            case .new: return "New"
-            case .good: return "Good"
-            case .needsService: return "Needs Service"
-            case .damaged: return "Damaged"
-            case .lost: return "Lost"
-            case .retired: return "Retired"
-            }
+            LocalizationService.shared.localizedString("gearCond_\(rawValue)", table: "inventory")
         }
     }
     
@@ -196,6 +172,19 @@ struct GearItem: Identifiable, Codable {
             case certificate = "certificate"
             case photo = "photo"
             case other = "other"
+
+            var displayName: String {
+                let key: String
+                switch self {
+                case .invoice: key = "docInvoice"
+                case .warranty: key = "docWarranty"
+                case .manual: key = "docManual"
+                case .certificate: key = "docCertificate"
+                case .photo: key = "docPhoto"
+                case .other: key = "docOther"
+                }
+                return LocalizationService.shared.localizedString(key, table: "inventory")
+            }
         }
     }
     

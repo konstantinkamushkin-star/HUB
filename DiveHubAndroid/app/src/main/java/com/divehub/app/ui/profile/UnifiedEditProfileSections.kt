@@ -14,7 +14,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -26,10 +25,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.theme.iosGroupedCardColor
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -53,9 +55,11 @@ fun UnifiedDiverProfileSection(
     onToggleInterest: (String) -> Unit,
     selectedEquipment: Set<String>,
     onToggleEquipment: (String) -> Unit,
-    privacy: Map<String, Boolean>,
-    onPrivacyChange: (String, Boolean) -> Unit,
+    privacy: Map<String, Boolean> = emptyMap(),
+    onPrivacyChange: (String, Boolean) -> Unit = { _, _ -> },
+    showPrivacySection: Boolean = false,
 ) {
+    val context = LocalContext.current
     val countries = remember { isoCountriesList() }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.onboarding_step_basics), fontWeight = FontWeight.SemiBold)
@@ -91,20 +95,20 @@ fun UnifiedDiverProfileSection(
         Text(stringResource(R.string.onboarding_certification_level), style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DiveProfileCatalog.certificationLevelsForPicker(certLevel).forEach { c ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = DiveProfileCatalogLabels.localizedCatalogLabel(context, c),
                     selected = certLevel == c,
                     onClick = { onCertLevelChange(c) },
-                    label = { Text(DiveProfileCatalogLabels.certificationLevelLabel(c)) },
                 )
             }
         }
         Text(stringResource(R.string.onboarding_dive_count_range), style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DiveProfileCatalog.diveCountRanges.forEach { r ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = DiveProfileCatalogLabels.localizedCatalogLabel(context, r),
                     selected = divesRange == r,
                     onClick = { onDivesRangeChange(r) },
-                    label = { Text(DiveProfileCatalogLabels.englishCatalogValue(r)) },
                 )
             }
         }
@@ -112,10 +116,10 @@ fun UnifiedDiverProfileSection(
         Text(stringResource(R.string.onboarding_agency), fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DiveProfileCatalog.certifyingAgencies.forEach { a ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = DiveProfileCatalogLabels.localizedCatalogLabel(context, a),
                     selected = selectedAgencies.contains(a),
                     onClick = { onToggleAgency(a) },
-                    label = { Text(DiveProfileCatalogLabels.englishCatalogValue(a)) },
                 )
             }
         }
@@ -123,10 +127,10 @@ fun UnifiedDiverProfileSection(
         Text(stringResource(R.string.onboarding_interests), fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DiveProfileCatalog.diveInterests.forEach { key ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = DiveProfileCatalogLabels.localizedCatalogLabel(context, key),
                     selected = selectedInterests.contains(key),
                     onClick = { onToggleInterest(key) },
-                    label = { Text(DiveProfileCatalogLabels.englishCatalogValue(key)) },
                 )
             }
         }
@@ -134,26 +138,28 @@ fun UnifiedDiverProfileSection(
         Text(stringResource(R.string.onboarding_equipment), fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DiveProfileCatalog.equipmentKeys.forEach { key ->
-                FilterChip(
+                IosCapsuleChip(
+                    text = DiveProfileCatalogLabels.localizedCatalogLabel(context, key),
                     selected = selectedEquipment.contains(key),
                     onClick = { onToggleEquipment(key) },
-                    label = { Text(DiveProfileCatalogLabels.englishCatalogValue(key)) },
                 )
             }
         }
 
-        HorizontalDivider()
-        Text(stringResource(R.string.onboarding_step_privacy), fontWeight = FontWeight.SemiBold)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_profile_photo), "showProfilePhoto", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_certification), "showCertificationLevel", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_dive_count), "showNumberOfDives", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_location), "showLocation", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_last_dive), "showLastDive", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_equipment), "showEquipment", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_buddy_status), "showBuddySearchStatus", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_logbook), "showLogbook", privacy, onPrivacyChange)
-        PrivacyToggleRow(stringResource(R.string.onboarding_privacy_contact_options), "showContactOptions", privacy, onPrivacyChange)
-        Spacer(Modifier.height(8.dp))
+        if (showPrivacySection) {
+            HorizontalDivider()
+            Text(stringResource(R.string.onboarding_step_privacy), fontWeight = FontWeight.SemiBold)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_profile_photo), "showProfilePhoto", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_certification), "showCertificationLevel", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_dive_count), "showNumberOfDives", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_location), "showLocation", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_last_dive), "showLastDive", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_equipment), "showEquipment", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_buddy_status), "showBuddySearchStatus", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_logbook), "showLogbook", privacy, onPrivacyChange)
+            PrivacyToggleRow(stringResource(R.string.onboarding_privacy_contact_options), "showContactOptions", privacy, onPrivacyChange)
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }
 
@@ -206,7 +212,13 @@ private fun CountryPickerField(
             modifier = Modifier.fillMaxWidth().menuAnchor(),
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
         )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = iosGroupedCardColor(),
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+        ) {
             countries.forEach { (code, name) ->
                 DropdownMenuItem(
                     text = { Text(name) },

@@ -4,7 +4,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { BrandLogo } from "@/components/BrandLogo";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
 import { ADMIN_LOGIN_PATH } from "@/lib/adminLoginPath";
+import { adminPeopleCopy, roleLabel } from "@/lib/admin-people-copy";
+import { panelCopy } from "@/lib/panel-copy";
+import { isPublicLang, PUBLIC_LANG_LABELS, PUBLIC_LANGS } from "@/lib/public-copy";
 import { NAV_ITEMS } from "./nav-items";
 import { clearSession, getStoredUser } from "@/lib/auth";
 
@@ -13,13 +17,15 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const user = getStoredUser();
   const [q, setQ] = useState("");
+  const { lang, setLang } = usePublicLocale();
+  const t = panelCopy(lang);
 
   const onSearch = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
-      const t = q.trim();
-      if (t.length < 2) return;
-      router.push(`/search?query=${encodeURIComponent(t)}`);
+      const query = q.trim();
+      if (query.length < 2) return;
+      router.push(`/search?query=${encodeURIComponent(query)}`);
     },
     [q, router],
   );
@@ -36,7 +42,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
               <BrandLogo variant="wordmark" className="h-7 w-auto max-w-[160px]" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-zinc-100">Супер-админ</div>
+              <div className="text-sm font-semibold text-zinc-100">{t.roleTitle}</div>
             </div>
           </div>
         </div>
@@ -44,7 +50,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
           {groups.map((g) => (
             <div key={g} className="mb-4">
               <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                {g}
+                {t.groups[g]}
               </div>
               <ul className="space-y-0.5">
                 {NAV_ITEMS.filter((i) => i.group === g).map((item) => {
@@ -62,7 +68,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
                             : "text-zinc-300 hover:bg-zinc-800"
                         }`}
                       >
-                        {item.label}
+                        {t.nav[item.href] ?? item.href}
                       </Link>
                     </li>
                   );
@@ -80,42 +86,68 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
               type="search"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Глобальный поиск (от 2 символов)…"
+              placeholder={t.searchPlaceholder}
+              aria-label={t.searchPlaceholder}
               className="w-full max-w-xl rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-sky-600"
             />
             <button
               type="submit"
               className="rounded-md bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500"
             >
-              Найти
+              {t.search}
             </button>
           </form>
           <div className="ml-auto flex items-center gap-3 text-sm text-zinc-400">
+            <label className="sr-only" htmlFor="panel-lang">
+              {t.langLabel}
+            </label>
+            <select
+              id="panel-lang"
+              value={lang}
+              onChange={(event) => {
+                if (isPublicLang(event.target.value)) setLang(event.target.value);
+              }}
+              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-200"
+            >
+              {PUBLIC_LANGS.map((code) => (
+                <option key={code} value={code}>
+                  {PUBLIC_LANG_LABELS[code]}
+                </option>
+              ))}
+            </select>
             {user && (
               <span className="hidden sm:inline">
                 {user.email}{" "}
-                <span className="text-zinc-600">·</span> {user.role}
+                <span className="text-zinc-600">·</span>{" "}
+                {roleLabel(adminPeopleCopy(lang), user.role)}
               </span>
             )}
             <button
               type="button"
               onClick={() => {
-                clearSession();
-                router.replace(ADMIN_LOGIN_PATH);
+                void fetch("/api/auth/logout", {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ allSessions: false }),
+                })
+                  .catch(() => undefined)
+                  .finally(() => {
+                    void clearSession().then(() => {
+                      router.replace(ADMIN_LOGIN_PATH);
+                    });
+                  });
               }}
               className="rounded-md border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
             >
-              Выйти
+              {t.logout}
             </button>
           </div>
         </header>
 
         <main className="flex-1 overflow-auto p-6">{children}</main>
         <footer className="shrink-0 border-t border-zinc-800 px-6 py-2 text-[10px] text-zinc-600">
-          Сборка: {process.env.NEXT_PUBLIC_GIT_SHA ?? "—"} · при проблемах откройте{" "}
-          <a href="/api/deploy-info" className="text-zinc-500 underline">
-            /api/deploy-info
-          </a>
+          {t.build}: {process.env.NEXT_PUBLIC_GIT_SHA ?? "—"}
         </footer>
       </div>
     </div>

@@ -58,6 +58,9 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosGroupedCardColor
+import com.divehub.app.util.userFacingErrorMessage
 
 private val DiveHubBlue = Color(0xFF0080CC)
 
@@ -76,14 +79,34 @@ fun AdminHomeDashboardIos(
     var displayMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }
     var trips by remember { mutableStateOf<List<TripListItemDto>>(emptyList()) }
     var adminBookings by remember { mutableStateOf<List<AdminBookingLocal>>(emptyList()) }
+    var bookingsRemoteStale by remember { mutableStateOf(false) }
+    var bookingsSyncDetail by remember { mutableStateOf<String?>(null) }
+    var tripsLoadError by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
 
     LaunchedEffect(loadGen) {
         loading = true
+        tripsLoadError = null
+        bookingsSyncDetail = null
+        bookingsRemoteStale = false
         runCatching { TripsRepository(graph).listTrips() }
-            .onSuccess { trips = it }
-        runCatching { AdminBookingsRepository(graph).syncFromRemoteWithFallback(null).first }
-            .onSuccess { adminBookings = it }
+            .onSuccess {
+                trips = it
+                tripsLoadError = null
+            }
+            .onFailure { e ->
+                tripsLoadError = graph.application.userFacingErrorMessage(e)
+            }
+        runCatching { AdminBookingsRepository(graph).syncFromRemoteWithFallback(null) }
+            .onSuccess { (rows, syncErr) ->
+                adminBookings = rows
+                bookingsRemoteStale = syncErr != null
+                bookingsSyncDetail = syncErr
+            }
+            .onFailure { e ->
+                bookingsRemoteStale = true
+                bookingsSyncDetail = graph.application.userFacingErrorMessage(e)
+            }
         loading = false
     }
 
@@ -142,6 +165,37 @@ fun AdminHomeDashboardIos(
                     strokeWidth = 2.dp,
                 )
             }
+        }
+
+        if (bookingsRemoteStale) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFFFEBEE), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+            ) {
+                Text(
+                    stringResource(R.string.admin_home_bookings_stale),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                bookingsSyncDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        detail,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+        tripsLoadError?.takeIf { it.isNotBlank() }?.let { msg ->
+            Text(
+                stringResource(R.string.admin_home_trips_load_failed, msg),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
         val order = config.blockOrder.filter { it == "quick" || it == "cal" }
@@ -228,9 +282,9 @@ private fun QuickActionCard(
         modifier = modifier
             .height(108.dp)
             .clickable { onClick() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = iosGroupedCardColor()),
+        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
+        shape = RoundedCornerShape(12.dp),
     ) {
         Column(
             Modifier

@@ -80,6 +80,44 @@
 - [ ] Пользователь уведомлен о завершении.
 - [ ] Событие зафиксировано в аудите.
 
+### 8.1) Что делает `UsersService.anonymizeAccount` (и пределы)
+
+Делает:
+
+- Анонимизация user row (email/phone/name/OAuth/bio/profile/location flags).
+- Удаление `user_locations` (**fail-closed**; retry on already-deleted path).
+- Закрытие buddy-search.
+- Scrub feed posts/comments + dive logs (текст/медиа URL).
+- Scrub тел chat-сообщений, отправленных пользователем (+ attachments).
+- Strip email/phone/name в `bookings.participants` / `trips.participants` для мест пользователя
+  (**fail-closed**: при ошибке scrub delete возвращает 503, а не `{ ok: true }` с остаточным PII;
+  отсутствующая таблица `42P01` пропускается; повторный delete на уже `deleted` повторяет scrub).
+- Scrub `reviews.text` / `categories` (rating row kept for aggregates).
+- Null `analytics_events.userId` (aggregate rows kept).
+- Invalidate refresh tokens + WS (`emitSessionInvalidate`).
+- Best-effort unlink UUID-файлов под `uploads/media`, на которые ссылались avatar/posts/logs/chat/certs.
+
+Пределы / остатки:
+
+- Сообщения контрагентов в чатах не удаляются (сохраняется целостность треда).
+- Операционные booking/trip rows у партнёров остаются (без contact PII пользователя).
+- Нет refcount/CDN/object-store GC; файл на другом pod без shared volume может остаться.
+- Audit logs, SMTP/provider logs, Stripe, private partner proofs — вне этого пути (retention / ops).
+
+### 8.2) Российский vault (`data_region=ru`)
+
+Когда `RU_DB_HOST` задан, PII российских учёток живёт в `ru_account_pii` на RU Postgres.
+
+- **Export (`me/export`)**: перед сборкой ответа hydrate из vault; в payload добавляется
+  `ruAccountVault.payload` (полный JSON PII).
+- **Delete / anonymize**: перед scrub email/avatar читаются из vault; после scrub строка
+  vault **удаляется** (`RuAccountService.delete`). Если vault недоступен — delete
+  fail-closed (503), а не «успех» с остаточным PII в Москве.
+- **Ops**: `GET /api/health` → поле `ruDb` (`up` / `down` / `disabled`). При
+  `RU_DB_REQUIRED=true` down делает health unhealthy.
+- **Проверка после delete**: на RU DB `SELECT 1 FROM ru_account_pii WHERE id = '<userId>'`
+  должно быть пусто.
+
 ## 9) Исключения и отказ
 
 Запрос может быть отклонен/ограничен, если:

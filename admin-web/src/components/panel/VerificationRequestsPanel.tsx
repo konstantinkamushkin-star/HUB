@@ -1,7 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiGet, apiRequest } from "@/lib/api";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { apiFetchBlob, apiGet, apiRequest } from "@/lib/api";
+import { panelCopy } from "@/lib/panel-copy";
+import {
+  verificationCopy,
+  verificationStatusLabel,
+  verificationTargetLabel,
+} from "@/lib/verification-copy";
 
 type VerificationRequest = {
   id: string;
@@ -29,23 +36,6 @@ function docStr(
   return String(v);
 }
 
-function statusLabel(status: string): string {
-  switch (status) {
-    case "pending":
-      return "Ожидает";
-    case "verified":
-      return "Принято";
-    case "rejected":
-      return "Отклонено";
-    case "more_info":
-      return "Нужна информация";
-    case "revoked":
-      return "Отозвано";
-    default:
-      return status;
-  }
-}
-
 function statusBadgeClass(status: string): string {
   switch (status) {
     case "pending":
@@ -63,14 +53,43 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-function targetLabel(t: string): string {
-  if (t === "dive_center") return "Дайв-центр";
-  if (t === "shop") return "Магазин";
-  if (t === "user") return "Пользователь";
-  return t;
+/**
+ * Map stored proofDocumentUrl to an admin-authenticated API path.
+ * Private proofs and legacy public-media proofs both resolve via
+ * `/v1/partner-registrations/proofs/:name` (legacy falls back server-side).
+ */
+function proofAdminApiPath(proofDocumentUrl: string): string | null {
+  const raw = proofDocumentUrl.trim();
+  if (!raw) return null;
+  let pathname = raw;
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      pathname = new URL(raw).pathname || "";
+    }
+  } catch {
+    return null;
+  }
+  const privateMatch =
+    /\/api\/v1\/partner-registrations\/proofs\/([a-f0-9-]{36}\.(jpe?g|png|webp|pdf))$/i.exec(
+      pathname,
+    );
+  if (privateMatch) {
+    return `/v1/partner-registrations/proofs/${privateMatch[1]}`;
+  }
+  const legacyMatch =
+    /\/api\/media\/files\/([a-f0-9-]{36}\.(jpe?g|png|webp|pdf))$/i.exec(
+      pathname,
+    );
+  if (legacyMatch) {
+    return `/v1/partner-registrations/proofs/${legacyMatch[1]}`;
+  }
+  return null;
 }
 
 export function VerificationRequestsPanel() {
+  const { lang } = usePublicLocale();
+  const t = verificationCopy(lang);
+  const shell = panelCopy(lang);
   const [rows, setRows] = useState<VerificationRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -83,6 +102,10 @@ export function VerificationRequestsPanel() {
   const [reason, setReason] = useState("");
   const [decisionNote, setDecisionNote] = useState("");
   const [modalError, setModalError] = useState<string | null>(null);
+  const [proofBusyId, setProofBusyId] = useState<string | null>(null);
+  const [proofErrorById, setProofErrorById] = useState<Record<string, string>>(
+    {},
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -91,13 +114,13 @@ export function VerificationRequestsPanel() {
       "/admin/verification/requests?limit=200",
     );
     if (!res.ok) {
-      setListError(res.errorMessage || "Не удалось загрузить заявки");
+      setListError(res.errorMessage || t.loadError);
       setRows([]);
     } else {
       setRows(Array.isArray(res.data) ? res.data : []);
     }
     setLoading(false);
-  }, []);
+  }, [t.loadError]);
 
   useEffect(() => {
     void load();
@@ -121,7 +144,7 @@ export function VerificationRequestsPanel() {
     if (!modal) return;
     const r = reason.trim();
     if (r.length < 3) {
-      setModalError("Укажите комментарий для журнала аудита (не менее 3 символов).");
+      setModalError(t.reasonTooShort);
       return;
     }
 
@@ -152,7 +175,7 @@ export function VerificationRequestsPanel() {
     setBusyId(null);
 
     if (!res.ok) {
-      setModalError(res.errorMessage || "Ошибка сохранения");
+      setModalError(res.errorMessage || t.saveError);
       return;
     }
     closeModal();
@@ -164,16 +187,51 @@ export function VerificationRequestsPanel() {
     [rows],
   );
 
+  const openProofDocument = async (row: VerificationRequest) => {
+    const proofUrl = docStr(row.documents, "proofDocumentUrl");
+    const apiPath = proofAdminApiPath(proofUrl);
+    if (!apiPath) {
+      setProofErrorById((prev) => ({
+        ...prev,
+        [row.id]: t.noProofInRequest,
+      }));
+      return;
+    }
+    setProofBusyId(row.id);
+    setProofErrorById((prev) => {
+      const next = { ...prev };
+      delete next[row.id];
+      return next;
+    });
+    const res = await apiFetchBlob(apiPath);
+    setProofBusyId(null);
+    if (!res.ok || !res.data) {
+      setProofErrorById((prev) => ({
+        ...prev,
+        [row.id]: res.errorMessage || t.openProofFailed,
+      }));
+      return;
+    }
+    const objectUrl = URL.createObjectURL(res.data);
+    const win = window.open(objectUrl, "_blank", "noopener,noreferrer");
+    if (!win) {
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = apiPath.split("/").pop() || "proof";
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-white">Верификация</h1>
-          <p className="mt-1 max-w-3xl text-sm text-zinc-400">
-            Заявки с публичной формы регистрации бизнеса. Решение — только у роли с правом{" "}
-            <code className="rounded bg-zinc-800 px-1 text-zinc-300">verify:entities</code>.
-            Для каждого действия нужен комментарий в журнал аудита (мин. 3 символа).
-          </p>
+          <h1 className="text-xl font-semibold text-white">{t.title}</h1>
+          <p className="mt-1 max-w-3xl text-sm text-zinc-400">{t.intro}</p>
         </div>
         <button
           type="button"
@@ -181,7 +239,7 @@ export function VerificationRequestsPanel() {
           disabled={loading}
           className="rounded-md border border-zinc-600 px-3 py-2 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
         >
-          Обновить
+          {shell.refresh}
         </button>
       </div>
 
@@ -192,13 +250,13 @@ export function VerificationRequestsPanel() {
       ) : null}
 
       {loading ? (
-        <p className="text-sm text-zinc-500">Загрузка…</p>
+        <p className="text-sm text-zinc-500">{shell.loading}</p>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-zinc-500">Заявок пока нет.</p>
+        <p className="text-sm text-zinc-500">{t.empty}</p>
       ) : (
         <p className="text-sm text-zinc-500">
-          Всего: {rows.length}
-          {pendingCount > 0 ? ` · Требуют решения: ${pendingCount}` : null}
+          {t.total(rows.length)}
+          {pendingCount > 0 ? ` · ${t.needDecision(pendingCount)}` : null}
         </p>
       )}
 
@@ -214,11 +272,9 @@ export function VerificationRequestsPanel() {
           const canAct = row.status === "pending" || row.status === "more_info";
           const mailto =
             email.length > 0
-              ? `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(
-                  "DiveHub — заявка на верификацию",
-                )}&body=${encodeURIComponent(
-                  `Здравствуйте!\n\nПо вашей заявке (ID ${row.id.slice(0, 8)}…):\n\n`,
-                )}`
+                ? `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(
+                  t.mailSubject,
+                )}&body=${encodeURIComponent(t.mailBody(row.id.slice(0, 8)))}`
               : "";
 
           return (
@@ -232,27 +288,26 @@ export function VerificationRequestsPanel() {
                     <span
                       className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${statusBadgeClass(row.status)}`}
                     >
-                      {statusLabel(row.status)}
+                      {verificationStatusLabel(t, row.status)}
                     </span>
                     <span className="text-sm text-zinc-500">
-                      {targetLabel(row.targetType)} ·{" "}
-                      <code className="text-zinc-400">{row.targetId}</code>
+                      {verificationTargetLabel(t, row.targetType)}
                     </span>
                   </div>
                   <div className="text-base font-medium text-white">
-                    {name || "Без названия"}
+                    {name || t.untitled}
                     {kind ? (
                       <span className="ml-2 text-sm font-normal text-zinc-500">
-                        ({kind === "dive_center" ? "дайв-центр" : kind === "shop" ? "магазин" : kind})
+                        ({verificationTargetLabel(t, kind)})
                       </span>
                     ) : null}
                   </div>
                   <div className="text-sm text-zinc-400">
-                    {[city, country].filter(Boolean).join(", ") || "Адрес не указан"}
+                    {[city, country].filter(Boolean).join(", ") || t.noAddress}
                   </div>
                   {email ? (
                     <div className="text-sm">
-                      <span className="text-zinc-500">Email: </span>
+                      <span className="text-zinc-500">{t.emailLabel} </span>
                       <a
                         href={`mailto:${email}`}
                         className="text-sky-400 hover:text-sky-300 hover:underline"
@@ -262,24 +317,50 @@ export function VerificationRequestsPanel() {
                     </div>
                   ) : (
                     <div className="text-sm text-amber-500/90">
-                      В заявке нет contactEmail — письмо партнёру вручную по другим данным.
+                      {t.noEmail}
                     </div>
                   )}
                   {phone ? (
                     <div className="text-sm text-zinc-400">
-                      Тел.:{" "}
+                      {t.phone}{" "}
                       <a href={`tel:${phone.replace(/\s/g, "")}`} className="hover:text-zinc-200">
                         {phone}
                       </a>
                     </div>
                   ) : null}
+                  {docStr(docs, "proofDocumentUrl") ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={proofBusyId === row.id}
+                        onClick={() => void openProofDocument(row)}
+                        className="rounded-md border border-violet-600/50 bg-violet-600/10 px-3 py-1.5 text-sm font-medium text-violet-200 hover:bg-violet-600/20 disabled:opacity-50"
+                      >
+                        {proofBusyId === row.id ? t.proofLoading : t.proof}
+                      </button>
+                      <span className="max-w-full truncate text-xs text-zinc-600">
+                        {docStr(docs, "proofDocumentUrl")}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-xs text-zinc-600">
+                      {t.noProof}
+                    </div>
+                  )}
+                  {proofErrorById[row.id] ? (
+                    <p className="mt-1 text-sm text-red-400">
+                      {proofErrorById[row.id]}
+                    </p>
+                  ) : null}
                   <div className="text-xs text-zinc-600">
-                    Заявка · {new Date(row.createdAt).toLocaleString("ru-RU")} · попытка{" "}
-                    {row.attemptNumber}
+                    {t.requestLine(
+                      new Date(row.createdAt).toLocaleString(lang),
+                      row.attemptNumber,
+                    )}
                   </div>
                   {row.decisionNote ? (
                     <div className="mt-2 rounded-md border border-zinc-700/80 bg-zinc-950/50 px-3 py-2 text-sm text-zinc-300">
-                      <span className="text-zinc-500">Комментарий: </span>
+                      <span className="text-zinc-500">{t.comment} </span>
                       {row.decisionNote}
                     </div>
                   ) : null}
@@ -294,7 +375,7 @@ export function VerificationRequestsPanel() {
                         onClick={() => openModal("verify", row)}
                         className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
                       >
-                        Принять
+                        {t.accept}
                       </button>
                       <button
                         type="button"
@@ -302,7 +383,7 @@ export function VerificationRequestsPanel() {
                         onClick={() => openModal("reject", row)}
                         className="rounded-lg bg-red-600/90 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
                       >
-                        Отклонить
+                        {t.reject}
                       </button>
                       <button
                         type="button"
@@ -310,19 +391,19 @@ export function VerificationRequestsPanel() {
                         onClick={() => openModal("contact", row)}
                         className="rounded-lg border border-sky-600/60 bg-sky-600/10 px-4 py-2.5 text-sm font-medium text-sky-200 hover:bg-sky-600/20 disabled:opacity-50"
                       >
-                        Связаться с заявителем
+                        {t.contact}
                       </button>
                       {mailto ? (
                         <a
                           href={mailto}
                           className="rounded-lg border border-zinc-600 px-4 py-2.5 text-center text-sm text-zinc-300 hover:bg-zinc-800"
                         >
-                          Открыть письмо…
+                          {t.openMail}
                         </a>
                       ) : null}
                     </>
                   ) : (
-                    <span className="text-xs text-zinc-600">Решение принято</span>
+                    <span className="text-xs text-zinc-600">{t.decided}</span>
                   )}
                 </div>
               </div>
@@ -341,38 +422,38 @@ export function VerificationRequestsPanel() {
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl">
             <h2 id="verification-modal-title" className="text-lg font-semibold text-white">
               {modal.action === "verify"
-                ? "Принять заявку"
+                ? t.modalAccept
                 : modal.action === "reject"
-                  ? "Отклонить заявку"
-                  : "Связаться с заявителем"}
+                  ? t.modalReject
+                  : t.modalContact}
             </h2>
             <p className="mt-2 text-sm text-zinc-400">
               {modal.action === "contact"
-                ? "Статус заявки станет «Нужна информация». Опишите, что уточнить у заявителя; при необходимости используйте «Открыть письмо…» на карточке."
+                ? t.hintContact
                 : modal.action === "verify"
-                  ? "Центр/магазин будет активирован, партнёру создадут вход (если в заявке указан email)."
-                  : "Заявка будет отклонена, объект останется неактивным."}
+                  ? t.hintAccept
+                  : t.hintReject}
             </p>
 
             <label className="mt-4 block text-sm font-medium text-zinc-300">
-              Комментарий для журнала аудита <span className="text-red-400">*</span>
+              {t.auditLabel} <span className="text-red-400">*</span>
               <textarea
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 rows={3}
                 className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-sky-600"
-                placeholder="Кратко: основание решения (обязательно, от 3 символов)"
+                placeholder={t.auditPlaceholder}
               />
             </label>
 
             <label className="mt-3 block text-sm font-medium text-zinc-300">
-              Заметка к заявке (необязательно)
+              {t.noteLabel}
               <textarea
                 value={decisionNote}
                 onChange={(e) => setDecisionNote(e.target.value)}
                 rows={2}
                 className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-sky-600"
-                placeholder="Видна в истории заявки"
+                placeholder={t.notePlaceholder}
               />
             </label>
 
@@ -387,7 +468,7 @@ export function VerificationRequestsPanel() {
                 disabled={busyId !== null}
                 className="rounded-lg border border-zinc-600 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
               >
-                Отмена
+                {t.cancel}
               </button>
               <button
                 type="button"
@@ -401,7 +482,7 @@ export function VerificationRequestsPanel() {
                       : "bg-sky-600 hover:bg-sky-500"
                 }`}
               >
-                {busyId ? "Сохранение…" : "Подтвердить"}
+                {busyId ? t.saving : t.confirm}
               </button>
             </div>
           </div>

@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { DiveCentersService } from './dive-centers.service';
+import { CenterGearService } from './center-gear.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AddDiveCenterInstructorDto } from './dto/add-dive-center-instructor.dto';
 import { PatchDiveCenterInstructorDto } from './dto/patch-dive-center-instructor.dto';
@@ -29,7 +30,10 @@ import {
 
 @Controller('v1/dive-centers')
 export class DiveCentersController {
-  constructor(private readonly diveCentersService: DiveCentersService) {
+  constructor(
+    private readonly diveCentersService: DiveCentersService,
+    private readonly centerGear: CenterGearService,
+  ) {
     console.log('✅ DiveCentersController initialized');
   }
 
@@ -136,14 +140,15 @@ export class DiveCentersController {
   async getInstructors(
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    try {
-      const instructors = await this.diveCentersService.getInstructors(id);
-      return instructors;
-    } catch (error) {
-      console.error('Error in getInstructors endpoint:', error);
-      // Return empty array instead of throwing to prevent breaking the UI
-      return [];
-    }
+    // Do not swallow failures as [] — clients treat empty as "no instructors".
+    return this.diveCentersService.getInstructors(id);
+  }
+
+  /** Public rental gear catalog for booking wizards (available items only). */
+  @Get(':id/rental-gear')
+  @HttpCode(HttpStatus.OK)
+  async getRentalGear(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.centerGear.listAvailableForBooking(id);
   }
 
   @Post(':id/instructors')

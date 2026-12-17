@@ -13,6 +13,7 @@ struct AdminDashboardView: View {
     @ObservedObject private var auth = AuthenticationService.shared
     @State private var selectedDate = Date()
     @State private var customizePresented = false
+    @State private var layoutError: String?
     /// When embedded inside an existing navigation stack (e.g. opened from Dive Center profile),
     /// avoid nesting another navigation container — it causes double chrome and confusing layouts.
     private let embedNavigationChrome: Bool
@@ -165,6 +166,36 @@ struct AdminDashboardView: View {
                                 .font(.headline)
                                 .padding(.horizontal)) {
                                 VStack(spacing: 16) {
+                                    HStack(spacing: 12) {
+                                        NavigationLink(destination: BookingManagementView()) {
+                                            Label(
+                                                localizationService.localizedString("bookings", table: "admin"),
+                                                systemImage: "list.clipboard"
+                                            )
+                                            .font(.subheadline.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 10)
+                                            .background(Color.divePrimary.opacity(0.12))
+                                            .foregroundColor(.divePrimary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        NavigationLink(destination: BookingCalendarView()) {
+                                            Label(
+                                                localizationService.localizedString("calendar", table: "admin"),
+                                                systemImage: "calendar"
+                                            )
+                                            .font(.subheadline.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 10)
+                                            .background(Color.divePrimary.opacity(0.12))
+                                            .foregroundColor(.divePrimary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal)
+
                                     CustomCalendarView(
                                         selectedDate: $selectedDate,
                                         bookings: []
@@ -340,11 +371,20 @@ struct AdminDashboardView: View {
                             )
                         )
                     }
+                    if let layoutError, !layoutError.isEmpty {
+                        Section {
+                            Text(layoutError)
+                                .foregroundColor(.red)
+                                .font(.subheadline)
+                        }
+                    }
                     Section {
                         Button(role: .destructive) {
                             Task {
-                                await resetAccountLayout()
-                                await MainActor.run { customizePresented = false }
+                                let ok = await resetAccountLayout()
+                                if ok {
+                                    await MainActor.run { customizePresented = false }
+                                }
                             }
                         } label: {
                             Text(localizationService.localizedString("dashboardResetLayout", table: "admin"))
@@ -358,6 +398,7 @@ struct AdminDashboardView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(localizationService.localizedString("done", table: "common")) {
+                            layoutError = nil
                             customizePresented = false
                         }
                     }
@@ -377,12 +418,20 @@ struct AdminDashboardView: View {
         }
     }
 
-    private func resetAccountLayout() async {
-        var merged = auth.currentUser?.diverProfile ?? DiverProfilePayload()
-        merged.adminDashboardLayout = .accountDefaults
+    @discardableResult
+    private func resetAccountLayout() async -> Bool {
+        layoutError = nil
+        var layoutOnly = DiverProfilePayload()
+        layoutOnly.adminDashboardLayout = .accountDefaults
+        layoutOnly.expectedAdminDashboardLayoutRev =
+            auth.currentUser?.diverProfile?.adminDashboardLayoutRev ?? 0
         do {
-            _ = try await auth.patchAuthenticatedProfile(AuthMePatchBody(diverProfile: merged))
-        } catch {}
+            _ = try await auth.patchAuthenticatedProfile(AuthMePatchBody(diverProfile: layoutOnly))
+            return true
+        } catch {
+            layoutError = NetworkError.userFacingMessage(error)
+            return false
+        }
     }
 
     private func moveIosBlocks(from: IndexSet, to: Int) async {
@@ -458,15 +507,21 @@ struct AdminDashboardView: View {
     }
 
     private func patchLayout(_ mutate: (inout AdminDashboardLayoutPayload) -> Void) async {
-        var merged = auth.currentUser?.diverProfile ?? DiverProfilePayload()
-        var layout = merged.adminDashboardLayout ?? AdminDashboardLayoutPayload()
+        layoutError = nil
+        // Layout-only patch — do not echo emergency / gear blobs (separate expected*Rev).
+        var layoutOnly = DiverProfilePayload()
+        let expectedRev = auth.currentUser?.diverProfile?.adminDashboardLayoutRev ?? 0
+        var layout = auth.currentUser?.diverProfile?.adminDashboardLayout ?? AdminDashboardLayoutPayload()
         mutate(&layout)
         Self.sanitize(&layout)
-        merged.adminDashboardLayout = layout
+        layoutOnly.adminDashboardLayout = layout
+        // Optimistic concurrency — server bumps adminDashboardLayoutRev; 409 → reload.
+        layoutOnly.expectedAdminDashboardLayoutRev = expectedRev
         do {
-            _ = try await auth.patchAuthenticatedProfile(AuthMePatchBody(diverProfile: merged))
+            _ = try await auth.patchAuthenticatedProfile(AuthMePatchBody(diverProfile: layoutOnly))
         } catch {
-            // Keep local UI; user can retry when online.
+            // Keep prior server layout; surface failure so toggles don't look saved.
+            layoutError = NetworkError.userFacingMessage(error)
         }
     }
 
@@ -542,10 +597,14 @@ struct TripRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(trip.country)
+                Text(trip.displayName)
                     .font(.headline)
                 if let region = trip.region, !region.isEmpty {
                     Text(region)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text(trip.country)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

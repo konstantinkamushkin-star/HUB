@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Air
@@ -52,18 +54,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Button
 import com.divehub.app.ui.components.IosBorderedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -75,9 +79,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
@@ -88,6 +94,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
+import com.divehub.app.localization.AppLocale
+import com.divehub.app.util.CountryDisplayNames
 import com.divehub.app.R
 import com.divehub.app.ui.navigation.InnerRoutes
 import com.divehub.app.data.ReviewsRepository
@@ -96,8 +104,14 @@ import com.divehub.app.data.remote.dto.ExploreItemKind
 import com.divehub.app.data.remote.dto.ReviewDto
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.data.remote.dto.profileCompletionFraction
-import com.divehub.app.data.remote.dto.needsProfileOnboarding
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
+import com.divehub.app.util.absoluteMediaUrl
+import com.divehub.app.util.formatDepthMeters
+import com.divehub.app.util.rememberMeasurementMetric
+import com.divehub.app.util.userFacingErrorMessage
 import com.divehub.app.ui.components.DiveHubLogoMark
+import com.divehub.app.ui.components.FullscreenImageViewer
 import com.divehub.app.ui.components.IosBlurSurface
 import com.divehub.app.ui.components.IosMapChromeLocateButton
 import com.divehub.app.ui.components.IosMapChromeZoomCluster
@@ -114,6 +128,7 @@ import com.divehub.app.ui.reviews.ReviewListRow
 import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.LocalDiveHubDarkTheme
 import com.divehub.app.ui.theme.exploreChromeColors
+import com.divehub.app.ui.theme.iosAccentLinkColor
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.ui.theme.iosGroupedCardColor
 import com.divehub.app.ui.theme.iosHairlineStrokeColor
@@ -162,7 +177,7 @@ internal fun openExploreSiteFromExplore(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
+fun ExploreRoute(graph: AppGraph, innerNav: NavController, onSignIn: () -> Unit) {
     val vm: ExploreViewModel = viewModel(factory = ExploreViewModel.factory(graph))
     val state by vm.state.collectAsState()
     var mapActions by remember { mutableStateOf<ExploreMapActions?>(null) }
@@ -170,6 +185,7 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
     var showFilterSheet by remember { mutableStateOf(false) }
     var mapFocusLatLngZoom by remember { mutableStateOf<Triple<Double, Double, Double>?>(null) }
     var contributionMode by remember { mutableStateOf<DiveSiteContributionMode?>(null) }
+    var addToTripTarget by remember { mutableStateOf<AddToGroupTripTarget?>(null) }
     val loggedIn by produceState(initialValue = false) {
         graph.tokenStore.accessToken.collect { value = !it.isNullOrBlank() }
     }
@@ -181,6 +197,7 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
         }
     }
     val context = LocalContext.current
+    val measurementMetric = rememberMeasurementMetric(graph)
     var bannerHiddenUntil by remember { mutableStateOf(0L) }
     LaunchedEffect(currentUser?.id) {
         val uid = currentUser?.id ?: return@LaunchedEffect
@@ -237,7 +254,7 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
 
     val showProfileBanner = remember(currentUser, bannerHiddenUntil, loggedIn) {
         val u = currentUser ?: return@remember false
-        if (!loggedIn || u.needsProfileOnboarding()) return@remember false
+        if (!loggedIn) return@remember false
         if (System.currentTimeMillis() < bannerHiddenUntil) return@remember false
         u.profileCompletionFraction() < 0.7
     }
@@ -260,11 +277,7 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
                     .apply()
             },
             onEditProfile = { innerNav.navigate(InnerRoutes.EditProfile) },
-            onFilterTap = if (state.selectedCategory != ExploreCategory.SHOPS) {
-                { showFilterSheet = true }
-            } else {
-                null
-            },
+            onFilterTap = { showFilterSheet = true },
             onSuggestNewSite = if (loggedIn) {
                 { contributionMode = DiveSiteContributionMode.NewSite }
             } else {
@@ -272,7 +285,6 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
             },
             activeFilterCount = state.activeFilterCount(),
             selectedSort = state.selectedSort,
-            showDistanceSort = userGeo != null,
             onSortSelect = vm::setSort,
             category = state.selectedCategory,
             viewMode = state.viewMode,
@@ -290,15 +302,15 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
         if (state.viewMode == ExploreViewMode.MAP) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 ExploreMapOsm(
-                    sites = state.filteredSites,
+                    sites = state.filteredSites.filter {
+                        kotlin.math.abs(it.latitude) > 0.0001 || kotlin.math.abs(it.longitude) > 0.0001
+                    },
                     onSiteTap = { openExploreSiteFromExplore(it, graph, innerNav) },
                     onActionsReady = { mapActions = it },
                     showUserLocation = hasLocationPermission(context),
                     userLatLng = userGeo ?: liveUserLatLng,
                     onViewportSettled = { north, south, east, west ->
-                        if (state.selectedCategory == ExploreCategory.DIVE_SITES) {
-                            vm.loadMapSites(north, south, east, west)
-                        }
+                        vm.loadMapSites(north, south, east, west)
                     },
                 )
                 MapControls(
@@ -351,12 +363,16 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
                         hasActiveFilters = state.hasActiveFilters(),
                         onResetFilters = vm::clearFilters,
                         userLatLng = userGeo,
+                        measurementMetric = measurementMetric,
                         onTap = { openExploreSiteFromExplore(it, graph, innerNav) },
                         onAddToTrip = if (loggedIn) {
-                            { innerNav.navigate(InnerRoutes.TripCreate) }
+                            { site -> site.toAddToGroupTripTarget()?.let { addToTripTarget = it } }
                         } else {
                             null
                         },
+                        hasMore = state.hasMore,
+                        loadingMore = state.loadingMore,
+                        onLoadMore = vm::loadMore,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -371,23 +387,41 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
             selectedDiveType = state.selectedDiveType,
             selectedDifficulty = state.selectedDifficulty,
             filterCountry = state.filterCountry,
+            filterRegion = state.filterRegion,
             minRating = state.minRating,
             minDepth = state.minDepth,
             maxDepth = state.maxDepth,
             certificationAgency = state.certificationAgency,
             shopTypeFilter = state.shopTypeFilter,
             serviceOnly = state.serviceOnly,
+            shopCountries = state.shopCountries,
+            catalogCountries = state.catalogCountries,
+            catalogCountriesError = state.catalogCountriesError,
+            catalogSiteTypes = state.catalogSiteTypes,
+            catalogSiteTypesError = state.catalogSiteTypesError,
+            shopRegions = state.shopRegions,
+            catalogShopRegionsError = state.catalogShopRegionsError,
             onSelectDiveType = vm::setDiveTypeFilter,
             onSelectDifficulty = vm::setDifficultyFilter,
             onFilterCountry = vm::setFilterCountry,
+            onFilterRegion = vm::setFilterRegion,
             onMinRating = vm::setMinRating,
             onMinDepth = vm::setMinDepth,
             onMaxDepth = vm::setMaxDepth,
             onCertificationAgency = vm::setCertificationAgency,
-            onShopTypeFilter = vm::setShopTypeFilter,
+            onShopType = vm::setShopTypeFilter,
             onServiceOnly = vm::setServiceOnly,
             onResetAll = vm::clearFilters,
             onClose = { showFilterSheet = false },
+        )
+    }
+
+    addToTripTarget?.let { target ->
+        AddToGroupTripSheet(
+            graph = graph,
+            target = target,
+            onDismiss = { addToTripTarget = null },
+            onDone = { addToTripTarget = null },
         )
     }
 
@@ -397,6 +431,7 @@ fun ExploreRoute(graph: AppGraph, innerNav: NavController) {
                 mode = contributionMode!!,
                 graph = graph,
                 onDismiss = { contributionMode = null },
+                onSignIn = onSignIn,
             )
         }
     }
@@ -412,7 +447,6 @@ private fun ExploreMapTopChrome(
     onSuggestNewSite: (() -> Unit)?,
     activeFilterCount: Int,
     selectedSort: ExploreSort,
-    showDistanceSort: Boolean,
     onSortSelect: (ExploreSort) -> Unit,
     category: ExploreCategory,
     viewMode: ExploreViewMode,
@@ -447,7 +481,6 @@ private fun ExploreMapTopChrome(
             ExploreToolbarCapsule(
                 activeFilterCount = activeFilterCount,
                 selectedSort = selectedSort,
-                showDistanceSort = showDistanceSort,
                 onSortSelect = onSortSelect,
                 onFilterTap = onFilterTap,
                 onSuggestNewSite = onSuggestNewSite,
@@ -487,7 +520,6 @@ private fun ExploreTopChrome(
     onSuggestNewSite: (() -> Unit)?,
     activeFilterCount: Int,
     selectedSort: ExploreSort,
-    showDistanceSort: Boolean,
     onSortSelect: (ExploreSort) -> Unit,
     category: ExploreCategory,
     viewMode: ExploreViewMode,
@@ -516,7 +548,6 @@ private fun ExploreTopChrome(
     ExploreHeader(
         activeFilterCount = activeFilterCount,
         selectedSort = selectedSort,
-        showDistanceSort = showDistanceSort,
         onSortSelect = onSortSelect,
         onFilterTap = onFilterTap,
         onSuggestNewSite = onSuggestNewSite,
@@ -608,7 +639,6 @@ private fun CompleteProfileBanner(
 private fun ExploreHeader(
     activeFilterCount: Int,
     selectedSort: ExploreSort,
-    showDistanceSort: Boolean,
     onSortSelect: (ExploreSort) -> Unit,
     onFilterTap: (() -> Unit)?,
     onSuggestNewSite: (() -> Unit)? = null,
@@ -635,7 +665,6 @@ private fun ExploreHeader(
         ExploreToolbarCapsule(
             activeFilterCount = activeFilterCount,
             selectedSort = selectedSort,
-            showDistanceSort = showDistanceSort,
             onSortSelect = onSortSelect,
             onFilterTap = onFilterTap,
             onSuggestNewSite = onSuggestNewSite,
@@ -647,7 +676,6 @@ private fun ExploreHeader(
 private fun ExploreToolbarCapsule(
     activeFilterCount: Int,
     selectedSort: ExploreSort,
-    showDistanceSort: Boolean,
     onSortSelect: (ExploreSort) -> Unit,
     onFilterTap: (() -> Unit)?,
     onSuggestNewSite: (() -> Unit)?,
@@ -684,7 +712,6 @@ private fun ExploreToolbarCapsule(
                 expanded = sortMenuExpanded,
                 onDismiss = { sortMenuExpanded = false },
                 selectedSort = selectedSort,
-                showDistance = showDistanceSort,
                 onSelect = {
                     onSortSelect(it)
                     sortMenuExpanded = false
@@ -725,18 +752,14 @@ private fun ExploreSortDropdownMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     selectedSort: ExploreSort,
-    showDistance: Boolean,
     onSelect: (ExploreSort) -> Unit,
 ) {
-    val options = buildList {
-        add(ExploreSort.RELEVANCE to stringResource(R.string.explore_sort_relevance))
-        if (showDistance) {
-            add(ExploreSort.DISTANCE to stringResource(R.string.explore_sort_distance))
-        }
-        add(ExploreSort.RATING_DESC to stringResource(R.string.explore_sort_top_rated))
-        add(ExploreSort.DEPTH_ASC to stringResource(R.string.explore_sort_shallow_first))
-        add(ExploreSort.NAME_ASC to stringResource(R.string.explore_sort_name_az))
-    }
+    val options = listOf(
+        ExploreSort.DISTANCE to stringResource(R.string.explore_sort_distance),
+        ExploreSort.RATING to stringResource(R.string.explore_sort_top_rated),
+        ExploreSort.NAME to stringResource(R.string.explore_sort_name_az),
+        ExploreSort.REVIEWS to stringResource(R.string.explore_sort_reviews),
+    )
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         options.forEach { (sort, label) ->
             DropdownMenuItem(
@@ -886,69 +909,88 @@ private fun FilterSheet(
     selectedDiveType: String?,
     selectedDifficulty: String?,
     filterCountry: String?,
+    filterRegion: String?,
     minRating: Double?,
     minDepth: Double?,
     maxDepth: Double?,
     certificationAgency: String?,
     shopTypeFilter: String?,
     serviceOnly: Boolean,
+    shopCountries: List<String>,
+    catalogCountries: List<String>,
+    catalogCountriesError: String? = null,
+    catalogSiteTypes: List<String>,
+    catalogSiteTypesError: String? = null,
+    shopRegions: List<String>,
+    catalogShopRegionsError: String? = null,
     onSelectDiveType: (String?) -> Unit,
     onSelectDifficulty: (String?) -> Unit,
     onFilterCountry: (String?) -> Unit,
+    onFilterRegion: (String?) -> Unit,
     onMinRating: (Double?) -> Unit,
     onMinDepth: (Double?) -> Unit,
     onMaxDepth: (Double?) -> Unit,
     onCertificationAgency: (String?) -> Unit,
-    onShopTypeFilter: (String?) -> Unit,
+    onShopType: (String?) -> Unit,
     onServiceOnly: (Boolean) -> Unit,
     onResetAll: () -> Unit,
     onClose: () -> Unit,
 ) {
     val scrollState = rememberScrollState()
-    val countries = remember(allSites) {
-        allSites.map { it.country }.filter { it.isNotBlank() }.distinct().sorted()
+    val countries = remember(category, allSites, shopCountries, catalogCountries) {
+        val fromCatalog = when (category) {
+            ExploreCategory.SHOPS -> shopCountries
+            ExploreCategory.DIVE_SITES -> catalogCountries
+            else -> catalogCountries
+        }
+        when {
+            fromCatalog.isNotEmpty() -> fromCatalog
+            category == ExploreCategory.DIVE_SITES -> emptyList()
+            else -> allSites.map { it.country }.filter { it.isNotBlank() }.distinct().sorted()
+        }
+    }
+    val shopRegionOptions = remember(category, allSites, filterCountry, shopRegions) {
+        if (category != ExploreCategory.SHOPS || filterCountry.isNullOrBlank()) {
+            emptyList()
+        } else if (shopRegions.isNotEmpty()) {
+            shopRegions
+        } else {
+            allSites
+                .filter { it.country.equals(filterCountry, ignoreCase = true) }
+                .map { it.region }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
     }
     val trainingSystems = remember(allSites, category) {
         if (category != ExploreCategory.DIVE_CENTERS) {
             emptyList()
         } else {
             val fromData = allSites
-                .mapNotNull { it.certificationAgency?.trim()?.takeIf { a -> a.isNotEmpty() } }
-                .flatMap { raw ->
-                    raw.split(',', ';', '/', '|', ' ')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                }
+                .mapNotNull { it.certificationAgency }
+                .flatMap { ExploreFilterKeys.trainingSystemTokens(it) }
+            (fromData + ExploreFilterKeys.KNOWN_TRAINING_SYSTEMS)
                 .distinctBy { it.lowercase() }
                 .sorted()
-            fromData.ifEmpty {
-                listOf(
-                    ExploreFilterKeys.CENTER_PADI,
-                    ExploreFilterKeys.CENTER_SSI,
-                    ExploreFilterKeys.CENTER_CMAS,
-                    "NAUI",
-                    "NDL",
-                    "ISO",
-                )
-            }
         }
     }
-    val typeOptions = listOf(
-        ExploreFilterKeys.TYPE_REEF to R.string.explore_reef,
-        ExploreFilterKeys.TYPE_WRECK to R.string.explore_wreck,
-        ExploreFilterKeys.TYPE_CAVE to R.string.explore_cave,
-    )
+    val typeOptions = remember(catalogSiteTypes, allSites) {
+        val fromApi = catalogSiteTypes.mapNotNull { raw ->
+            ExploreFilterKeys.CANONICAL_SITE_TYPES.firstOrNull { it.equals(raw, ignoreCase = true) }
+        }
+        val fromLoaded = allSites.map { it.diveType.trim().lowercase() }.mapNotNull { raw ->
+            ExploreFilterKeys.CANONICAL_SITE_TYPES.firstOrNull { it == raw }
+        }
+        (fromApi.ifEmpty { fromLoaded }.ifEmpty { ExploreFilterKeys.CANONICAL_SITE_TYPES })
+            .distinct()
+            .sorted()
+    }
     val levelOptions = listOf(
         ExploreFilterKeys.DIFF_BEGINNER to R.string.explore_beginner,
         ExploreFilterKeys.DIFF_INTERMEDIATE to R.string.explore_intermediate,
         ExploreFilterKeys.DIFF_ADVANCED to R.string.explore_advanced,
         ExploreFilterKeys.DIFF_EXPERT to R.string.explore_expert,
-    )
-    val shopTypeOptions = listOf(
-        ExploreFilterKeys.SHOP_GEAR to R.string.explore_filter_gear,
-        ExploreFilterKeys.SHOP_RENTAL to R.string.explore_filter_rental,
-        ExploreFilterKeys.SHOP_SERVICE to R.string.explore_filter_service_chip,
-        ExploreFilterKeys.SHOP_STORE to R.string.explore_filter_store,
     )
     var minRatingText by remember(minRating) { mutableStateOf(minRating?.let { formatFilterNumber(it) }.orEmpty()) }
     var minDepthText by remember(minDepth) { mutableStateOf(minDepth?.let { formatFilterNumber(it) }.orEmpty()) }
@@ -958,7 +1000,7 @@ private fun FilterSheet(
         onDismiss = onClose,
         cancelLabel = stringResource(R.string.map_filter_reset),
         onCancel = onResetAll,
-        doneLabel = stringResource(R.string.common_done),
+        doneLabel = stringResource(R.string.explore_filter_apply),
         onDone = onClose,
     ) {
         Column(
@@ -969,129 +1011,166 @@ private fun FilterSheet(
         ) {
         when (category) {
             ExploreCategory.DIVE_SITES -> {
-                Text(
-                    stringResource(R.string.explore_filter_place_type_section),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
+                FilterMenuDropdown(
+                    title = stringResource(R.string.explore_filter_place_type_section),
+                    selectedValue = selectedDiveType,
+                    options = typeOptions.map { FilterMenuOption(it, exploreDiveTypeLabel(it)) },
+                    onSelect = onSelectDiveType,
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                ) {
-                    IosCapsuleChip(
-                        text = stringResource(R.string.explore_all_types),
-                        selected = selectedDiveType == null,
-                        onClick = { onSelectDiveType(null) },
+                catalogSiteTypesError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
-                    typeOptions.forEach { (key, labelRes) ->
-                        IosCapsuleChip(
-                            text = stringResource(labelRes),
-                            selected = selectedDiveType == key,
-                            onClick = { onSelectDiveType(if (selectedDiveType == key) null else key) },
-                        )
-                    }
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    stringResource(R.string.explore_filter_difficulty_section),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
+                Spacer(Modifier.height(16.dp))
+                FilterMenuDropdown(
+                    title = stringResource(R.string.explore_filter_difficulty_section),
+                    selectedValue = selectedDifficulty,
+                    options = levelOptions.map { FilterMenuOption(it.first, stringResource(it.second)) },
+                    onSelect = onSelectDifficulty,
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                ) {
-                    IosCapsuleChip(
-                        text = stringResource(R.string.explore_all_levels),
-                        selected = selectedDifficulty == null,
-                        onClick = { onSelectDifficulty(null) },
+                Spacer(Modifier.height(16.dp))
+                FilterCountryDropdown(countries, filterCountry, onFilterCountry)
+                catalogCountriesError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
-                    levelOptions.forEach { (key, labelRes) ->
-                        IosCapsuleChip(
-                            text = stringResource(labelRes),
-                            selected = selectedDifficulty == key,
-                            onClick = { onSelectDifficulty(if (selectedDifficulty == key) null else key) },
-                        )
-                    }
                 }
-                Spacer(Modifier.height(12.dp))
-                FilterCountrySection(countries, filterCountry, onFilterCountry)
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 Text(
                     stringResource(R.string.explore_filter_depth_section),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp,
+                    color = iosLabelPrimaryColor(),
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    FilterIosTextField(
                         value = minDepthText,
                         onValueChange = { text ->
                             minDepthText = text
                             onMinDepth(parseFilterDouble(text))
                         },
-                        label = { Text(stringResource(R.string.explore_filter_min_depth)) },
-                        singleLine = true,
+                        placeholder = stringResource(R.string.explore_filter_min_depth),
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedTextField(
+                    FilterIosTextField(
                         value = maxDepthText,
                         onValueChange = { text ->
                             maxDepthText = text
                             onMaxDepth(parseFilterDouble(text))
                         },
-                        label = { Text(stringResource(R.string.explore_filter_max_depth)) },
-                        placeholder = { Text(stringResource(R.string.explore_filter_infinity)) },
-                        singleLine = true,
+                        placeholder = stringResource(R.string.explore_filter_max_depth),
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 FilterMinRatingField(minRatingText) { text ->
                     minRatingText = text
                     onMinRating(parseFilterDouble(text))
                 }
             }
             ExploreCategory.DIVE_CENTERS -> {
-                FilterCountrySection(countries, filterCountry, onFilterCountry)
-                Spacer(Modifier.height(12.dp))
+                FilterCountryDropdown(countries, filterCountry, onFilterCountry)
+                catalogCountriesError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
                 FilterMinRatingField(minRatingText) { text ->
                     minRatingText = text
                     onMinRating(parseFilterDouble(text))
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    stringResource(R.string.partner_courses_training_systems),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
+                Spacer(Modifier.height(16.dp))
+                FilterMenuDropdown(
+                    title = stringResource(R.string.partner_courses_training_systems),
+                    selectedValue = certificationAgency,
+                    options = trainingSystems.map { FilterMenuOption(it, it) },
+                    onSelect = onCertificationAgency,
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                ) {
-                    IosCapsuleChip(
-                        text = stringResource(R.string.explore_filter_all),
-                        selected = certificationAgency == null,
-                        onClick = { onCertificationAgency(null) },
+            }
+            ExploreCategory.SHOPS -> {
+                FilterCountryDropdown(countries, filterCountry, onFilterCountry)
+                catalogCountriesError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
-                    trainingSystems.forEach { agency ->
-                        IosCapsuleChip(
-                            text = agency,
-                            selected = certificationAgency.equals(agency, ignoreCase = true),
-                            onClick = {
-                                onCertificationAgency(
-                                    if (certificationAgency.equals(agency, ignoreCase = true)) null else agency,
-                                )
-                            },
+                }
+                if (!filterCountry.isNullOrBlank()) {
+                    Spacer(Modifier.height(16.dp))
+                    FilterMenuDropdown(
+                        title = stringResource(R.string.explore_filter_region),
+                        selectedValue = filterRegion,
+                        options = shopRegionOptions.map { FilterMenuOption(it, it) },
+                        onSelect = onFilterRegion,
+                    )
+                    catalogShopRegionsError?.takeIf { it.isNotBlank() }?.let { err ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
                         )
                     }
                 }
-            }
-            ExploreCategory.SHOPS -> {
-                // Shop filters temporarily disabled.
+                Spacer(Modifier.height(16.dp))
+                FilterMenuDropdown(
+                    title = stringResource(R.string.explore_filter_type),
+                    selectedValue = shopTypeFilter,
+                    options = listOf(
+                        FilterMenuOption("offline", stringResource(R.string.explore_shop_type_offline)),
+                        FilterMenuOption("online", stringResource(R.string.explore_shop_type_online)),
+                    ),
+                    onSelect = onShopType,
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    stringResource(R.string.explore_filter_services_section),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp,
+                    color = iosLabelPrimaryColor(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.explore_filter_service),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = iosLabelPrimaryColor(),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
+                    androidx.compose.material3.Switch(
+                        checked = serviceOnly,
+                        onCheckedChange = onServiceOnly,
+                        colors = androidx.compose.material3.SwitchDefaults.colors(
+                            checkedTrackColor = Color(0xFF34C759),
+                            checkedThumbColor = Color.White,
+                            uncheckedTrackColor = iosSegmentTrackColor(),
+                            uncheckedThumbColor = Color.White,
+                            uncheckedBorderColor = Color.Transparent,
+                        ),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -1100,38 +1179,121 @@ private fun FilterSheet(
 }
 
 @Composable
-private fun FilterCountrySection(
+private fun FilterCountryDropdown(
     countries: List<String>,
     filterCountry: String?,
     onFilterCountry: (String?) -> Unit,
 ) {
+    val locale = AppLocale.locale()
+    val sortedCountries = remember(countries, locale) {
+        countries.sortedBy { CountryDisplayNames.localized(it, locale) }
+    }
+    FilterMenuDropdown(
+        title = stringResource(R.string.explore_filter_country),
+        selectedValue = filterCountry,
+        options = sortedCountries.map { FilterMenuOption(it, CountryDisplayNames.localized(it, locale)) },
+        onSelect = onFilterCountry,
+    )
+}
+
+private data class FilterMenuOption(
+    val value: String?,
+    val label: String,
+)
+
+@Composable
+private fun FilterMenuDropdown(
+    title: String,
+    selectedValue: String?,
+    options: List<FilterMenuOption>,
+    onSelect: (String?) -> Unit,
+) {
+    val allLabel = stringResource(R.string.explore_filter_all)
+    val items = remember(options, allLabel) {
+        listOf(FilterMenuOption(null, allLabel)) + options
+    }
+    val selectedLabel = items.firstOrNull { option ->
+        when {
+            option.value == null -> selectedValue == null
+            else -> option.value.equals(selectedValue, ignoreCase = true)
+        }
+    }?.label ?: allLabel
+    var expanded by remember { mutableStateOf(false) }
+
     Text(
-        stringResource(R.string.explore_filter_country),
+        title,
         style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        color = iosLabelPrimaryColor(),
     )
     Spacer(Modifier.height(8.dp))
-    if (countries.isEmpty()) {
+    if (options.isEmpty()) {
         Text(
             stringResource(R.string.explore_filter_no_options),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    } else {
+        return
+    }
+    Box(Modifier.fillMaxWidth()) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, iosHairlineStrokeColor(0.35f), RoundedCornerShape(10.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            IosCapsuleChip(
-                text = stringResource(R.string.explore_filter_all),
-                selected = filterCountry == null,
-                onClick = { onFilterCountry(null) },
+            Text(
+                selectedLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                color = iosLabelPrimaryColor(),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            countries.forEach { country ->
-                IosCapsuleChip(
-                    text = country,
-                    selected = filterCountry == country,
-                    onClick = { onFilterCountry(if (filterCountry == country) null else country) },
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = iosSecondaryMutedTextColor(),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 360.dp),
+        ) {
+            items.forEach { option ->
+                val isSelected = when {
+                    option.value == null -> selectedValue == null
+                    else -> option.value.equals(selectedValue, ignoreCase = true)
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            option.label,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
+                    onClick = {
+                        onSelect(option.value)
+                        expanded = false
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = IosDesign.Explore.filterActiveFill,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -1146,15 +1308,49 @@ private fun FilterMinRatingField(
     Text(
         stringResource(R.string.explore_filter_rating_section),
         style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        color = iosLabelPrimaryColor(),
     )
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
+    FilterIosTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(stringResource(R.string.explore_filter_min_rating)) },
-        singleLine = true,
+        placeholder = stringResource(R.string.explore_filter_min_rating),
         modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun FilterIosTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .border(1.dp, iosHairlineStrokeColor(0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = iosLabelPrimaryColor()),
+        cursorBrush = SolidColor(iosAccentLinkColor()),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth()) {
+                if (value.isEmpty()) {
+                    Text(
+                        placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = iosSecondaryMutedTextColor(),
+                    )
+                }
+                inner()
+            }
+        },
     )
 }
 
@@ -1453,8 +1649,12 @@ private fun ExploreList(
     hasActiveFilters: Boolean,
     onResetFilters: () -> Unit,
     userLatLng: Pair<Double, Double>?,
+    measurementMetric: Boolean,
     onTap: (ExploreDiveSite) -> Unit,
     onAddToTrip: ((ExploreDiveSite) -> Unit)? = null,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (sites.isEmpty()) {
@@ -1477,15 +1677,33 @@ private fun ExploreList(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(sites, key = { it.id }) { site ->
+        itemsIndexed(sites, key = { _, site -> site.id }) { index, site ->
             SiteCard(
                 site = site,
                 userLatLng = userLatLng,
+                measurementMetric = measurementMetric,
                 onTap = { onTap(site) },
                 onAddToTrip = onAddToTrip?.takeIf { site.kind == ExploreItemKind.DIVE_SITE }?.let { cb ->
                     { cb(site) }
                 },
             )
+            if (hasMore && index >= sites.lastIndex - 2) {
+                LaunchedEffect(sites.size, hasMore, loadingMore) {
+                    if (hasMore && !loadingMore) onLoadMore()
+                }
+            }
+        }
+        if (loadingMore) {
+            item {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
         }
     }
 }
@@ -1494,11 +1712,17 @@ private fun ExploreList(
 private fun exploreDiveTypeLabel(typeKey: String): String = when (typeKey.lowercase()) {
     ExploreFilterKeys.TYPE_REEF -> stringResource(R.string.explore_reef)
     ExploreFilterKeys.TYPE_WRECK -> stringResource(R.string.explore_wreck)
+    ExploreFilterKeys.TYPE_WALL -> stringResource(R.string.explore_wall)
     ExploreFilterKeys.TYPE_CAVE -> stringResource(R.string.explore_cave)
+    ExploreFilterKeys.TYPE_DRIFT -> stringResource(R.string.explore_drift)
+    ExploreFilterKeys.TYPE_SHORE -> stringResource(R.string.explore_shore)
+    ExploreFilterKeys.TYPE_BOAT -> stringResource(R.string.explore_boat)
+    ExploreFilterKeys.TYPE_OTHER -> stringResource(R.string.explore_other)
     "dive_center" -> stringResource(R.string.explore_filter_dive_center)
     ExploreFilterKeys.SHOP_GEAR -> stringResource(R.string.explore_filter_gear)
     ExploreFilterKeys.SHOP_RENTAL -> stringResource(R.string.explore_filter_rental)
-    "online", "offline" -> typeKey.replaceFirstChar { it.uppercase() }
+    "online" -> stringResource(R.string.explore_shop_type_online)
+    "offline" -> stringResource(R.string.explore_shop_type_offline)
     else -> typeKey.replaceFirstChar { it.uppercase() }
 }
 
@@ -1519,6 +1743,7 @@ private fun exploreDifficultyLabel(difficultyKey: String): String = when (diffic
 private fun SiteCard(
     site: ExploreDiveSite,
     userLatLng: Pair<Double, Double>?,
+    measurementMetric: Boolean,
     onTap: () -> Unit,
     onAddToTrip: (() -> Unit)? = null,
 ) {
@@ -1558,7 +1783,7 @@ private fun SiteCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                SiteCardSubtitle(site)
+                SiteCardSubtitle(site, measurementMetric)
             }
             Column(
                 horizontalAlignment = Alignment.End,
@@ -1672,7 +1897,7 @@ private fun SiteCard(
 }
 
 @Composable
-private fun SiteCardSubtitle(site: ExploreDiveSite) {
+private fun SiteCardSubtitle(site: ExploreDiveSite, measurementMetric: Boolean) {
     val secondary = iosSecondaryMutedTextColor()
     when (site.kind) {
         ExploreItemKind.DIVE_CENTER -> {
@@ -1740,7 +1965,7 @@ private fun SiteCardSubtitle(site: ExploreDiveSite) {
                             modifier = Modifier.size(12.dp),
                         )
                         Text(
-                            "${site.depthMax.toInt()}m",
+                            formatDepthMeters(site.depthMax, measurementMetric),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = secondary,
                         )
@@ -1841,11 +2066,13 @@ internal fun ExploreDiveSiteDetailContent(
     onBusinessChat: (() -> Unit)? = null,
     /** When true, map/report live in the nav bar (iOS DiveSiteDetailView). */
     chromeInNavBar: Boolean = false,
+    onSignIn: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var reviews by remember { mutableStateOf<List<ReviewDto>>(emptyList()) }
     var reviewsLoading by remember { mutableStateOf(true) }
+    var reviewsError by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(false) }
     var currentUserId by remember { mutableStateOf<String?>(null) }
     var showReviewDialog by remember { mutableStateOf(false) }
@@ -1857,14 +2084,36 @@ internal fun ExploreDiveSiteDetailContent(
             runCatching { graph.gson.fromJson(raw, UserDto::class.java).id }.getOrNull()
         }
         reviewsLoading = true
+        reviewsError = null
         // iOS ReviewsSection loads for everyone; add button stays auth-gated.
-        reviews = runCatching {
+        runCatching {
             ReviewsRepository(graph).listReviews(site.kind.toApiReviewType(), site.id)
-        }.getOrElse { emptyList() }
+        }.onSuccess {
+            reviews = it
+            reviewsError = null
+        }.onFailure { e ->
+            reviews = emptyList()
+            reviewsError = context.userFacingErrorMessage(e)
+        }
         reviewsLoading = false
     }
 
     val divePrimary = Color(0xFF0080CC)
+    val measurementMetric = rememberMeasurementMetric(graph)
+    val imageApiRoot by produceState(initialValue = "") {
+        value = graph.tokenStore.getRootBaseUrl()
+    }
+    var fullscreenUrls by remember { mutableStateOf<List<String>?>(null) }
+    var fullscreenStartIndex by remember { mutableIntStateOf(0) }
+
+    fullscreenUrls?.let { urls ->
+        FullscreenImageViewer(
+            urls = urls,
+            startIndex = fullscreenStartIndex,
+            onDismiss = { fullscreenUrls = null },
+        )
+    }
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -1872,6 +2121,35 @@ internal fun ExploreDiveSiteDetailContent(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (site.kind == ExploreItemKind.DIVE_SITE && site.photos.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+            ) {
+                items(site.photos.indices.toList(), key = { site.photos[it] }) { index ->
+                    val raw = site.photos[index]
+                    val model = absoluteMediaUrl(imageApiRoot, raw).ifBlank { raw }
+                    AsyncImage(
+                        model = model,
+                        contentDescription = site.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(300.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFE5E5EA))
+                            .clickable {
+                                val models = site.photos.map { absoluteMediaUrl(imageApiRoot, it).ifBlank { it } }
+                                fullscreenStartIndex = index
+                                fullscreenUrls = models
+                            },
+                    )
+                }
+            }
+        }
+
         if (site.kind != ExploreItemKind.DIVE_SITE) {
             if (!chromeInNavBar) {
                 Row(
@@ -1981,13 +2259,13 @@ internal fun ExploreDiveSiteDetailContent(
                 DiveSiteInfoRow(
                     icon = Icons.Outlined.Speed,
                     label = stringResource(R.string.explore_max_depth),
-                    value = "${site.depthMax.toInt()}m",
+                    value = formatDepthMeters(site.depthMax, measurementMetric),
                     iconTint = divePrimary,
                 )
                 DiveSiteInfoRow(
                     icon = Icons.Outlined.BarChart,
                     label = stringResource(R.string.explore_avg_depth),
-                    value = "${site.depthAvg.toInt()}m",
+                    value = formatDepthMeters(site.depthAvg, measurementMetric),
                     iconTint = divePrimary,
                 )
                 DiveSiteInfoRow(
@@ -2010,6 +2288,33 @@ internal fun ExploreDiveSiteDetailContent(
                         site.description,
                         fontSize = 17.sp,
                         color = iosLabelPrimaryColor(),
+                    )
+                }
+            }
+
+            val diveMap = site.diveMapUrl?.trim().orEmpty()
+            if (diveMap.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.dive_site_map),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iosLabelPrimaryColor(),
+                    )
+                    val model = absoluteMediaUrl(imageApiRoot, diveMap).ifBlank { diveMap }
+                    AsyncImage(
+                        model = model,
+                        contentDescription = stringResource(R.string.dive_site_map),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFE5E5EA))
+                            .clickable {
+                                fullscreenStartIndex = 0
+                                fullscreenUrls = listOf(model)
+                            },
                     )
                 }
             }
@@ -2071,6 +2376,11 @@ internal fun ExploreDiveSiteDetailContent(
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.chat_loading), style = MaterialTheme.typography.bodySmall)
             }
+            reviewsError != null -> Text(
+                reviewsError!!,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 15.sp,
+            )
             reviews.isEmpty() -> Text(
                 stringResource(R.string.explore_no_reviews_yet),
                 color = iosSecondaryMutedTextColor(),
@@ -2106,13 +2416,19 @@ internal fun ExploreDiveSiteDetailContent(
             graph = graph,
             existing = myReview,
             onDismiss = { showReviewDialog = false },
+            onSignIn = onSignIn,
             onSuccess = {
                 val editingMine = myReview != null
                 showReviewDialog = false
                 scope.launch {
-                    reviews = runCatching {
+                    runCatching {
                         ReviewsRepository(graph).listReviews(site.kind.toApiReviewType(), site.id)
-                    }.getOrElse { emptyList() }
+                    }.onSuccess {
+                        reviews = it
+                        reviewsError = null
+                    }.onFailure { e ->
+                        reviewsError = context.userFacingErrorMessage(e)
+                    }
                     val stillMine = reviews.any { it.userId == currentUserId }
                     Toast.makeText(
                         context,

@@ -11,6 +11,9 @@ class TripsRepository(private val graph: AppGraph) {
         )
     }
 
+    suspend fun listMyBookedTrips(): List<TripListItemDto> =
+        graph.tripsApi().listMyBookedTrips()
+
     suspend fun getTrip(id: String): TripListItemDto {
         return graph.tripsApi().getTrip(id)
     }

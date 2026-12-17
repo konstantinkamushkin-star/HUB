@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Headers, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/rbac/permissions.guard';
 import { RequirePermissions } from '../auth/rbac/permissions.decorator';
@@ -28,6 +29,8 @@ export class AdminNotificationsController {
   @RequirePermissions(Permission.MANAGE_SETTINGS)
   @DangerousAction('notification-campaign-create')
   @UseGuards(DangerousActionGuard)
+  /** Defense-in-depth vs burst create; service also enforces rolling-hour caps. */
+  @Throttle({ default: { limit: 6, ttl: 60_000 } })
   createCampaign(
     @Body() dto: CreateNotificationCampaignDto,
     @Req() req: any,

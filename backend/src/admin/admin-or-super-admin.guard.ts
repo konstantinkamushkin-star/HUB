@@ -10,11 +10,16 @@ import { AdminRole } from '../auth/rbac/admin-roles';
 export class AdminOrSuperAdminGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<{
-      user?: { role?: string };
+      user?: { role?: string; adminTotpEnabled?: boolean };
     }>();
     const role = request.user?.role;
     if (role !== AdminRole.SUPER_ADMIN && role !== AdminRole.ADMIN) {
       throw new ForbiddenException('Admin or super admin access required');
+    }
+    if (request.user?.adminTotpEnabled !== true) {
+      throw new ForbiddenException(
+        'Admin two-factor authentication required',
+      );
     }
     return true;
   }

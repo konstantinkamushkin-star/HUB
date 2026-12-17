@@ -1,0 +1,274 @@
+{
+  "source": "https://www.redseaatlas.com/diving/sites",
+  "permission_note": "Project owner affirmed written permission from The Red Sea Atlas for reuse in DiveHub.",
+  "attribution": "The Red Sea Atlas — used with permission",
+  "sites": [
+    {
+      "name": "Shark & Yolanda / Ras Mohamed",
+      "slug": "ras-mohamed",
+      "source_page": "https://www.redseaatlas.com/diving/sites/ras-mohamed",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Shark%20%26%20Yolanda%20Dive%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Shark%20%26%20Yolanda%20Dive%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Shark%20%26%20Yolanda%20Dive%20Map.webp"
+    },
+    {
+      "name": "Jackfish Alley",
+      "slug": "jackfish-alley",
+      "source_page": "https://www.redseaatlas.com/diving/sites/jackfish-alley",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/jackfish-alley-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/jackfish-alley-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/jackfish-alley-divemap.webp"
+    },
+    {
+      "name": "SS Thistlegorm",
+      "slug": "thistlegorm",
+      "source_page": "https://www.redseaatlas.com/diving/sites/thistlegorm",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Thistlegorm%20dive%20map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Thistlegorm%20dive%20map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Thistlegorm%20dive%20map.webp"
+    },
+    {
+      "name": "Straits of Tiran",
+      "slug": "straits-of-tiran",
+      "source_page": "https://www.redseaatlas.com/diving/sites/straits-of-tiran",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Gordon%20Reef%20Dive%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Gordon%20Reef%20Dive%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Gordon%20Reef%20Dive%20Map.webp"
+    },
+    {
+      "name": "SS Dunraven",
+      "slug": "dunraven",
+      "source_page": "https://www.redseaatlas.com/diving/sites/dunraven",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/dunraven-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/dunraven-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/dunraven-divemap.webp"
+    },
+    {
+      "name": "Abu Nahas",
+      "slug": "abu-nahas",
+      "source_page": "https://www.redseaatlas.com/diving/sites/abu-nahas",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Giannis%20D%20Dive%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Giannis%20D%20Dive%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Giannis%20D%20Dive%20Map.webp"
+    },
+    {
+      "name": "Giftun Police Station",
+      "slug": "giftun-island",
+      "source_page": "https://www.redseaatlas.com/diving/sites/giftun-island",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/police-station-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/police-station-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/police-station-divemap.webp"
+    },
+    {
+      "name": "Sha'ab El Erg",
+      "slug": "shoab-el-erg",
+      "source_page": "https://www.redseaatlas.com/diving/sites/shoab-el-erg",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Shaab%20Al%20Erg%20Dive%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Shaab%20Al%20Erg%20Dive%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Shaab%20Al%20Erg%20Dive%20Map.webp"
+    },
+    {
+      "name": "Careless Reef",
+      "slug": "careless-reef",
+      "source_page": "https://www.redseaatlas.com/diving/sites/careless-reef",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Careless%20divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/Careless%20divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Careless%20divemap.webp"
+    },
+    {
+      "name": "Umm Gamar",
+      "slug": "umm-gamar",
+      "source_page": "https://www.redseaatlas.com/diving/sites/umm-gamar",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Umm%20Gamar%20Dive%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Umm%20Gamar%20Dive%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Umm%20Gamar%20Dive%20Map.webp"
+    },
+    {
+      "name": "Erg Abu Ramada",
+      "slug": "erg-abu-ramada",
+      "source_page": "https://www.redseaatlas.com/diving/sites/erg-abu-ramada",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/abu-ramada-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/abu-ramada-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/abu-ramada-divemap.webp"
+    },
+    {
+      "name": "Blue Hole / Bells",
+      "slug": "blue-hole-bells",
+      "source_page": "https://www.redseaatlas.com/diving/sites/blue-hole-bells",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/bells-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/bells-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/bells-divemap.webp"
+    },
+    {
+      "name": "The Canyon",
+      "slug": "the-canyon",
+      "source_page": "https://www.redseaatlas.com/diving/sites/the-canyon",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/canyon-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/canyon-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/canyon-divemap.webp"
+    },
+    {
+      "name": "Dahab Lighthouse",
+      "slug": "dahab-lighthouse",
+      "source_page": "https://www.redseaatlas.com/diving/sites/dahab-lighthouse",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Lighthouse-Divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/Lighthouse-Divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Lighthouse-Divemap.webp"
+    },
+    {
+      "name": "Brothers Islands",
+      "slug": "brothers-islands",
+      "source_page": "https://www.redseaatlas.com/diving/sites/brothers-islands",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Big%20Brother%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Big%20Brother%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Big%20Brother%20Map.webp"
+    },
+    {
+      "name": "Daedalus Reef",
+      "slug": "daedalus-reef",
+      "source_page": "https://www.redseaatlas.com/diving/sites/daedalus-reef",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Daedalus%20map%203.webp",
+        "https://www.redseaatlas.com/Images/thumb/Daedalus%20map%203.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Daedalus%20map%203.webp"
+    },
+    {
+      "name": "Elphinstone Reef",
+      "slug": "elphinstone",
+      "source_page": "https://www.redseaatlas.com/diving/sites/elphinstone",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Elphonstone%20map%201.webp",
+        "https://www.redseaatlas.com/Images/thumb/Elphonstone%20map%201.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Elphonstone%20map%201.webp"
+    },
+    {
+      "name": "Sataya",
+      "slug": "sataya",
+      "source_page": "https://www.redseaatlas.com/diving/sites/sataya",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Sataya%20Divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/Sataya%20Divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Sataya%20Divemap.webp"
+    },
+    {
+      "name": "Abu Dabbab",
+      "slug": "abu-dabbab",
+      "source_page": "https://www.redseaatlas.com/diving/sites/abu-dabbab",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/abu-dabbab-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/abu-dabbab-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/abu-dabbab-divemap.webp"
+    },
+    {
+      "name": "Marsa Shagra",
+      "slug": "marsa-shagra",
+      "source_page": "https://www.redseaatlas.com/diving/sites/marsa-shagra",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/shagra-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/shagra-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/shagra-divemap.webp"
+    },
+    {
+      "name": "Stairway to Heaven",
+      "slug": "stairway-to-heaven",
+      "source_page": "https://www.redseaatlas.com/diving/sites/stairway-to-heaven",
+      "map_images": [],
+      "best_map": null
+    },
+    {
+      "name": "Sha'ab Claudia",
+      "slug": "claudia",
+      "source_page": "https://www.redseaatlas.com/diving/sites/claudia",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/claudia-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/claudia-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/claudia-divemap.webp"
+    },
+    {
+      "name": "Maksour",
+      "slug": "maksour",
+      "source_page": "https://www.redseaatlas.com/diving/sites/maksour",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/maksour-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/maksour-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/maksour-divemap.webp"
+    },
+    {
+      "name": "Malahy",
+      "slug": "malahy",
+      "source_page": "https://www.redseaatlas.com/diving/sites/malahy",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/malahy-divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/malahy-divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/malahy-divemap.webp"
+    },
+    {
+      "name": "Rocky Island & Zabargad",
+      "slug": "rocky-island-zabargad",
+      "source_page": "https://www.redseaatlas.com/diving/sites/rocky-island-zabargad",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Rocky%20Dive%20Map.webp",
+        "https://www.redseaatlas.com/Images/thumb/Rocky%20Dive%20Map.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Rocky%20Dive%20Map.webp"
+    },
+    {
+      "name": "Panorama Reef",
+      "slug": "panorama-reef",
+      "source_page": "https://www.redseaatlas.com/diving/sites/panorama-reef",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/Panorama-Reef-Divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/Panorama-Reef-Divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/Panorama-Reef-Divemap.webp"
+    },
+    {
+      "name": "Abu Gafan",
+      "slug": "abu-gafan",
+      "source_page": "https://www.redseaatlas.com/diving/sites/abu-gafan",
+      "map_images": [
+        "https://www.redseaatlas.com/Images/AbuKafan-Divemap.webp",
+        "https://www.redseaatlas.com/Images/thumb/AbuKafan-Divemap.webp"
+      ],
+      "best_map": "https://www.redseaatlas.com/Images/AbuKafan-Divemap.webp"
+    }
+  ]
+}

@@ -6,8 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.divehub.app.AppGraph
 import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.remote.dto.UserDto
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
@@ -26,6 +29,10 @@ class SessionViewModel(
     private val _bootError = MutableStateFlow<String?>(null)
     val bootError: StateFlow<String?> = _bootError.asStateFlow()
 
+    /** Switch the partner shell tab bar (iOS `onNavigateToTabKey`). */
+    private val _partnerTabRequests = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val partnerTabRequests: SharedFlow<String> = _partnerTabRequests.asSharedFlow()
+
     init {
         viewModelScope.launch {
             _preferDiverShell.value = graph.tokenStore.getPreferDiverShell()
@@ -41,6 +48,28 @@ class SessionViewModel(
                     }
                 }
         }
+        // Mid-session wipe (refresh authenticator clearSession) must leave Main.
+        viewModelScope.launch {
+            var hadToken = false
+            graph.tokenStore.accessToken.collect { token ->
+                val present = !token.isNullOrBlank()
+                if (hadToken && !present) {
+                    // Authenticator wiped tokens without AuthRepository.logout — still drop
+                    // offline creates + achievement prefs so they cannot bleed to next account.
+                    val priorUserId = _user.value?.id
+                    runCatching { graph.offlineDiveLogQueue.clearAll() }
+                    runCatching {
+                        com.divehub.app.services.AchievementRefresh.clearSessionLocal(
+                            graph.application,
+                            priorUserId,
+                        )
+                    }
+                    _user.value = null
+                    _bootError.value = "SESSION_EXPIRED"
+                }
+                hadToken = present
+            }
+        }
     }
 
     fun onUserUpdated(u: UserDto) {
@@ -52,6 +81,10 @@ class SessionViewModel(
             graph.tokenStore.setPreferDiverShell(enabled)
             _preferDiverShell.value = enabled
         }
+    }
+
+    fun requestPartnerTab(key: String) {
+        _partnerTabRequests.tryEmit(key)
     }
 
     suspend fun logout() {

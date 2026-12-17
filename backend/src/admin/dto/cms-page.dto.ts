@@ -52,4 +52,10 @@ export class UpdateCmsPageDto {
   @IsString()
   @IsIn(['draft', 'published', 'archived'])
   status?: string;
+
+  /** Required for DangerousActionGuard on PATCH (esp. publish). */
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason: string;
 }

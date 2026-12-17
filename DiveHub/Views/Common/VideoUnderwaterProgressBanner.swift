@@ -7,16 +7,18 @@ import SwiftUI
 
 struct VideoUnderwaterProgressBanner: View {
     let progress: VideoUnderwaterProcessingProgress
+    @State private var displayedFraction: Double = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ProgressView(value: progress.fraction01, total: 1)
+            ProgressView(value: displayedFraction, total: 1)
                 .tint(.divePrimary)
+                .animation(.easeInOut(duration: 0.45), value: displayedFraction)
             HStack {
                 Text("\(percentString)%")
                     .fontWeight(.medium)
                 Spacer()
-                if progress.estimatedSecondsRemaining > 0.5, progress.fraction01 < 0.995 {
+                if progress.estimatedSecondsRemaining > 0.5, displayedFraction < 0.995 {
                     Text(
                         String(
                             format: LocalizationService.shared.localizedString("videoProcessingRemainingAbout", table: "imageEditing"),
@@ -32,10 +34,19 @@ struct VideoUnderwaterProgressBanner: View {
         .padding(.vertical, 10)
         .background(Color.diveCard.opacity(0.9))
         .cornerRadius(12)
+        .onAppear {
+            displayedFraction = progress.fraction01
+        }
+        .onValueChange(of: progress.fraction01) { newValue in
+            let target = max(displayedFraction, newValue)
+            withAnimation(.easeInOut(duration: 0.45)) {
+                displayedFraction = target
+            }
+        }
     }
 
     private var percentString: String {
-        let p = Int((progress.fraction01 * 100).rounded(.down))
+        let p = Int((displayedFraction * 100).rounded(.down))
         return String(min(100, max(0, p)))
     }
 

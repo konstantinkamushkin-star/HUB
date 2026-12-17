@@ -1,5 +1,6 @@
 package com.divehub.app.data.remote.dto
 
+import com.divehub.app.localization.diverFallbackLabel
 import com.google.gson.annotations.SerializedName
 
 data class FriendLocationDto(
@@ -17,7 +18,7 @@ data class FriendLocationDto(
         val fn = firstName?.trim().orEmpty()
         val ln = lastName?.trim().orEmpty()
         val full = listOf(fn, ln).filter { it.isNotEmpty() }.joinToString(" ")
-        return full.ifEmpty { "Diver" }
+        return full.ifEmpty { diverFallbackLabel() }
     }
 }
 
@@ -35,7 +36,7 @@ data class DiscoverNearbyDto(
         val fn = firstName?.trim().orEmpty()
         val ln = lastName?.trim().orEmpty()
         val full = listOf(fn, ln).filter { it.isNotEmpty() }.joinToString(" ")
-        return full.ifEmpty { "Diver" }
+        return full.ifEmpty { diverFallbackLabel() }
     }
 }
 
@@ -44,6 +45,7 @@ data class ReportLocationBody(
     @SerializedName("longitude") val longitude: Double,
     @SerializedName("accuracyMeters") val accuracyMeters: Double? = null,
     @SerializedName("source") val source: String = "last_known",
+    @SerializedName("shareLocation") val shareLocation: Boolean? = null,
 )
 
 data class UserProfileSummaryDto(
@@ -66,12 +68,18 @@ data class GroupTripDto(
     @SerializedName("destination") val destination: String? = null,
     @SerializedName("organizerId") val organizerId: String,
     @SerializedName("chatId") val chatId: String,
-    @SerializedName("participants") val participants: List<String>,
+    @SerializedName("participants") val participants: List<String> = emptyList(),
+    /** Pending invites — not in chat until accepted. */
+    @SerializedName("pendingInvites") val pendingInvites: List<String> = emptyList(),
+    @SerializedName("myStatus") val myStatus: String? = "accepted",
     @SerializedName("startDate") val startDate: String? = null,
     @SerializedName("endDate") val endDate: String? = null,
     @SerializedName("createdAt") val createdAt: String? = null,
     @SerializedName("updatedAt") val updatedAt: String? = null,
-)
+) {
+    val isPendingInvite: Boolean
+        get() = myStatus.equals("pending", ignoreCase = true)
+}
 
 data class CreateGroupTripBody(
     @SerializedName("name") val name: String,
@@ -84,4 +92,13 @@ data class CreateGroupTripBody(
 
 data class AddTripMemberBody(
     @SerializedName("userId") val userId: String,
+)
+
+data class AddGroupTripItineraryBody(
+    @SerializedName("date") val date: String,
+    @SerializedName("time") val time: String,
+    @SerializedName("activity") val activity: String,
+    @SerializedName("diveSiteId") val diveSiteId: String? = null,
+    @SerializedName("diveCenterId") val diveCenterId: String? = null,
+    @SerializedName("notes") val notes: String? = null,
 )

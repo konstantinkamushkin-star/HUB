@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { UsersClient } from "./UsersClient";
 
 export default function UsersPage() {
   return (
-    <JsonPanel
-      title="Пользователи"
-      description="Список и фильтры: query, status, role, limit. Требуется право manage:users."
-      apiPath="/admin/users"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/users" />
+      <UsersClient />
+    </div>
   );
 }

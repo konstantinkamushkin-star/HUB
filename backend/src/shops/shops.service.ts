@@ -1,4 +1,9 @@
-import { Injectable, Inject, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  Inject,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -11,6 +16,10 @@ import {
 } from './dto/search-shops.dto';
 import { CreateShopDto, UpdateShopDto } from './dto/create-shop.dto';
 import { ShopListItemDto, ShopSearchResultDto } from './dto/shop-response.dto';
+import { isAdminRole } from '../auth/rbac/admin-roles';
+import { Permission, ROLE_PERMISSIONS } from '../auth/rbac/permissions';
+import { VerificationStatus } from '../common/statuses';
+import { filterPublicMediaUrls } from '../common/media-url.util';
 import * as crypto from 'crypto';
 
 @Injectable()
@@ -306,41 +315,157 @@ export class ShopsService {
     };
   }
 
+  private assertCanManageShop(
+    shop: ShopEntity,
+    actorId: string,
+    actorRole?: string,
+  ): void {
+    // Staff mutate requires MANAGE_INTEGRATIONS (ADMIN/SUPER_ADMIN) — not
+    // bare isAdminRole (MODERATOR/SUPPORT must not rewrite any shop).
+    if (isAdminRole(actorRole)) {
+      const perms = ROLE_PERMISSIONS[actorRole] ?? [];
+      if (!perms.includes(Permission.MANAGE_INTEGRATIONS)) {
+        throw new ForbiddenException(
+          'MANAGE_INTEGRATIONS permission required to manage shops as staff',
+        );
+      }
+      return;
+    }
+    if (!actorId || String(shop.owner_id ?? '') !== actorId) {
+      throw new ForbiddenException('Not the shop owner');
+    }
+  }
+
+  /**
+   * Staff with MANAGE_INTEGRATIONS may publish immediately (verified + active).
+   * Everyone else matches partner-registration: pending + inactive until verify
+   * — blocks open `POST /v1/shops` from injecting phishing listings into explore.
+   */
+  private canPublishShopListing(actorRole?: string): boolean {
+    if (!isAdminRole(actorRole)) return false;
+    return (ROLE_PERMISSIONS[actorRole] ?? []).includes(
+      Permission.MANAGE_INTEGRATIONS,
+    );
+  }
+
   /**
    * Create a new shop
    */
-  async create(createDto: CreateShopDto, ownerId?: string): Promise<ShopEntity> {
+  async create(
+    createDto: CreateShopDto,
+    ownerId?: string,
+    actorRole?: string,
+  ): Promise<ShopEntity> {
+    // Explicit fields only — never spread DTO onto the entity (owner_id /
+    // is_active / verification must stay server-controlled).
+    const publish = this.canPublishShopListing(actorRole);
     const shop = this.shopRepository.create({
-      ...createDto,
+      name: createDto.name,
+      description: createDto.description,
+      type: createDto.type,
+      service_available: createDto.serviceAvailable ?? false,
+      latitude: createDto.latitude,
+      longitude: createDto.longitude,
+      country: createDto.country,
+      city: createDto.city,
+      address: createDto.address,
+      email: createDto.email,
+      phone: createDto.phone,
+      website: createDto.website,
       owner_id: ownerId,
       localized_name: createDto.localizedName,
       localized_description: createDto.localizedDescription,
-      photo_urls: createDto.photoUrls || [],
+      photo_urls: filterPublicMediaUrls(createDto.photoUrls),
       brands: createDto.brands || [],
+      verification_status: publish
+        ? VerificationStatus.VERIFIED
+        : VerificationStatus.PENDING,
+      is_active: publish,
     });
 
     return await this.shopRepository.save(shop);
   }
 
   /**
-   * Update a shop
+   * Update a shop (owner or admin only)
    */
-  async update(id: string, updateDto: UpdateShopDto): Promise<ShopEntity> {
+  async update(
+    id: string,
+    updateDto: UpdateShopDto,
+    actorId: string,
+    actorRole?: string,
+  ): Promise<ShopEntity> {
     const shop = await this.shopRepository.findOne({ where: { id } });
-    
+
     if (!shop) {
       throw new NotFoundException(`Shop with ID ${id} not found`);
     }
+    this.assertCanManageShop(shop, actorId, actorRole);
 
-    Object.assign(shop, {
-      ...updateDto,
-      localized_name: updateDto.localizedName || shop.localized_name,
-      localized_description: updateDto.localizedDescription || shop.localized_description,
-      photo_urls: updateDto.photoUrls || shop.photo_urls,
-      brands: updateDto.brands || shop.brands,
-    });
+    // Explicit allow-list only — never Object.assign the DTO (blocks owner_id /
+    // verification_status / listing_only mass-assignment via stray fields).
+    if (updateDto.name !== undefined) shop.name = updateDto.name;
+    if (updateDto.description !== undefined) {
+      shop.description = updateDto.description;
+    }
+    if (updateDto.type !== undefined) shop.type = updateDto.type;
+    if (updateDto.serviceAvailable !== undefined) {
+      shop.service_available = updateDto.serviceAvailable;
+    }
+    if (updateDto.latitude !== undefined) shop.latitude = updateDto.latitude;
+    if (updateDto.longitude !== undefined) shop.longitude = updateDto.longitude;
+    if (updateDto.country !== undefined) shop.country = updateDto.country;
+    if (updateDto.city !== undefined) shop.city = updateDto.city;
+    if (updateDto.address !== undefined) shop.address = updateDto.address;
+    if (updateDto.email !== undefined) shop.email = updateDto.email;
+    if (updateDto.phone !== undefined) shop.phone = updateDto.phone;
+    if (updateDto.website !== undefined) shop.website = updateDto.website;
+    if (updateDto.localizedName !== undefined) {
+      shop.localized_name = updateDto.localizedName;
+    }
+    if (updateDto.localizedDescription !== undefined) {
+      shop.localized_description = updateDto.localizedDescription;
+    }
+    if (updateDto.photoUrls !== undefined) {
+      // Public catalog only — strip evil absolute hosts / private media paths.
+      shop.photo_urls = filterPublicMediaUrls(updateDto.photoUrls);
+    }
+    if (updateDto.brands !== undefined) shop.brands = updateDto.brands;
+    // Activation is staff-only — owners must not self-publish pending shops
+    // into the public catalog (pairs with create() pending/inactive default).
+    if (updateDto.isActive !== undefined) {
+      if (this.canPublishShopListing(actorRole)) {
+        shop.is_active = updateDto.isActive;
+        if (updateDto.isActive) {
+          shop.verification_status = VerificationStatus.VERIFIED;
+        }
+      } else if (updateDto.isActive === false) {
+        shop.is_active = false;
+      } else {
+        throw new ForbiddenException(
+          'Only staff with MANAGE_INTEGRATIONS can activate a shop listing',
+        );
+      }
+    }
 
     return await this.shopRepository.save(shop);
+  }
+
+  /**
+   * Soft-delete a shop (owner or admin only)
+   */
+  async softDelete(
+    id: string,
+    actorId: string,
+    actorRole?: string,
+  ): Promise<void> {
+    const shop = await this.shopRepository.findOne({ where: { id } });
+    if (!shop) {
+      throw new NotFoundException(`Shop with ID ${id} not found`);
+    }
+    this.assertCanManageShop(shop, actorId, actorRole);
+    shop.is_active = false;
+    await this.shopRepository.save(shop);
   }
 
   /**

@@ -1,0 +1,136 @@
+{
+  "source": "https://www.thediveglobe.com/app/ru/dive",
+  "note": "theDiveGlobe catalog is mostly photos. Only Wikimedia Commons map assets referenced there were harvested.",
+  "attribution": "Wikimedia Commons (via theDiveGlobe)",
+  "maps": [
+    {
+      "name": "Yonaguni Monument",
+      "country": "Japan",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Map-yonaguni.png",
+      "file": "Map-yonaguni.png"
+    },
+    {
+      "name": "Osprey Reef",
+      "country": "Australia",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c9/Osprey_Reef_map.png",
+      "file": "Osprey_Reef_map.png"
+    },
+    {
+      "name": "Truk Lagoon",
+      "country": "Micronesia",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/World_War_II_wrecks_of_Truk_Lagoon_%28detail%29_-_map.jpg",
+      "file": "World_War_II_wrecks_of_Truk_Lagoon_(detail)_-_map.jpg"
+    },
+    {
+      "name": "Neptune Islands",
+      "country": "Australia",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/3/34/Dive_sites_of_the_Neptune_Islands.png",
+      "file": "Dive_sites_of_the_Neptune_Islands.png"
+    },
+    {
+      "name": "Monterey Bay",
+      "country": "United States",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Monterey_Bay_Map_%28smaller%29.png",
+      "file": "Monterey_Bay_Map_(smaller).png"
+    },
+    {
+      "name": "Channel Islands (California)",
+      "country": "United States",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Californian_Channel_Islands_map_en.png",
+      "file": "Californian_Channel_Islands_map_en.png"
+    },
+    {
+      "name": "Columbretes Islands",
+      "country": "Spain",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/cc/Mapa_IllesColumbretes.png",
+      "file": "Mapa_IllesColumbretes.png"
+    },
+    {
+      "name": "Sal",
+      "country": "Cape Verde",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/4/4d/Bela-vista-net-Sal-map.jpg",
+      "file": "Bela-vista-net-Sal-map.jpg"
+    },
+    {
+      "name": "Hood Canal",
+      "country": "United States",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/7/72/Locmap-hoodcanal-ss.png",
+      "file": "Locmap-hoodcanal-ss.png"
+    }
+  ],
+  "permission_note": "User requested harvest from theDiveGlobe; map files are Wikimedia Commons assets.",
+  "coords_note": "Coordinates from Wikidata P625 for insert when no unique DB match.",
+  "attach_report": [
+    {
+      "map": "Yonaguni Monument",
+      "status": "attached-near",
+      "site": "海底地形",
+      "id": "fe3c58f1-61fc-4470-b021-747a6246fa22",
+      "dist_m": 25
+    },
+    {
+      "map": "Osprey Reef",
+      "status": "inserted",
+      "site": "Osprey Reef",
+      "id": "71086d66-b550-42ad-9256-76f267ec2441",
+      "lat": -13.90805556,
+      "lon": 146.61527778
+    },
+    {
+      "map": "Truk Lagoon",
+      "status": "inserted",
+      "site": "Chuuk Lagoon (Truk)",
+      "id": "56d192c4-8efc-4833-ae31-a6d5dc2cd16c",
+      "lat": 7.415,
+      "lon": 151.735
+    },
+    {
+      "map": "Neptune Islands",
+      "status": "inserted",
+      "site": "Neptune Islands",
+      "id": "dcdc00a6-6c70-4728-bf9c-c8410833aec3",
+      "lat": -35.33833333,
+      "lon": 136.11333333
+    },
+    {
+      "map": "Monterey Bay",
+      "status": "inserted",
+      "site": "Monterey Bay",
+      "id": "31563172-f401-421d-ad5b-418d8ea7eab6",
+      "lat": 36.8,
+      "lon": -121.9
+    },
+    {
+      "map": "Channel Islands (California)",
+      "status": "inserted",
+      "site": "Channel Islands of California",
+      "id": "3ee85d16-f035-496e-841e-8e36cd95f468",
+      "lat": 33.998311944444445,
+      "lon": -119.78668194444444
+    },
+    {
+      "map": "Columbretes Islands",
+      "status": "inserted",
+      "site": "Columbretes Islands",
+      "id": "52e03303-2966-4333-8f76-9e8d559783db",
+      "lat": 39.898055555556,
+      "lon": 0.68527777777778
+    },
+    {
+      "map": "Sal",
+      "status": "inserted",
+      "site": "Sal (Cape Verde)",
+      "id": "954b0c0a-09b5-48e1-84ab-f80a40cc4c8f",
+      "lat": 16.737222222222,
+      "lon": -22.936111111111
+    },
+    {
+      "map": "Hood Canal",
+      "status": "inserted",
+      "site": "Hood Canal",
+      "id": "db3bfbcb-580c-4520-a286-4e2b1dcc9911",
+      "lat": 47.8,
+      "lon": -122.7
+    }
+  ]
+}

@@ -64,12 +64,13 @@ object PartnerShellTab {
         return merged
     }
 
-    fun visibleKeys(adminLayout: Map<String, Any?>?): List<String> {
+    fun visibleKeys(adminLayout: Map<String, Any?>?, revealed: Set<String> = emptySet()): List<String> {
         val hidden = (adminLayout?.get("bottomBarHiddenTabs") as? List<*>)
             ?.mapNotNull { it?.toString()?.trim()?.lowercase(Locale.ROOT) }
             ?.toSet()
             ?: emptySet()
-        return fullBottomBarOrder(adminLayout).filter { it == DASHBOARD || it !in hidden }
+        val shownAgain = revealed.map { it.lowercase(Locale.ROOT) }.toSet()
+        return fullBottomBarOrder(adminLayout).filter { it == DASHBOARD || it !in hidden || it in shownAgain }
     }
 
     @StringRes

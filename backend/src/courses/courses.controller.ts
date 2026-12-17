@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { CoursesService } from './courses.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { UpsertCourseDto } from './dto/upsert-course.dto';
 
 @Controller('courses')
 export class CoursesController {
@@ -35,7 +36,7 @@ export class CoursesController {
   @Post()
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.CREATED)
-  async createCourse(@Request() req: any, @Body() body: any) {
+  async createCourse(@Request() req: any, @Body() body: UpsertCourseDto) {
     return this.coursesService.createCourse(req.user.sub, body);
   }
 
@@ -57,7 +58,7 @@ export class CoursesController {
   async patchCourse(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: any,
+    @Body() body: UpsertCourseDto,
   ) {
     return this.coursesService.updateCourse(req.user.sub, id, body);
   }
@@ -68,7 +69,7 @@ export class CoursesController {
   async putCourse(
     @Request() req: any,
     @Param('id') id: string,
-    @Body() body: any,
+    @Body() body: UpsertCourseDto,
   ) {
     return this.coursesService.updateCourse(req.user.sub, id, body);
   }

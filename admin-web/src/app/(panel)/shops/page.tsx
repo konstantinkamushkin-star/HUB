@@ -1,11 +1,11 @@
-import { JsonPanel } from "@/components/panel/JsonPanel";
+import { PanelPageIntro } from "@/components/panel/PanelPageIntro";
+import { RegistryBrowseClient } from "@/components/panel/RegistryBrowseClient";
 
 export default function ShopsPage() {
   return (
-    <JsonPanel
-      title="Магазины"
-      description="Параметры: limit, offset, verificationStatus, query. Право: verify:entities. Новые заявки — verificationStatus=pending."
-      apiPath="/admin/registry/shops?limit=50"
-    />
+    <div className="space-y-3">
+      <PanelPageIntro page="/shops" />
+      <RegistryBrowseClient listPath="/admin/registry/shops?limit=50" />
+    </div>
   );
 }

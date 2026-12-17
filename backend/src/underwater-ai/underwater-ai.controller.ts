@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  UseGuards,
   UseInterceptors,
   UploadedFile,
   BadRequestException,
@@ -10,24 +11,45 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth } from '@nestjs/swagger';
+import { stat } from 'fs/promises';
 import { UnderwaterAiService, ProcessUnderwaterOptions } from './underwater-ai.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { Public } from '../auth/decorators/public.decorator';
+import {
+  createTempDiskStorage,
+  unlinkQuiet,
+} from '../common/upload/temp-disk.storage';
+import {
+  assertImageMagicBytes,
+  readUploadHead,
+} from '../media/media-magic.util';
 
 @Controller('v1/underwater-ai')
 export class UnderwaterAiController {
   constructor(private readonly underwaterAi: UnderwaterAiService) {}
 
   @Get('ping')
+  @Public()
   ping(): { ok: boolean } {
     return { ok: true };
   }
 
   @Post('health')
+  @Public()
   async health(): Promise<{ available: boolean }> {
     return { available: this.underwaterAi.isAvailable() };
   }
 
   @Post('process')
-  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 25 * 1024 * 1024 } }))
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @UseInterceptors(
+    FileInterceptor('image', {
+      storage: createTempDiskStorage('divehub-underwater-ai'),
+      limits: { fileSize: 25 * 1024 * 1024 },
+    }),
+  )
   async process(
     @UploadedFile() file: Express.Multer.File | undefined,
     @Body('depth_m') depthMeters?: string,
@@ -41,7 +63,7 @@ export class UnderwaterAiController {
     @Body('gpt_red_recovery_strength') gptRedRecoveryStrength?: string,
     @Body('gpt_noise_reduction') gptNoiseReduction?: string,
   ): Promise<StreamableFile> {
-    if (!file?.buffer) {
+    if (!file || (!file.path && !file.buffer?.length)) {
       throw new BadRequestException('Image file is required (field: image)');
     }
     if (!this.underwaterAi.isAvailable()) {
@@ -49,6 +71,15 @@ export class UnderwaterAiController {
         'AI underwater service is not configured. Set AI_UNDERWATER_SERVICE_URL in backend.',
       );
     }
+
+    const head = await readUploadHead(file);
+    const sniffedExt = assertImageMagicBytes(head);
+    const contentType =
+      sniffedExt === '.png'
+        ? 'image/png'
+        : sniffedExt === '.webp'
+          ? 'image/webp'
+          : 'image/jpeg';
 
     const plRaw = (pipeline || 'default').trim();
     const pl = plRaw.toLowerCase() || 'default';
@@ -70,7 +101,29 @@ export class UnderwaterAiController {
       gptNoiseReduction: optFloat(gptNoiseReduction),
     };
 
-    const result = await this.underwaterAi.processImage(file.buffer, options);
-    return new StreamableFile(result, { type: 'image/jpeg' });
+    try {
+      // Prefer disk path → stream into FormData (avoid full readFile into RAM).
+      let source: Buffer | { path: string; size: number; contentType: string };
+      if (file.path) {
+        const st = await stat(file.path);
+        if (!st.isFile() || st.size <= 0) {
+          throw new BadRequestException('Image file is required (field: image)');
+        }
+        source = {
+          path: file.path,
+          size: st.size,
+          contentType,
+        };
+      } else {
+        source = Buffer.from(file.buffer);
+        if (!source.length) {
+          throw new BadRequestException('Image file is required (field: image)');
+        }
+      }
+      const result = await this.underwaterAi.processImage(source, options);
+      return new StreamableFile(result, { type: 'image/jpeg' });
+    } finally {
+      await unlinkQuiet(file.path);
+    }
   }
 }

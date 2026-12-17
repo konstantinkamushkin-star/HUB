@@ -69,18 +69,24 @@ class InstructorViewModel: ObservableObject {
             buildSchedule()
             isLoading = false
         } catch {
-            #if DEBUG
-            // Fallback to test data on error in DEBUG mode for testing
-            myBookings = TestData.instructorBookings
-            buildSchedule()
-            #endif
+            // Never inject test bookings on API failure — looks like a real schedule.
             self.error = error
             isLoading = false
         }
     }
     
-    func markDiveCompleted(_ bookingId: String) async throws {
-        let updatedBooking = try await NetworkService.shared.markDiveCompleted(bookingId: bookingId)
+    func markDiveCompleted(
+        _ bookingId: String,
+        finalPriceAmount: Double? = nil,
+        finalPriceCurrency: String? = nil,
+        manualVerificationNote: String? = nil
+    ) async throws {
+        let updatedBooking = try await NetworkService.shared.markDiveCompleted(
+            bookingId: bookingId,
+            finalPriceAmount: finalPriceAmount,
+            finalPriceCurrency: finalPriceCurrency,
+            manualVerificationNote: manualVerificationNote
+        )
         if let index = myBookings.firstIndex(where: { $0.id == bookingId }) {
             myBookings[index] = updatedBooking
         }
@@ -94,7 +100,7 @@ class InstructorViewModel: ObservableObject {
                 date: booking.date,
                 time: booking.startTime,
                 booking: booking,
-                clientName: booking.participants.first?.name ?? "Unknown"
+                clientName: booking.participants.first?.name ?? LocalizationService.shared.localizedString("unknown", table: "common")
             )
         }.sorted { $0.date < $1.date }
     }

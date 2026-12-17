@@ -176,10 +176,17 @@ struct CreateMaintenanceTicketView: View {
     @ObservedObject var viewModel: InventoryViewModel
     @Environment(\.dismiss) var dismiss
     
-    @State private var gearItemId: String = ""
+    @State private var gearItemId: String
     @State private var title: String = ""
     @State private var description: String = ""
     @State private var priority: MaintenanceTicket.Priority = .medium
+    @State private var isSaving = false
+    @State private var saveError: String?
+
+    init(viewModel: InventoryViewModel, preselectedGearItemId: String = "") {
+        self.viewModel = viewModel
+        _gearItemId = State(initialValue: preselectedGearItemId)
+    }
     
     var body: some View {
         NavigationView {
@@ -212,21 +219,50 @@ struct CreateMaintenanceTicketView: View {
                     Button("ui_cancel".localized) {
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
                 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("ui_create".localized) {
                         createTicket()
                     }
-                    .disabled(title.isEmpty || gearItemId.isEmpty)
+                    .disabled(title.isEmpty || gearItemId.isEmpty || isSaving)
                 }
+            }
+            .alert("ui_logbook_error".localized, isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("ok".localized, role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "")
             }
         }
     }
     
     private func createTicket() {
-        // TODO: Create ticket
-        dismiss()
+        guard !isSaving else { return }
+        isSaving = true
+        saveError = nil
+        Task {
+            do {
+                try await viewModel.createMaintenanceTicket(
+                    gearItemId: gearItemId,
+                    title: title,
+                    description: description,
+                    priority: priority
+                )
+                await MainActor.run {
+                    isSaving = false
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    saveError = NetworkError.userFacingMessage(error)
+                }
+            }
+        }
     }
 }
 

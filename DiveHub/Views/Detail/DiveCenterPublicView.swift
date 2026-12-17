@@ -20,70 +20,160 @@ struct DiveCenterPublicView: View {
     @State private var showInstructorCourses = false
     @State private var instructorCourses: [Course] = []
     @State private var showBooking = false
+    @State private var claimPrefill: CatalogClaimPrefill?
+    @State private var showAllBranches = false
+    @State private var fullscreenPhotos: FullscreenImagePresentation?
+    @State private var centerGalleryIndex = 0
     
     init(center: DiveCenter, onShowOnMap: (() -> Void)? = nil) {
         self.center = center
         self.onShowOnMap = onShowOnMap
         _viewModel = StateObject(wrappedValue: DiveCenterPublicViewModel(centerId: center.id))
     }
+
+    /// Partner dive-center program (courses / instructors / trips). Catalog-only listings stay contacts + reviews.
+    private var showsPartnerProgram: Bool {
+        !viewModel.isLoading && (
+            !viewModel.courses.isEmpty ||
+            !viewModel.instructors.isEmpty ||
+            !viewModel.upcomingTrips.isEmpty
+        )
+    }
+
+    private var resolvedCenter: DiveCenter {
+        viewModel.displayCenter ?? center
+    }
+
+    private var isCatalogListing: Bool {
+        CatalogListingClaimSupport.shouldShowOwnerClaim(
+            listingOnly: resolvedCenter.listingOnly,
+            isPartner: resolvedCenter.isPartner,
+            dataSource: resolvedCenter.dataSource
+        )
+    }
+
+    /// Agency from catalog (`certification_agency`) plus unique systems from courses / instructors.
+    private var displayedTrainingSystems: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        func append(_ raw: String) {
+            for token in CatalogContactFormatting.trainingSystemTokens(from: raw) {
+                let key = token.lowercased()
+                guard !seen.contains(key) else { continue }
+                seen.insert(key)
+                result.append(token)
+            }
+        }
+        if let agency = resolvedCenter.certificationAgency {
+            append(agency)
+        }
+        for course in viewModel.courses {
+            course.trainingSystems.forEach(append)
+        }
+        for instructor in viewModel.instructors {
+            instructor.trainingSystems.forEach(append)
+        }
+        return result
+    }
     
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                // Header with Photo Gallery
-                if !center.photos.isEmpty {
-                    TabView {
-                        ForEach(center.photos, id: \.self) { photoURL in
+                if isCatalogListing {
+                    CatalogListingLogoView(
+                        name: resolvedCenter.name,
+                        photos: resolvedCenter.photos,
+                        website: resolvedCenter.contactInfo.website
+                    )
+                } else if !resolvedCenter.photos.isEmpty {
+                    TabView(selection: $centerGalleryIndex) {
+                        ForEach(Array(resolvedCenter.photos.enumerated()), id: \.offset) { index, photoURL in
                             PhotoView(photoURL: photoURL)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipped()
+                                .tag(index)
                         }
                     }
                     .frame(height: 250)
                     .tabViewStyle(.page)
+                    .overlay {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    openCenterGalleryFullscreen()
+                                }
+                            )
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Button(action: openCenterGalleryFullscreen) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.45), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(12)
+                    }
                 }
                 
                 VStack(alignment: .leading, spacing: 20) {
                     // Title and Rating
                     headerSection
 
-                    DiveCenterPromoCard()
-                    
-                    Divider()
+                    // Promo only for active partner centers (courses / instructors / trips).
+                    if showsPartnerProgram {
+                        DiveCenterPromoCard()
+                        Divider()
+                    }
                     
                     // Location Section
                     locationSection
                     
-                    Divider()
-                    
-                    // Courses Section
-                    coursesSection
-                    
-                    Divider()
-                    
-                    // Instructors Section
-                    instructorsSection
-                    
-                    Divider()
-                    
-                    // Upcoming Trips Section
-                    upcomingTripsSection
+                    if !viewModel.isLoading {
+                        if !viewModel.courses.isEmpty {
+                            Divider()
+                            coursesSection
+                        }
+                        if !viewModel.instructors.isEmpty {
+                            Divider()
+                            instructorsSection
+                        }
+                        if !viewModel.upcomingTrips.isEmpty {
+                            Divider()
+                            upcomingTripsSection
+                        }
+                    }
                     
                     Divider()
                     
                     // Reviews Section
                     reviewsSection
+
+                    if isCatalogListing {
+                        CatalogListingClaimFooter(language: localizationService.currentLanguage) {
+                            claimPrefill = CatalogClaimPrefill.from(center: resolvedCenter)
+                        }
+                    }
                     
-                    Divider()
-                    
-                    // Archived Trips Section
-                    archivedTripsSection
+                    if !viewModel.isLoading, !viewModel.archivedTrips.isEmpty {
+                        Divider()
+                        archivedTripsSection
+                    }
                 }
                 .padding()
             }
         }
-        .navigationTitle(center.name)
+        .navigationTitle(resolvedCenter.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if showsPartnerProgram {
+                    Button(action: { showBooking = true }) {
+                        Image(systemName: "calendar.badge.plus")
+                    }
+                }
                 if let onShowOnMap = onShowOnMap {
                     Button(action: onShowOnMap) {
                         Image(systemName: "map")
@@ -92,7 +182,7 @@ struct DiveCenterPublicView: View {
             }
         }
         .sheet(isPresented: $showBooking) {
-            BookingWizardView(diveCenterId: center.id)
+            BookingWizardView(diveCenterId: resolvedCenter.id)
         }
         .sheet(item: $selectedCourse) { course in
             CourseDetailPublicView(course: course)
@@ -108,53 +198,163 @@ struct DiveCenterPublicView: View {
                 InstructorCoursesView(courses: instructorCourses, instructor: selectedInstructor)
             }
         }
+        .sheet(item: $claimPrefill) { prefill in
+            CatalogPartnerContactSheet(prefill: prefill)
+        }
+        .fullscreenImageCover($fullscreenPhotos)
+        .toolbar(fullscreenPhotos == nil ? .automatic : .hidden, for: .navigationBar)
         .task {
             await viewModel.loadData()
         }
+    }
+
+    private func openCenterGalleryFullscreen() {
+        let photos = resolvedCenter.photos
+        guard !photos.isEmpty else { return }
+        let index = min(max(centerGalleryIndex, 0), photos.count - 1)
+        fullscreenPhotos = .remote(photos, startAt: index)
     }
     
     // MARK: - Header Section
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(center.name)
+            Text(resolvedCenter.name)
                 .font(.title)
                 .fontWeight(.bold)
+
+            let place = [resolvedCenter.location.city, resolvedCenter.location.country]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ", ")
+            if !place.isEmpty {
+                Text(place)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
             
             HStack {
                 Image(systemName: "star.fill")
                     .foregroundColor(.yellow)
-                Text(String(format: "%.1f", center.averageRating))
+                Text(String(format: "%.1f", resolvedCenter.averageRating))
                     .fontWeight(.semibold)
-                Text("(\(center.reviewCount) \(localizationService.localizedString("reviews", table: "common")))")
+                Text("(\(resolvedCenter.reviewCount) \(localizationService.localizedString("reviews", table: "common")))")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-        }
-    }
-    
-    // MARK: - Location Section
-    private var locationSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(localizationService.localizedString("location", table: "common"))
-                .font(.headline)
-            
-            // Address
-            if !center.location.address.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "mappin.circle.fill")
-                        .foregroundColor(.divePrimary)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(localizationService.localizedString("address", table: "common"))
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                        Text(center.location.address)
-                            .font(.body)
+
+            if !displayedTrainingSystems.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(displayedTrainingSystems, id: \.self) { system in
+                            Text(system)
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                                .foregroundColor(.divePrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.divePrimary.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
                     }
                 }
+                .padding(.top, 2)
             }
-            
-            // Route Description
-            if !center.displayDescription.isEmpty {
+        }
+    }
+
+    // MARK: - Location Section
+    private var locationSection: some View {
+        let branches = resolvedCenter.branchLocations
+        let hasMultipleBranches = branches.count > 1
+        let centerPhones = Self.splitContactValues(resolvedCenter.contactInfo.phone)
+        let primaryAddress = Self.primaryAddressLine(
+            center: resolvedCenter,
+            hasMultipleBranches: hasMultipleBranches
+        )
+        let visibleBranches = hasMultipleBranches
+            ? (showAllBranches || branches.count <= 4 ? branches : Array(branches.prefix(4)))
+            : []
+
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(
+                hasMultipleBranches
+                    ? localizationService.localizedString("addresses", table: "common")
+                    : localizationService.localizedString("location", table: "common")
+            )
+            .font(.headline)
+
+            if let primaryAddress {
+                addressRow(primaryAddress)
+            }
+
+            if hasMultipleBranches {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(visibleBranches.enumerated()), id: \.offset) { index, branch in
+                        let line = CatalogContactFormatting.branchDisplayLine(
+                            city: branch.city,
+                            address: branch.address
+                        )
+                        if !line.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                if index > 0 || primaryAddress != nil {
+                                    Divider().padding(.vertical, 10)
+                                }
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: "mappin.circle.fill")
+                                        .foregroundColor(.divePrimary)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(line)
+                                            .font(.body)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        // Only show a branch phone when it differs from the center contact.
+                                        if let phone = CatalogContactFormatting.phones(from: branch.phone).first,
+                                           !centerPhones.contains(where: {
+                                               CatalogContactFormatting.isSamePhone($0, phone)
+                                           }) {
+                                            if let url = CatalogContactFormatting.telURL(for: phone) {
+                                                Link(destination: url) {
+                                                    Text(phone)
+                                                        .font(.caption)
+                                                        .foregroundColor(.divePrimary)
+                                                }
+                                            } else {
+                                                Text(phone)
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if branches.count > 4 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showAllBranches.toggle()
+                        }
+                    } label: {
+                        Text(
+                            showAllBranches
+                                ? localizationService.localizedString("showLess", table: "common")
+                                : String(
+                                    format: localizationService.localizedString("showMoreFormat", table: "common"),
+                                    branches.count - 4
+                                )
+                        )
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundColor(.divePrimary)
+                    }
+                    .padding(.top, 8)
+                }
+            }
+
+            // Description for partner centers only (listing disclaimer is separate).
+            if showsPartnerProgram, !resolvedCenter.displayDescription.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "map.fill")
                         .foregroundColor(.divePrimary)
@@ -162,50 +362,70 @@ struct DiveCenterPublicView: View {
                         Text(localizationService.localizedString("routeDescription", table: "common"))
                             .font(.subheadline)
                             .fontWeight(.semibold)
-                        Text(center.displayDescription)
+                        Text(resolvedCenter.displayDescription)
                             .font(.body)
                     }
                 }
             }
-            
-            // Contacts
-            VStack(alignment: .leading, spacing: 8) {
-                Text(localizationService.localizedString("contacts", table: "common"))
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                
-                HStack(spacing: 16) {
-                    if !center.contactInfo.phone.isEmpty {
-                        Link(destination: URL(string: "tel:\(center.contactInfo.phone)")!) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "phone.fill")
-                                Text(center.contactInfo.phone)
+
+            // Contacts — phones once here, not under every branch.
+            let hasContacts = !centerPhones.isEmpty
+                || !resolvedCenter.contactInfo.email.isEmpty
+                || !(resolvedCenter.contactInfo.website ?? "").isEmpty
+            if hasContacts {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(localizationService.localizedString("contacts", table: "common"))
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+
+                    ForEach(centerPhones, id: \.self) { phone in
+                        if let url = CatalogContactFormatting.telURL(for: phone) {
+                            Link(destination: url) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "phone.fill")
+                                    Text(phone)
+                                }
+                                .foregroundColor(.divePrimary)
                             }
-                            .foregroundColor(.divePrimary)
                         }
                     }
-                    
-                    if !center.contactInfo.email.isEmpty {
-                        Link(destination: URL(string: "mailto:\(center.contactInfo.email)")!) {
-                            HStack(spacing: 4) {
+
+                    if !resolvedCenter.contactInfo.email.isEmpty,
+                       let mailURL = URL(string: "mailto:\(resolvedCenter.contactInfo.email)") {
+                        Link(destination: mailURL) {
+                            HStack(spacing: 6) {
                                 Image(systemName: "envelope.fill")
-                                Text(center.contactInfo.email)
+                                Text(resolvedCenter.contactInfo.email)
                             }
                             .foregroundColor(.divePrimary)
                         }
                     }
-                }
-                
-                if let website = center.contactInfo.website, !website.isEmpty {
-                    Link(destination: URL(string: website)!) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "globe")
-                            Text(website)
+
+                    if let website = resolvedCenter.contactInfo.website, !website.isEmpty {
+                        let normalized = website.hasPrefix("http") ? website : "https://\(website)"
+                        if let webURL = URL(string: normalized) {
+                            Link(destination: webURL) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "globe")
+                                    Text(website)
+                                }
+                                .foregroundColor(.divePrimary)
+                            }
                         }
-                        .foregroundColor(.divePrimary)
                     }
                 }
             }
+        }
+    }
+
+    private func addressRow(_ line: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "mappin.circle.fill")
+                .foregroundColor(.divePrimary)
+                .padding(.top, 2)
+            Text(line)
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
     
@@ -315,7 +535,7 @@ struct DiveCenterPublicView: View {
     
     // MARK: - Reviews Section
     private var reviewsSection: some View {
-        ReviewsSection(reviewableType: .diveCenter, reviewableId: center.id)
+        ReviewsSection(reviewableType: .diveCenter, reviewableId: resolvedCenter.id)
     }
     
     // MARK: - Archived Trips Section
@@ -524,9 +744,13 @@ struct TripCard: View {
                 }
                 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(countryHelper.getLocalizedCountryName(trip.country))
+                    Text(trip.displayName)
                         .font(.headline)
                         .foregroundColor(.primary)
+                    
+                    Text(countryHelper.getLocalizedCountryName(trip.country))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
                     
                     if let region = trip.region, !region.isEmpty {
                         Text(countryHelper.getLocalizedRegionName(region, countryName: trip.country))
@@ -789,6 +1013,38 @@ struct DiveCenterInfoRow: View {
             Text(text)
                 .font(.body)
         }
+    }
+}
+
+extension DiveCenterPublicView {
+    /// Split multi-value phone/contact fields (newline / comma / semicolon / slash).
+    static func splitContactValues(_ raw: String) -> [String] {
+        CatalogContactFormatting.phones(from: raw)
+    }
+
+    /// Main address when it isn't already covered by the branches list.
+    static func primaryAddressLine(center: DiveCenter, hasMultipleBranches: Bool) -> String? {
+        let main = CatalogContactFormatting.cleanedAddress(center.location.address)
+        guard !main.isEmpty else { return nil }
+        guard hasMultipleBranches else { return main }
+
+        let overlapsBranch = center.branchLocations.contains { branch in
+            let branchAddress = CatalogContactFormatting.cleanedAddress(branch.address)
+            let branchLine = CatalogContactFormatting.branchDisplayLine(
+                city: branch.city,
+                address: branch.address
+            )
+            if !branchAddress.isEmpty,
+               main.localizedCaseInsensitiveContains(branchAddress)
+                || branchAddress.localizedCaseInsensitiveContains(main) {
+                return true
+            }
+            return !branchLine.isEmpty && (
+                main.localizedCaseInsensitiveContains(branchLine)
+                    || branchLine.localizedCaseInsensitiveContains(main)
+            )
+        }
+        return overlapsBranch ? nil : main
     }
 }
 

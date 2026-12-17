@@ -7,6 +7,13 @@ import Foundation
 import UIKit
 import GoogleSignIn
 
+struct GoogleSDKSignInResult {
+    let idToken: String
+    let accessToken: String
+    let email: String?
+    let fullName: String?
+}
+
 enum GoogleSignInCoordinator {
     /// Замените значения в `GoogleOAuth.plist` на iOS Client ID из Google Cloud Console.
     private static var configuredClientID: String? {
@@ -20,11 +27,7 @@ enum GoogleSignInCoordinator {
     }
 
     @MainActor
-    static func signInAndAuthenticate(
-        authService: AuthenticationService,
-        personalDataConsent: Bool,
-        personalDataConsentText: String
-    ) async throws {
+    static func signInWithGoogleSDK() async throws -> GoogleSDKSignInResult {
         guard isClientIDConfigured, let clientID = configuredClientID else {
             throw AuthError.serverError
         }
@@ -35,22 +38,36 @@ enum GoogleSignInCoordinator {
             throw AuthError.networkError
         }
 
+        // Даём SwiftUI завершить layout окна логина — иначе SFAuthenticationViewController может оборваться.
+        try await Task.sleep(nanoseconds: 50_000_000)
+
         let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter)
 
         guard let idToken = result.user.idToken?.tokenString else {
             throw AuthError.invalidCredentials
         }
 
-        let accessToken = result.user.accessToken.tokenString
         let profile = result.user.profile
-        let email = profile?.email
-        let fullName = profile?.name
-
-        try await authService.signInWithGoogle(
+        return GoogleSDKSignInResult(
             idToken: idToken,
-            accessToken: accessToken,
-            email: email,
-            fullName: fullName,
+            accessToken: result.user.accessToken.tokenString,
+            email: profile?.email,
+            fullName: profile?.name
+        )
+    }
+
+    @MainActor
+    static func signInAndAuthenticate(
+        authService: AuthenticationService,
+        personalDataConsent: Bool,
+        personalDataConsentText: String
+    ) async throws {
+        let sdk = try await signInWithGoogleSDK()
+        try await authService.signInWithGoogle(
+            idToken: sdk.idToken,
+            accessToken: sdk.accessToken,
+            email: sdk.email,
+            fullName: sdk.fullName,
             personalDataConsent: personalDataConsent,
             personalDataConsentText: personalDataConsentText
         )
@@ -61,6 +78,18 @@ enum GoogleSignInCoordinator {
         // Совпадает с GIDSignInErrorDomain в GoogleSignIn SDK.
         return ns.domain == "com.google.GIDSignIn"
             && ns.code == GIDSignInError.Code.canceled.rawValue
+    }
+
+    static func userFacingMessage(for error: Error) -> String {
+        if wasUserCanceled(error) { return "" }
+        let ns = error as NSError
+        if ns.domain == "com.google.GIDSignIn" {
+            return "Не удалось войти через Google (\(ns.domain) \(ns.code)). Проверьте интернет и повторите."
+        }
+        if let auth = error as? AuthError {
+            return auth.errorDescription ?? error.localizedDescription
+        }
+        return error.localizedDescription
     }
 }
 

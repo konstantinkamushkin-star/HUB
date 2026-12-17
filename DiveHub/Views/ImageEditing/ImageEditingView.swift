@@ -30,7 +30,7 @@ struct ImageEditingView: View {
             .sheet(isPresented: $showImagePicker) {
                 ImagePicker(selectedImage: $selectedImage)
             }
-            .onChange(of: selectedImage) { _, new in
+            .onValueChange(of: selectedImage) { new in
                 if let img = new {
                     viewModel.setImage(img)
                     showEditor = true

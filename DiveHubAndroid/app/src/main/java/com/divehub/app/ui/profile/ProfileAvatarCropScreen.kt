@@ -9,18 +9,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,8 +37,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosFormRouteHeader
 import com.divehub.app.ui.navigation.InnerRoutes
-import com.divehub.app.ui.theme.diveHubTopAppBarColors
+import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.ui.util.fileProviderImageUri
 import java.io.File
 import kotlinx.coroutines.launch
@@ -104,47 +100,32 @@ fun ProfileAvatarCropRoute(
     }
 
     Scaffold(
+        containerColor = iosChromePageBackground(),
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            TopAppBar(
-                colors = diveHubTopAppBarColors(),
-                title = { Text(stringResource(R.string.profile_avatar_crop_title)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            editVm.clearPendingOnly()
-                            innerNav.popBackStack()
-                        },
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosFormRouteHeader(
+                title = stringResource(R.string.profile_avatar_crop_title),
+                cancelLabel = stringResource(R.string.common_cancel),
+                onCancel = {
+                    editVm.clearPendingOnly()
+                    innerNav.popBackStack()
                 },
-                actions = {
-                    TextButton(
-                        onClick = {
-                            if (exportAndApply(ctx)) {
-                                innerNav.popBackStack()
-                            } else {
-                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.profile_avatar_crop_error)) }
-                            }
-                        },
-                    ) {
-                        Text(stringResource(R.string.common_done))
+                doneLabel = stringResource(R.string.common_done),
+                onDone = {
+                    if (exportAndApply(ctx)) {
+                        innerNav.popBackStack()
+                    } else {
+                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.profile_avatar_crop_error)) }
                     }
                 },
             )
-        },
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             val side = AvatarCropEditSide
             Box(
                 modifier = Modifier
@@ -168,6 +149,7 @@ fun ProfileAvatarCropRoute(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+            }
         }
     }
 }

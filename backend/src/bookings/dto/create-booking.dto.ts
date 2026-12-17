@@ -17,8 +17,32 @@ import {
 import { PaymentDto } from './payment.dto';
 
 export class CreateBookingDto {
+  /** Client-generated id (iOS/Android); ignored by insert (DB generates). */
+  @IsOptional()
   @IsUUID()
-  diveCenterId: string;
+  id?: string;
+
+  /**
+   * Client idempotency key (dive-log parity). Same user + clientRequestId
+   * returns the existing booking instead of inserting a duplicate (Stripe
+   * confirm + create retries, on-site double-tap).
+   */
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
+
+  /** Echo of auth user; server uses JWT `sub` instead. */
+  @IsOptional()
+  @IsUUID()
+  userId?: string;
+
+  /**
+   * Required for center catalog bookings. Optional for `trip:{uuid}` holds
+   * (instructor/user-organized trips) — then set instructorId to the organizer.
+   */
+  @IsOptional()
+  @IsUUID()
+  diveCenterId?: string;
 
   @IsString()
   @MaxLength(120)
@@ -95,4 +119,21 @@ export class CreateBookingDto {
   @IsOptional()
   @IsObject()
   equipmentRental?: Record<string, unknown>;
+
+  /**
+   * Selected roomPrices / yachtPrices row id for trip:{uuid} bookings.
+   * Stamped onto roster seats so cabinCount/roomCount inventory can be enforced.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  priceOptionId?: string;
+
+  @IsOptional()
+  @IsDateString()
+  createdAt?: string;
+
+  @IsOptional()
+  @IsDateString()
+  updatedAt?: string;
 }

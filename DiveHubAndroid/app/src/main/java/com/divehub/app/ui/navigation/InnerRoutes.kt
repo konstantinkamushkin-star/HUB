@@ -14,6 +14,11 @@ object InnerRoutes {
 
     fun tripDetail(tripId: String) = "trip_detail/$tripId"
 
+    /** iOS `TripBookingView` — book spots on a catalog trip. */
+    const val TripBook = "trip_book/{tripId}"
+
+    fun tripBook(tripId: String) = "trip_book/$tripId"
+
     const val CenterInstructors = "center_instructors/{centerId}"
 
     fun centerInstructors(centerId: String) = "center_instructors/$centerId"
@@ -62,10 +67,16 @@ object InnerRoutes {
 
     const val Subscription = "subscription"
     const val Certifications = "certifications"
+    const val CertificationDetail = "certification_detail/{certificationId}"
+
+    fun certificationDetail(certificationId: String) = "certification_detail/$certificationId"
+
     const val GearProfiles = "gear_profiles"
     const val PrivacySettings = "privacy_settings"
     const val NotificationSettings = "notification_settings"
     const val MeasurementUnits = "measurement_units"
+    const val LanguageSettings = "language_settings"
+    const val AppearanceSettings = "appearance_settings"
 
     /** User's submitted dive site corrections / new sites (`GET v1/dive-sites/contributions/mine`). */
     const val MyDiveSiteContributions = "my_dive_site_contributions"
@@ -78,6 +89,11 @@ object InnerRoutes {
 
     /** Full-screen OSM map (iOS `MapTabView`-style; opened from Explore). */
     const val MapFullscreen = "map_fullscreen"
+
+    /** Full-screen dive site detail (iOS `DiveSiteDetailView`). */
+    const val ExploreDiveSiteDetail = "explore_dive_site/{siteId}"
+
+    fun exploreDiveSiteDetail(siteId: String) = "explore_dive_site/$siteId"
 
     /**
      * Multi-step booking wizard (iOS `BookingWizardView` + optional course like `CourseBookingView`).
@@ -95,17 +111,39 @@ object InnerRoutes {
         return "booking_wizard/${seg(centerId)}/${seg(siteId)}/${seg(instructorId)}/${seg(courseId)}"
     }
 
+    /** iOS `CourseBookingView` — single-form course enrollment (not the open-water wizard). */
+    const val CourseBooking = "course_booking/{centerId}/{courseId}"
+
+    fun courseBooking(centerId: String, courseId: String): String =
+        "course_booking/$centerId/$courseId"
+
     /** iOS `BusinessChatLaunchView` — opens peer chat then returns to diver chat tab. */
     const val BusinessChatOpen = "business_chat/{peerType}/{peerId}"
 
-    fun businessChatOpen(peerType: String, peerId: String) = "business_chat/$peerType/$peerId"
+    fun businessChatOpen(peerType: String, peerId: String): String {
+        val type = android.net.Uri.encode(peerType.trim())
+        val id = android.net.Uri.encode(peerId.trim())
+        return "business_chat/$type/$id"
+    }
 
     const val TripGroupChatOpen = "trip_group_chat/{conversationId}"
 
     fun tripGroupChatOpen(conversationId: String) = "trip_group_chat/$conversationId"
 
+    /**
+     * iOS Shop/Instructor/Admin chat deep-link sheet parity —
+     * `divehub://chat?conversationId=` opens conversation by id (any shell).
+     */
+    const val ConversationDeepLinkOpen = "conversation_open/{conversationId}"
+
+    fun conversationDeepLinkOpen(conversationId: String) =
+        "conversation_open/${conversationId.trim()}"
+
     /** New app support topic → opens Messages tab on the new thread. */
     const val AppSupportNewTopic = "help_app_support_new_topic"
+
+    /** iOS `SupportThreadsListView` — all `APP_SUPPORT_TOPIC` threads from the chat hub row. */
+    const val SupportThreads = "support_threads"
 
     /** Feedback / bug report forms → `POST support/tickets`. Category: `feedback`, `bug`, or `other`. */
     const val SupportTicketForm = "support_ticket_form/{category}"

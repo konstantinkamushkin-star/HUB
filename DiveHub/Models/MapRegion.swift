@@ -10,9 +10,15 @@ import MapKit
 import CoreLocation
 
 // Helper struct to replace MKCoordinateRegion for compatibility
-struct MapRegion {
+struct MapRegion: Equatable {
     var center: CLLocationCoordinate2D
     var zoom: Float
+    
+    static func == (lhs: MapRegion, rhs: MapRegion) -> Bool {
+        lhs.center.latitude == rhs.center.latitude
+            && lhs.center.longitude == rhs.center.longitude
+            && lhs.zoom == rhs.zoom
+    }
     
     init(center: CLLocationCoordinate2D, zoom: Float = 10.0) {
         self.center = center

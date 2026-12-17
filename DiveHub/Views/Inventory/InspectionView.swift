@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct InspectionView: View {
     let item: GearItem
@@ -20,6 +21,8 @@ struct InspectionView: View {
     @State private var signature: UIImage?
     @State private var showSignaturePad = false
     @State private var currentItemIndex = 0
+    @State private var isSaving = false
+    @State private var saveError: String?
 
     private func inv(_ key: String) -> String {
         localizationService.localizedString(key, table: "inventory")
@@ -41,7 +44,16 @@ struct InspectionView: View {
                     Button(inv("cancel")) {
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
+            }
+            .alert("ui_logbook_error".localized, isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )) {
+                Button("ok".localized, role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "")
             }
         }
     }
@@ -179,7 +191,7 @@ struct InspectionView: View {
                 Button(inv("saveInspection")) {
                     saveInspection()
                 }
-                .disabled(signature == nil)
+                .disabled(signature == nil || isSaving)
             }
         }
         .sheet(isPresented: $showSignaturePad) {
@@ -229,26 +241,30 @@ struct InspectionView: View {
     }
     
     private func saveInspection() {
-        let _ = Inspection(
-            id: UUID().uuidString,
-            gearItemId: item.id,
-            checklistTemplateId: selectedTemplate?.id,
-            performedBy: "", // TODO: Get from auth
-            performedByName: nil,
-            date: Date(),
-            status: .completed,
-            result: result,
-            notes: notes.isEmpty ? nil : notes,
-            checklistItems: checklistItems,
-            photos: [],
-            signature: signature?.pngData()?.base64EncodedString(),
-            nextInspectionDate: calculateNextInspectionDate(),
-            createdAt: Date(),
-            updatedAt: Date()
-        )
-        
-        // TODO: Save inspection and update item
-        dismiss()
+        guard !isSaving else { return }
+        isSaving = true
+        saveError = nil
+        Task {
+            do {
+                try await viewModel.completeInspection(
+                    item: item,
+                    result: result,
+                    notes: notes.isEmpty ? nil : notes,
+                    checklistTitles: checklistItems.map(\.title),
+                    signatureBase64: signature?.pngData()?.base64EncodedString(),
+                    nextInspectionDate: calculateNextInspectionDate()
+                )
+                await MainActor.run {
+                    isSaving = false
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    saveError = NetworkError.userFacingMessage(error)
+                }
+            }
+        }
     }
     
     private func calculateNextInspectionDate() -> Date? {
@@ -305,7 +321,7 @@ struct ChecklistItemView: View {
                     Text(inv("na")).tag(Inspection.ChecklistItem.ChecklistItemStatus.notApplicable)
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: status) { oldValue, newValue in
+                .onValueChange(of: status) { _ in
                     updateItem()
                 }
                 
@@ -316,7 +332,7 @@ struct ChecklistItemView: View {
                     TextEditor(text: $comment)
                         .frame(height: 100)
                         .border(Color.gray, width: 1)
-                        .onChange(of: comment) { oldValue, newValue in
+                        .onValueChange(of: comment) { _ in
                             updateItem()
                         }
                 }
@@ -344,31 +360,64 @@ struct ChecklistItemView: View {
 struct SimpleSignaturePadView: View {
     @Binding var signature: UIImage?
     @Environment(\.dismiss) var dismiss
-    @State private var path = Path()
+    @State private var strokes: [[CGPoint]] = []
+    @State private var currentStroke: [CGPoint] = []
+    @State private var canvasSize: CGSize = .zero
     @StateObject private var localizationService = LocalizationService.shared
 
     private func inv(_ key: String) -> String {
         localizationService.localizedString(key, table: "inventory")
+    }
+
+    private var hasInk: Bool {
+        !strokes.isEmpty || currentStroke.count >= 2
     }
     
     var body: some View {
         NavigationView {
             VStack {
                 Canvas { context, size in
-                    context.stroke(path, with: .color(.black), lineWidth: 2)
+                    let style = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
+                    for stroke in strokes where stroke.count >= 2 {
+                        var path = Path()
+                        path.addLines(stroke)
+                        context.stroke(path, with: .color(.black), style: style)
+                    }
+                    if currentStroke.count >= 2 {
+                        var path = Path()
+                        path.addLines(currentStroke)
+                        context.stroke(path, with: .color(.black), style: style)
+                    }
                 }
                 .frame(height: 300)
                 .background(Color.white)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: SignatureCanvasSizeKey.self, value: geo.size)
+                    }
+                )
+                .onPreferenceChange(SignatureCanvasSizeKey.self) { canvasSize = $0 }
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            path.addLine(to: value.location)
+                            if currentStroke.isEmpty {
+                                currentStroke = [value.location]
+                            } else {
+                                currentStroke.append(value.location)
+                            }
+                        }
+                        .onEnded { _ in
+                            if currentStroke.count >= 2 {
+                                strokes.append(currentStroke)
+                            }
+                            currentStroke = []
                         }
                 )
                 
                 HStack {
                     Button(inv("clear")) {
-                        path = Path()
+                        strokes = []
+                        currentStroke = []
                     }
                     
                     Spacer()
@@ -378,14 +427,55 @@ struct SimpleSignaturePadView: View {
                     }
                     
                     Button(inv("done")) {
-                        // TODO: Convert path to image
-                        dismiss()
+                        if let image = renderSignatureImage() {
+                            signature = image
+                            dismiss()
+                        }
                     }
+                    .disabled(!hasInk)
                 }
                 .padding()
             }
             .navigationTitle(inv("signature"))
         }
+    }
+
+    private func renderSignatureImage() -> UIImage? {
+        var all = strokes
+        if currentStroke.count >= 2 {
+            all.append(currentStroke)
+        }
+        guard !all.isEmpty else { return nil }
+
+        let source = canvasSize.width > 1 && canvasSize.height > 1
+            ? canvasSize
+            : CGSize(width: 900, height: 300)
+        let scale: CGFloat = 2
+        let pixelSize = CGSize(width: source.width * scale, height: source.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: pixelSize)
+        return renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: pixelSize))
+            UIColor.black.setStroke()
+            for stroke in all where stroke.count >= 2 {
+                let path = UIBezierPath()
+                path.lineWidth = 3 * scale
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.move(to: CGPoint(x: stroke[0].x * scale, y: stroke[0].y * scale))
+                for point in stroke.dropFirst() {
+                    path.addLine(to: CGPoint(x: point.x * scale, y: point.y * scale))
+                }
+                path.stroke()
+            }
+        }
+    }
+}
+
+private struct SignatureCanvasSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
     }
 }
 

@@ -8,13 +8,33 @@
 import SwiftUI
 
 struct InventoryListView: View {
-    @StateObject private var viewModel = InventoryViewModel()
+    @EnvironmentObject private var viewModel: InventoryViewModel
     @StateObject private var localizationService = LocalizationService.shared
     @State private var viewMode: ViewMode = .list
     @State private var showFilters = false
     @State private var showAddItem = false
     @State private var showBulkActions = false
-    @State private var selectedItem: GearItem?
+    @State private var destination: InventoryDestination?
+    @State private var pendingDelete: GearItem?
+
+    private enum InventoryDestination: Identifiable {
+        case details(GearItem)
+        case checkout(GearItem)
+        case inspection(GearItem)
+        case edit(GearItem)
+
+        var id: String {
+            switch self {
+            case .details(let item): return "details-\(item.id)"
+            case .checkout(let item): return "checkout-\(item.id)"
+            case .inspection(let item): return "inspection-\(item.id)"
+            case .edit(let item): return "edit-\(item.id)"
+            }
+        }
+    }
+    @State private var showBulkLocation = false
+    @State private var showBulkStatus = false
+    @State private var actionError: String?
 
     private func inv(_ key: String) -> String {
         localizationService.localizedString(key, table: "inventory")
@@ -32,10 +52,27 @@ struct InventoryListView: View {
             case .cards: return "rectangle.grid.1x2"
             }
         }
+
+        var titleKey: String {
+            switch self {
+            case .list: return "viewModeList"
+            case .grouped: return "viewModeGrouped"
+            case .cards: return "viewModeCards"
+            }
+        }
     }
     
     var body: some View {
         VStack(spacing: 0) {
+            if viewModel.remoteStale {
+                Text(inv("staleBanner"))
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+            }
             // Search and View Mode
             searchAndToolbar
             
@@ -49,12 +86,16 @@ struct InventoryListView: View {
             }
         }
         .navigationTitle(inv("inventoryTitle"))
+        .refreshable {
+            await viewModel.loadAllData()
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if !viewModel.selectedItems.isEmpty {
                     Button(inv("actions")) {
                         showBulkActions = true
                     }
+                    .disabled(viewModel.remoteStale)
                 }
                 
                 Menu {
@@ -64,7 +105,7 @@ struct InventoryListView: View {
                     
                     Picker(inv("viewMode"), selection: $viewMode) {
                         ForEach(ViewMode.allCases, id: \.self) { mode in
-                            Label(mode.rawValue.capitalized, systemImage: mode.icon)
+                            Label(inv(mode.titleKey), systemImage: mode.icon)
                                 .tag(mode)
                         }
                     }
@@ -72,6 +113,7 @@ struct InventoryListView: View {
                     Button(action: { showAddItem = true }) {
                         Label(inv("addItem"), systemImage: "plus")
                     }
+                    .disabled(viewModel.remoteStale)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -83,8 +125,17 @@ struct InventoryListView: View {
         .sheet(isPresented: $showAddItem) {
             AddEditItemView(item: nil, viewModel: viewModel)
         }
-        .sheet(item: $selectedItem) { item in
-            ItemDetailView(item: item, viewModel: viewModel)
+        .sheet(item: $destination) { destination in
+            switch destination {
+            case .details(let item):
+                ItemDetailView(item: item, viewModel: viewModel)
+            case .checkout(let item):
+                CheckoutView(items: [item], viewModel: viewModel)
+            case .inspection(let item):
+                InspectionView(item: item, viewModel: viewModel)
+            case .edit(let item):
+                AddEditItemView(item: item, viewModel: viewModel)
+            }
         }
         .actionSheet(isPresented: $showBulkActions) {
             ActionSheet(
@@ -92,13 +143,25 @@ struct InventoryListView: View {
                 message: Text("\(viewModel.selectedItems.count) \(inv("itemsSelected"))"),
                 buttons: [
                     .default(Text(inv("changeLocation"))) {
-                        // Show location picker
+                        guard !viewModel.remoteStale else {
+                            actionError = inv("mutationsBlocked")
+                            return
+                        }
+                        guard !viewModel.locations.isEmpty else {
+                            actionError = inv("noLocations")
+                            return
+                        }
+                        showBulkLocation = true
                     },
                     .default(Text(inv("changeStatus"))) {
-                        // Show status picker
+                        guard !viewModel.remoteStale else {
+                            actionError = inv("mutationsBlocked")
+                            return
+                        }
+                        showBulkStatus = true
                     },
                     .default(Text(inv("export"))) {
-                        // Export selected items
+                        exportSelectedCSV()
                     },
                     .cancel(Text(inv("cancel"))),
                     .destructive(Text(inv("deselectAll"))) {
@@ -106,6 +169,39 @@ struct InventoryListView: View {
                     }
                 ]
             )
+        }
+        .sheet(isPresented: $showBulkLocation) {
+            InventoryBulkLocationSheet(viewModel: viewModel) { locationId in
+                Task { await applyBulk { try await viewModel.bulkUpdateLocation(locationId) } }
+            }
+        }
+        .sheet(isPresented: $showBulkStatus) {
+            InventoryBulkStatusSheet { status in
+                Task { await applyBulk { try await viewModel.bulkUpdateStatus(status) } }
+            }
+        }
+        .alert(inv("delete"), isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        )) {
+            Button(inv("cancel"), role: .cancel) { pendingDelete = nil }
+            Button(inv("delete"), role: .destructive) {
+                guard let item = pendingDelete else { return }
+                pendingDelete = nil
+                Task { await deleteItem(item) }
+            }
+        } message: {
+            Text(pendingDelete?.displayName ?? "")
+        }
+        .alert(localizationService.localizedString("error", table: "common"), isPresented: Binding(
+            get: { actionError != nil },
+            set: { if !$0 { actionError = nil } }
+        )) {
+            Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                actionError = nil
+            }
+        } message: {
+            Text(actionError ?? "")
         }
         .task {
             await viewModel.loadAllData()
@@ -155,6 +251,12 @@ struct InventoryListView: View {
                                 viewModel.selectedCondition = nil
                             }
                         }
+
+                        if viewModel.filterInspectionOverdue {
+                            FilterChip(title: inv("kpiInspectionOverdue")) {
+                                viewModel.filterInspectionOverdue = false
+                            }
+                        }
                         
                         if let locationId = viewModel.selectedLocationId,
                            let location = viewModel.locations.first(where: { $0.id == locationId }) {
@@ -175,6 +277,7 @@ struct InventoryListView: View {
         viewModel.selectedCategory != nil ||
         viewModel.selectedStatus != nil ||
         viewModel.selectedCondition != nil ||
+        viewModel.filterInspectionOverdue ||
         viewModel.selectedLocationId != nil
     }
     
@@ -195,16 +298,7 @@ struct InventoryListView: View {
     private var listView: some View {
         List {
             ForEach(viewModel.filteredItems) { item in
-                InventoryListItemRow(
-                    item: item,
-                    isSelected: viewModel.selectedItems.contains(item.id),
-                    onSelect: {
-                        viewModel.toggleSelection(item.id)
-                    },
-                    onTap: {
-                        selectedItem = item
-                    }
-                )
+                inventoryRow(for: item)
             }
         }
         .listStyle(.plain)
@@ -216,16 +310,7 @@ struct InventoryListView: View {
             ForEach(Array(viewModel.groupedByCategory.keys.sorted(by: { $0.rawValue < $1.rawValue })), id: \.self) { category in
                 Section(header: Text(category.displayName)) {
                     ForEach(viewModel.groupedByCategory[category] ?? []) { item in
-                        InventoryListItemRow(
-                            item: item,
-                            isSelected: viewModel.selectedItems.contains(item.id),
-                            onSelect: {
-                                viewModel.toggleSelection(item.id)
-                            },
-                            onTap: {
-                                selectedItem = item
-                            }
-                        )
+                        inventoryRow(for: item)
                     }
                 }
             }
@@ -248,7 +333,7 @@ struct InventoryListView: View {
                             viewModel.toggleSelection(item.id)
                         },
                         onTap: {
-                            selectedItem = item
+                            destination = .details(item)
                         }
                     )
                 }
@@ -297,14 +382,127 @@ struct InventoryListView: View {
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    private func inventoryRow(for item: GearItem) -> some View {
+        let live = viewModel.gearItems.first(where: { $0.id == item.id }) ?? item
+        return InventoryListItemRow(
+            item: live,
+            isSelected: viewModel.selectedItems.contains(item.id),
+            mutationsEnabled: !viewModel.remoteStale,
+            onSelect: { viewModel.toggleSelection(item.id) },
+            onTap: { destination = .details(item) },
+            onCheckout: { destination = .checkout(live) },
+            onCheckIn: { Task { await checkIn(live) } },
+            onInspection: { destination = .inspection(live) },
+            onEdit: { destination = .edit(live) },
+            onDelete: { pendingDelete = live }
+        )
+    }
+
+    private func checkIn(_ item: GearItem) async {
+        do {
+            try await viewModel.checkInItem(item.id)
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
+        }
+    }
+
+    private func deleteItem(_ item: GearItem) async {
+        do {
+            try await viewModel.deleteGearItem(item.id)
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
+        }
+    }
+
+    private func applyBulk(_ work: () async throws -> Void) async {
+        do {
+            try await work()
+        } catch {
+            actionError = NetworkError.userFacingMessage(error)
+        }
+    }
+
+    private func exportSelectedCSV() {
+        let rows = viewModel.gearItems.filter { viewModel.selectedItems.contains($0.id) && !$0.isDeleted }
+        guard !rows.isEmpty else { return }
+        var csv = "id,name,category,status,condition,serialNumber\n"
+        for item in rows {
+            let serial = item.serialNumber?.replacingOccurrences(of: "\"", with: "'") ?? ""
+            let name = item.name.replacingOccurrences(of: "\"", with: "'")
+            csv += "\(item.id),\"\(name)\",\(item.category.rawValue),\(item.status.rawValue),\(item.condition.rawValue),\"\(serial)\"\n"
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("divehub-inventory-selected-\(Int(Date().timeIntervalSince1970)).csv")
+        do {
+            try csv.write(to: url, atomically: true, encoding: .utf8)
+            SharePresenter.present(items: [url])
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+}
+
+private struct InventoryBulkLocationSheet: View {
+    @ObservedObject var viewModel: InventoryViewModel
+    let onPick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var localizationService = LocalizationService.shared
+
+    var body: some View {
+        NavigationView {
+            List(viewModel.locations) { location in
+                Button(location.name) {
+                    onPick(location.id)
+                    dismiss()
+                }
+            }
+            .navigationTitle(localizationService.localizedString("changeLocation", table: "inventory"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(localizationService.localizedString("cancel", table: "inventory")) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct InventoryBulkStatusSheet: View {
+    let onPick: (GearItem.GearStatus) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var localizationService = LocalizationService.shared
+
+    var body: some View {
+        NavigationView {
+            List(GearItem.GearStatus.allCases, id: \.self) { status in
+                Button(status.displayName) {
+                    onPick(status)
+                    dismiss()
+                }
+            }
+            .navigationTitle(localizationService.localizedString("changeStatus", table: "inventory"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(localizationService.localizedString("cancel", table: "inventory")) { dismiss() }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Inventory List Item Row
 struct InventoryListItemRow: View {
     let item: GearItem
     let isSelected: Bool
+    var showsQuickActions: Bool = true
+    let mutationsEnabled: Bool
     let onSelect: () -> Void
     let onTap: () -> Void
+    let onCheckout: () -> Void
+    let onCheckIn: () -> Void
+    let onInspection: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
 
     @StateObject private var localizationService = LocalizationService.shared
 
@@ -374,33 +572,45 @@ struct InventoryListItemRow: View {
             }
             
             Spacer()
-            
-            // Quick actions
+
+            if showsQuickActions {
             Menu {
-                Button(action: {}) {
-                    Label(inv("checkOut"), systemImage: "arrow.up.circle")
+                if item.status == .issued {
+                    Button(action: onCheckIn) {
+                        Label(inv("checkIn"), systemImage: "arrow.down.circle")
+                    }
+                    .disabled(!mutationsEnabled)
+                } else if item.status == .available {
+                    Button(action: onCheckout) {
+                        Label(inv("checkOut"), systemImage: "arrow.up.circle")
+                    }
+                    .disabled(!mutationsEnabled)
                 }
-                
-                Button(action: {}) {
+
+                Button(action: onInspection) {
                     Label(inv("inspection"), systemImage: "checkmark.shield")
                 }
-                
+                .disabled(!mutationsEnabled)
+
                 Button(action: onTap) {
                     Label(inv("details"), systemImage: "info.circle")
                 }
-                
+
                 Divider()
-                
-                Button(action: {}) {
+
+                Button(action: onEdit) {
                     Label(inv("edit"), systemImage: "pencil")
                 }
-                
-                Button(role: .destructive, action: {}) {
+                .disabled(!mutationsEnabled)
+
+                Button(role: .destructive, action: onDelete) {
                     Label(inv("delete"), systemImage: "trash")
                 }
+                .disabled(!mutationsEnabled)
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundColor(.secondary)
+            }
             }
         }
         .padding(.vertical, 8)
@@ -625,6 +835,7 @@ struct FiltersView: View {
                         viewModel.selectedCategory = nil
                         viewModel.selectedStatus = nil
                         viewModel.selectedCondition = nil
+                        viewModel.filterInspectionOverdue = false
                         viewModel.selectedLocationId = nil
                     }
                 }
@@ -646,4 +857,5 @@ struct FiltersView: View {
     NavigationView {
         InventoryListView()
     }
+    .environmentObject(InventoryViewModel())
 }

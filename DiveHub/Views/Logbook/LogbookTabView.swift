@@ -24,7 +24,11 @@ struct LogbookTabView: View {
                 } else {
                     List {
                         Section {
-                            StatisticsCard(statistics: viewModel.statistics)
+                            NavigationLink(destination: StatisticsView()) {
+                                StatisticsCard(statistics: viewModel.statistics)
+                            }
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
                         }
                         
                         Section {
@@ -34,7 +38,7 @@ struct LogbookTabView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
-                                        viewModel.deleteLog(log)
+                                        Task { await viewModel.deleteLog(log) }
                                     } label: {
                                         Label(localizationService.localizedString("delete"), systemImage: "trash")
                                     }
@@ -57,12 +61,18 @@ struct LogbookTabView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     HStack(spacing: 16) {
+                        NavigationLink(destination: StatisticsView()) {
+                            Image(systemName: "chart.bar.fill")
+                                .font(.title3)
+                        }
+                        .accessibilityLabel(localizationService.localizedString("statistics", table: "logbook"))
+
                         Menu {
                             ForEach(LogbookViewModel.SortOption.allCases, id: \.rawValue) { option in
                                 Button {
                                     viewModel.sortOption = option
                                 } label: {
-                                    Label(sortTitle(option), systemImage: viewModel.sortOption == option ? "checkmark" : "")
+                                    Label(sortTitle(option), systemImage: viewModel.sortOption == option ? "checkmark" : "circle")
                                 }
                             }
                         } label: {
@@ -79,7 +89,7 @@ struct LogbookTabView: View {
             .searchable(
                 text: $viewModel.searchText,
                 placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: "Search by title, location, notes, marine life"
+                prompt: localizationService.localizedString("logbookSearchPrompt", table: "logbook")
             )
             .sheet(isPresented: $showAddLog) {
                 AddDiveLogView()
@@ -92,6 +102,20 @@ struct LogbookTabView: View {
             .sheet(item: $shareLog) { log in
                 ShareDiveView(log: log)
             }
+            .alert(
+                localizationService.localizedString("error", table: "common"),
+                isPresented: Binding(
+                    get: { viewModel.error != nil },
+                    set: { if !$0 { viewModel.error = nil } }
+                )
+            ) {
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    viewModel.error = nil
+                }
+            } message: {
+                Text(viewModel.error.map { NetworkError.userFacingMessage($0) } ?? "")
+            }
+            // Offline sync failures surface via MainTabView → OfflineDiveLogSyncMonitor alert.
             .task {
                 await viewModel.loadLogs()
             }
@@ -105,13 +129,15 @@ struct LogbookTabView: View {
     }
 
     private func sortTitle(_ option: LogbookViewModel.SortOption) -> String {
+        let key: String
         switch option {
-        case .newestFirst: return "Newest first"
-        case .oldestFirst: return "Oldest first"
-        case .depth: return "By depth"
-        case .duration: return "By duration"
-        case .alphabet: return "Alphabetical"
+        case .newestFirst: key = "sortNewest"
+        case .oldestFirst: key = "sortOldest"
+        case .depth: key = "sortDepth"
+        case .duration: key = "sortDuration"
+        case .alphabet: key = "sortAlpha"
         }
+        return LocalizationService.shared.localizedString(key, table: "logbook")
     }
 }
 
@@ -127,14 +153,30 @@ struct StatisticsCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    StatItem(title: "Total dives", value: "\(statistics.totalDives)")
-                    StatItem(title: "Total time", value: formatBottomTime(statistics.totalBottomTime))
-                    StatItem(title: "Max depth", value: formatDepth(statistics.deepestDive))
-                    StatItem(title: "Avg depth", value: formatDepth(statistics.averageDepth))
-                    StatItem(title: "Avg temp", value: formatTemperature(statistics.averageWaterTemperature))
-                    StatItem(title: "Avg visibility", value: formatDistance(statistics.averageVisibility))
-                    StatItem(title: "Unique sites", value: "\(statistics.uniqueDiveSitesCount)")
-                    StatItem(title: "Unique centers", value: "\(statistics.uniqueDiveCentersCount)")
+                    StatItem(
+                        title: localizationService.localizedString("totalDives", table: "logbook"),
+                        value: "\(statistics.totalDives)"
+                    )
+                    StatItem(
+                        title: localizationService.localizedString("bottomTime", table: "logbook"),
+                        value: formatBottomTime(statistics.totalBottomTime)
+                    )
+                    StatItem(
+                        title: localizationService.localizedString("deepest", table: "logbook"),
+                        value: formatDepth(statistics.deepestDive)
+                    )
+                    StatItem(
+                        title: localizationService.localizedString("avgDepth", table: "logbook"),
+                        value: formatDepth(statistics.averageDepth)
+                    )
+                    StatItem(
+                        title: localizationService.localizedString("waterTemp", table: "logbook"),
+                        value: formatTemperature(statistics.averageWaterTemperature)
+                    )
+                    StatItem(
+                        title: localizationService.localizedString("visibility", table: "logbook"),
+                        value: formatDistance(statistics.averageVisibility)
+                    )
                 }
             }
         }
@@ -272,16 +314,15 @@ struct DiveLogRow: View {
     }
     
     private var displayName: String {
-        if let diveSiteName = diveSiteName {
-            return diveSiteName
-        } else if let diveCenterName = diveCenterName {
-            return diveCenterName
-        } else if !log.location.name.isEmpty {
-            return log.location.name
-        } else {
-            let safeNumber = max(log.diveNumber, fallbackIndex)
-            return "Dive \(safeNumber)"
-        }
+        DiveLogTitle.resolve(
+            customTitle: log.title,
+            reefOrSite: diveSiteName
+                ?? log.locationName
+                ?? (log.location.name.isEmpty ? nil : log.location.name)
+                ?? diveCenterName,
+            date: log.date,
+            diveNumber: max(log.diveNumber, fallbackIndex)
+        )
     }
 
     private var subTitle: String? {

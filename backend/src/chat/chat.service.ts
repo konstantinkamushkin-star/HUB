@@ -8,6 +8,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
@@ -23,7 +24,9 @@ import { ChatParticipant } from './entities/chat-participant.entity';
 import { ChatMessageEntity } from './entities/chat-message.entity';
 import { ChatPeerTypeDto, OpenChatDto } from './dto/open-chat.dto';
 import { SendChatMessageDto } from './dto/send-chat-message.dto';
-import { normalizeStoredMediaUrl } from '../common/media-url.util';
+import { resolveJwtSecret } from '../auth/jwt-secret.util';
+import { withFreshPrivateMediaSignature } from '../media/media-signed-url.util';
+import { MediaService } from '../media/media.service';
 import { randomUUID } from 'crypto';
 
 function pgDriverMeta(err: unknown): {
@@ -54,6 +57,17 @@ const SUPPORT_STAFF_ROLES = [
   'SUPPORT',
 ] as const;
 
+/** Peer-facing label — never raw email (privacy / authz). */
+function userPublicDisplayName(
+  u: Pick<User, 'firstName' | 'lastName' | 'username'>,
+): string {
+  const full = `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim();
+  if (full) return full;
+  const un = String(u.username ?? '').trim();
+  if (un) return un;
+  return 'Diver';
+}
+
 function senderDisplayName(
   senderType: string,
   senderId: string,
@@ -64,7 +78,7 @@ function senderDisplayName(
   if (senderType === 'user') {
     const u = userCache.get(senderId);
     if (u) {
-      return `${u.firstName} ${u.lastName}`.trim() || u.email;
+      return userPublicDisplayName(u);
     }
     return 'User';
   }
@@ -127,9 +141,77 @@ export class ChatService {
     private readonly eventEmitter: EventEmitter2,
     private readonly pushService: PushService,
     private readonly notificationsService: NotificationsService,
+    private readonly configService: ConfigService,
+    private readonly mediaService: MediaService,
     @InjectDataSource()
     private readonly dataSource: DataSource,
   ) {}
+
+  private mediaSecret(): string {
+    return resolveJwtSecret(this.configService);
+  }
+
+  private signMediaUrl(
+    url: string | null | undefined,
+    conversationId?: string | null,
+  ): string | null {
+    return withFreshPrivateMediaSignature(url, this.mediaSecret(), {
+      conversationId: conversationId ?? undefined,
+    });
+  }
+
+  /**
+   * On-read: move legacy flat/public chat attachment files into
+   * `user-media/chat/` and persist rewritten canonical URLs so HMAC-only
+   * leaks close without waiting for a one-shot script. Disk move alone
+   * (same canonical path) still locks GET via chat/ ACL.
+   */
+  private async migrateMessageAttachmentsOnRead(
+    messages: ChatMessageEntity[],
+  ): Promise<void> {
+    for (const m of messages) {
+      if (!m.attachments?.length) continue;
+      const next: NonNullable<ChatMessageEntity['attachments']> = [];
+      for (const att of m.attachments) {
+        if (!att || typeof att !== 'object') {
+          next.push(att);
+          continue;
+        }
+        // On-read: never strip signatures before scoping — but do not pass an
+        // owner (flat private avatars/certs must not be relocated into chat/).
+        // Non-media / off-origin URLs return null — drop them from legacy rows.
+        const scopedUrl =
+          await this.mediaService.ensureChatScopedPrivateMedia(att.url);
+        if (!scopedUrl) {
+          continue;
+        }
+        let scopedThumb = att.thumbnailURL;
+        if (att.thumbnailURL) {
+          scopedThumb =
+            (await this.mediaService.ensureChatScopedPrivateMedia(
+              att.thumbnailURL,
+            )) ?? undefined;
+        }
+        next.push({
+          ...att,
+          url: scopedUrl,
+          ...(scopedThumb != null ? { thumbnailURL: scopedThumb } : {}),
+        });
+      }
+      const before = JSON.stringify(m.attachments);
+      const after = JSON.stringify(next);
+      m.attachments = next;
+      if (before === after) continue;
+      try {
+        await this.messageRepository.update(
+          { id: m.id },
+          { attachments: next },
+        );
+      } catch {
+        // Best-effort persist; response still uses migrated in-memory URLs.
+      }
+    }
+  }
 
   private isSupportConversationKind(kind: string | undefined): boolean {
     if (!kind) return false;
@@ -210,6 +292,82 @@ export class ChatService {
     }
   }
 
+  /**
+   * Buddy-only USER_USER threads must not stay writable after the peer closes
+   * their Find-buddy questionnaire (openConversation already enforces this at
+   * create time; sendMessage must re-check).
+   */
+  private async assertUserUserMessagingStillAllowed(
+    conversationId: string,
+    userId: string,
+  ): Promise<void> {
+    const conv = await this.convRepository.findOne({
+      where: { id: conversationId },
+    });
+    if (!conv || conv.kind !== 'USER_USER') {
+      return;
+    }
+
+    const peers = await this.participantRepository.find({
+      where: { conversationId, participantType: 'user' },
+    });
+    const peerId = peers
+      .map((p) => p.participantId)
+      .find((id) => id !== userId);
+    if (!peerId) {
+      return;
+    }
+
+    const friends = await this.friendsService.listFriendUserIds(userId);
+    if (friends.includes(peerId)) {
+      return;
+    }
+
+    const buddyOk = await this.buddySearchService.canMessageUser(
+      userId,
+      peerId,
+    );
+    if (!buddyOk) {
+      throw new ForbiddenException(
+        'This buddy chat is closed. You can only message accepted friends or divers with an open buddy form.',
+      );
+    }
+  }
+
+  /**
+   * Ticket create may bind conversationId — only the reporter's own support
+   * threads (APP_SUPPORT_TOPIC / CONTRIBUTION_SUPPORT) are allowed.
+   */
+  async assertUserOwnsSupportConversation(
+    userId: string,
+    conversationId: string,
+  ): Promise<boolean> {
+    const conv = await this.convRepository.findOne({
+      where: { id: conversationId },
+    });
+    if (
+      !conv ||
+      (conv.kind !== 'APP_SUPPORT_TOPIC' &&
+        conv.kind !== 'CONTRIBUTION_SUPPORT')
+    ) {
+      return false;
+    }
+    if (
+      conv.kind === 'APP_SUPPORT_TOPIC' &&
+      !String(conv.canonicalKey ?? '').startsWith(`app:${userId}:topic:`)
+    ) {
+      return false;
+    }
+    const row = await this.participantRepository.findOne({
+      where: {
+        conversationId,
+        participantType: 'user',
+        participantId: userId,
+      },
+    });
+    return !!row;
+  }
+
   private async resolvePeerTitle(
     peerType: ChatPeerTypeDto,
     peerId: string,
@@ -219,7 +377,7 @@ export class ChatService {
       if (!u) {
         throw new NotFoundException('User not found');
       }
-      return `${u.firstName} ${u.lastName}`.trim() || u.email;
+      return userPublicDisplayName(u);
     }
     if (peerType === ChatPeerTypeDto.dive_center) {
       const c = await this.diveCenterRepository.findOne({ where: { id: peerId } });
@@ -235,7 +393,57 @@ export class ChatService {
     return s.name;
   }
 
-  /** Maps DB/runtime errors to HttpException so Nest does not return generic "Internal server error". */
+  /**
+   * Center/shop symbolic peers are not enough for inbox/push/reply (all user-scoped).
+   * Also attach `owner_id` as a user participant so the business can see and answer.
+   */
+  private async ensureBusinessOwnerUserParticipant(
+    conversationId: string,
+    peerType: ChatPeerTypeDto.dive_center | ChatPeerTypeDto.shop | string,
+    peerId: string,
+    excludeUserId?: string,
+  ): Promise<void> {
+    let ownerId = '';
+    if (peerType === ChatPeerTypeDto.dive_center || peerType === 'dive_center') {
+      const c = await this.diveCenterRepository.findOne({ where: { id: peerId } });
+      ownerId = String(c?.owner_id ?? '').trim();
+    } else if (peerType === ChatPeerTypeDto.shop || peerType === 'shop') {
+      const s = await this.shopRepository.findOne({ where: { id: peerId } });
+      ownerId = String(s?.owner_id ?? '').trim();
+    }
+    if (!ownerId || (excludeUserId && ownerId === excludeUserId)) {
+      return;
+    }
+    const existing = await this.participantRepository.findOne({
+      where: {
+        conversationId,
+        participantType: 'user',
+        participantId: ownerId,
+      },
+    });
+    if (existing) return;
+    try {
+      await this.participantRepository.save(
+        this.participantRepository.create({
+          conversationId,
+          participantType: 'user',
+          participantId: ownerId,
+          lastReadAt: null,
+        }),
+      );
+    } catch (err: unknown) {
+      const { code } = pgDriverMeta(err);
+      // Concurrent open — unique PK means already attached.
+      if (code !== '23505') {
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Maps DB/runtime errors to a client-safe HttpException.
+   * PG detail / schema hints stay in server logs only (no info leak).
+   */
   private failOpenConversation(err: unknown, logLabel: string): never {
     if (err instanceof HttpException) {
       throw err;
@@ -249,17 +457,15 @@ export class ChatService {
       `${logLabel} code=${code}: ${text}`,
       err instanceof Error ? err.stack : undefined,
     );
-    if (code === '42P01') {
+    if (code === '42P01' || code === '42703') {
       throw new ServiceUnavailableException(
-        'Chat tables missing: apply backend/migrations/010_create_chat.sql (and 011_chat_attachments_push_devices.sql if needed).',
+        'Chat is temporarily unavailable. Please try again later.',
       );
     }
-    if (code === '42703') {
-      throw new ServiceUnavailableException(
-        'Chat schema incomplete: apply backend/migrations/011_chat_attachments_push_devices.sql',
-      );
-    }
-    throw new HttpException(text, HttpStatus.INTERNAL_SERVER_ERROR);
+    throw new HttpException(
+      'Could not open conversation. Please try again later.',
+      HttpStatus.INTERNAL_SERVER_ERROR,
+    );
   }
 
   async openConversation(userId: string, dto: OpenChatDto) {
@@ -341,6 +547,15 @@ export class ChatService {
           await this.participantRepository.save(
             rows.map((r) => this.participantRepository.create(r)),
           );
+          // Owner must be a user participant or inbox/push/reply never reach them.
+          if (dto.peerType !== ChatPeerTypeDto.user) {
+            await this.ensureBusinessOwnerUserParticipant(
+              conv.id,
+              dto.peerType,
+              dto.peerId,
+              userId,
+            );
+          }
         } catch (err: unknown) {
           if (err instanceof HttpException) {
             throw err;
@@ -369,6 +584,16 @@ export class ChatService {
       if (!conv) {
         throw new ServiceUnavailableException(
           'Could not open conversation (race or inconsistent state). Retry.',
+        );
+      }
+
+      // Heal legacy center/shop threads that only stored the symbolic peer.
+      if (dto.peerType !== ChatPeerTypeDto.user) {
+        await this.ensureBusinessOwnerUserParticipant(
+          conv.id,
+          dto.peerType,
+          dto.peerId,
+          userId,
         );
       }
 
@@ -428,21 +653,33 @@ export class ChatService {
     ) {
       senderName = CHAT_SUPPORT_DISPLAY_NAME;
     }
+    const rawAvatar = senderAvatarUrl(
+      m.senderType,
+      m.senderId,
+      userCache,
+      centerCache,
+      shopCache,
+    );
+    const attachments = (m.attachments ?? null)?.map((att) => ({
+      ...att,
+      url: this.signMediaUrl(att.url, m.conversationId) ?? att.url,
+      ...(att.thumbnailURL
+        ? {
+            thumbnailURL:
+              this.signMediaUrl(att.thumbnailURL, m.conversationId) ??
+              att.thumbnailURL,
+          }
+        : {}),
+    }));
     return {
       id: m.id,
       conversationId: m.conversationId,
       senderId: m.senderId,
       senderName,
-      senderAvatarUrl: senderAvatarUrl(
-        m.senderType,
-        m.senderId,
-        userCache,
-        centerCache,
-        shopCache,
-      ),
+      senderAvatarUrl: this.signMediaUrl(rawAvatar),
       content: m.content,
       messageType: m.messageType,
-      attachments: m.attachments ?? null,
+      attachments: attachments ?? null,
       location: null,
       isRead: true,
       createdAt: m.createdAt,
@@ -456,9 +693,31 @@ export class ChatService {
     const parts = await this.participantRepository.find({
       where: { conversationId },
     });
-    return parts
-      .filter((p) => p.participantType === 'user' && p.participantId !== excludeUserId)
-      .map((p) => p.participantId);
+    const ids = new Set(
+      parts
+        .filter(
+          (p) =>
+            p.participantType === 'user' && p.participantId !== excludeUserId,
+        )
+        .map((p) => p.participantId),
+    );
+    // Safety net for legacy threads that never attached the owner as a user.
+    for (const p of parts) {
+      if (p.participantType === 'dive_center') {
+        const c = await this.diveCenterRepository.findOne({
+          where: { id: p.participantId },
+        });
+        const ownerId = String(c?.owner_id ?? '').trim();
+        if (ownerId && ownerId !== excludeUserId) ids.add(ownerId);
+      } else if (p.participantType === 'shop') {
+        const s = await this.shopRepository.findOne({
+          where: { id: p.participantId },
+        });
+        const ownerId = String(s?.owner_id ?? '').trim();
+        if (ownerId && ownerId !== excludeUserId) ids.add(ownerId);
+      }
+    }
+    return [...ids];
   }
 
   async serializeConversation(conversationId: string, viewerId: string) {
@@ -500,8 +759,7 @@ export class ChatService {
           where: { id: p.participantId },
         });
         if (u) {
-          const raw =
-            `${u.firstName} ${u.lastName}`.trim() || u.email;
+          const raw = userPublicDisplayName(u);
           const peerIsStaff = staffIdsForPeer.has(p.participantId);
           if (
             this.isSupportConversationKind(conv.kind) &&
@@ -599,11 +857,27 @@ export class ChatService {
       (p) => p.participantType === 'user',
     ).length;
 
+    // Closed buddy threads stay readable in the inbox but are not writable
+    // unless the peer is an accepted friend or still has an open buddy form.
+    let canSendMessages = true;
+    if (conv.kind === 'USER_USER') {
+      const peerId = peerUserIds[0];
+      if (peerId) {
+        const friends = await this.friendsService.listFriendUserIds(viewerId);
+        if (!friends.includes(peerId)) {
+          canSendMessages = await this.buddySearchService.canMessageUser(
+            viewerId,
+            peerId,
+          );
+        }
+      }
+    }
+
     return {
       id: conv.id,
       participants: peerIds,
       peerDisplayName,
-      peerAvatarUrl,
+      peerAvatarUrl: this.signMediaUrl(peerAvatarUrl),
       diveCenterId: conv.diveCenterId,
       shopId: conv.shopId,
       bookingId: conv.bookingId,
@@ -616,6 +890,7 @@ export class ChatService {
       updatedAt: conv.updatedAt,
       kind: conv.kind,
       topicId,
+      canSendMessages,
     };
   }
 
@@ -681,6 +956,18 @@ export class ChatService {
         lastReadAt: null,
       }),
     );
+  }
+
+  /** Remove a user from a trip group chat (leave / organizer kick). Idempotent. */
+  async removeUserFromTripGroupChat(
+    conversationId: string,
+    userId: string,
+  ): Promise<void> {
+    await this.participantRepository.delete({
+      conversationId,
+      participantType: 'user',
+      participantId: userId,
+    });
   }
 
   /** Resolve marketplace / group trip chat by `canonicalKey = trip:{tripId}`. */
@@ -813,6 +1100,9 @@ export class ChatService {
           }
         : undefined;
 
+    // Migrate legacy flat / public attachment bytes into chat/ (cid+JWT) on read.
+    await this.migrateMessageAttachmentsOnRead(page);
+
     const messages = page.map((m) =>
       this.buildSerializedMessage(
         m,
@@ -829,16 +1119,48 @@ export class ChatService {
 
   async sendMessage(userId: string, dto: SendChatMessageDto) {
     await this.assertParticipant(dto.conversationId, userId);
+    await this.assertUserUserMessagingStillAllowed(dto.conversationId, userId);
 
     const type = dto.messageType ?? 'text';
     let content = (dto.content ?? '').trim();
-    const attachments = dto.attachments?.map((att) => ({
-      ...att,
-      url: normalizeStoredMediaUrl(att.url),
-      thumbnailURL: att.thumbnailURL
-        ? normalizeStoredMediaUrl(att.thumbnailURL)
-        : undefined,
-    })) ?? null;
+    const attachments = dto.attachments?.length
+      ? await Promise.all(
+          dto.attachments.map(async (att) => {
+            // Keep signed query (uid/cid) for ownership proof; strip only after.
+            // Never fall back to raw/off-origin URLs — that planted Coil exfil hosts.
+            const url = await this.mediaService.ensureChatScopedPrivateMedia(
+              att.url,
+              {
+                ownerUserId: userId,
+                conversationId: dto.conversationId,
+              },
+            );
+            if (!url) {
+              throw new BadRequestException(
+                'Chat attachments must be DiveHub media URLs',
+              );
+            }
+            let thumbnailURL: string | undefined;
+            if (att.thumbnailURL) {
+              const thumb =
+                await this.mediaService.ensureChatScopedPrivateMedia(
+                  att.thumbnailURL,
+                  {
+                    ownerUserId: userId,
+                    conversationId: dto.conversationId,
+                  },
+                );
+              if (!thumb) {
+                throw new BadRequestException(
+                  'Chat attachment thumbnails must be DiveHub media URLs',
+                );
+              }
+              thumbnailURL = thumb;
+            }
+            return { ...att, url, thumbnailURL };
+          }),
+        )
+      : null;
 
     if (type === 'photo' || type === 'voice') {
       if (!attachments?.length) {
@@ -879,6 +1201,22 @@ export class ChatService {
       const conv = await this.convRepository.findOne({
         where: { id: dto.conversationId },
       });
+      // Heal legacy center/shop threads so the owner can list/reply after this message.
+      if (conv?.diveCenterId) {
+        await this.ensureBusinessOwnerUserParticipant(
+          dto.conversationId,
+          ChatPeerTypeDto.dive_center,
+          String(conv.diveCenterId),
+          userId,
+        );
+      } else if (conv?.shopId) {
+        await this.ensureBusinessOwnerUserParticipant(
+          dto.conversationId,
+          ChatPeerTypeDto.shop,
+          String(conv.shopId),
+          userId,
+        );
+      }
       const staffIdsSend = await this.resolveSupportStaffIds([userId]);
       const serialized = this.buildSerializedMessage(
         saved,
@@ -930,6 +1268,7 @@ export class ChatService {
             {
               conversationId: dto.conversationId,
               type: 'message',
+              actionUrl: `divehub://chat?conversationId=${dto.conversationId}`,
             },
           );
         } catch (pushErr) {
@@ -972,10 +1311,13 @@ export class ChatService {
         /encoding|UTF8|character/i.test(text)
       ) {
         throw new BadRequestException(
-          'Database text encoding error. Recreate the database with UTF-8 (e.g. `createdb -E UTF8 divehub`) or set encoding=UTF8 on the server.',
+          'Message could not be saved due to an encoding error. Please try again.',
         );
       }
-      throw new HttpException(text, HttpStatus.INTERNAL_SERVER_ERROR);
+      throw new HttpException(
+        'Could not send message. Please try again later.',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
     }
   }
 
@@ -1134,12 +1476,14 @@ export class ChatService {
       const { code } = pgDriverMeta(err);
       if (code === '23505') {
         conv = await this.convRepository.findOne({ where: { canonicalKey: key } });
-        return conv?.id ?? null;
+        if (conv?.id) return conv.id;
       }
       this.logger.warn(
         `ensureContributionSupportThread failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return null;
+      throw new ServiceUnavailableException(
+        'Could not create contribution support thread',
+      );
     }
     return conv!.id;
   }
@@ -1213,12 +1557,14 @@ export class ChatService {
       const { code } = pgDriverMeta(err);
       if (code === '23505') {
         conv = await this.convRepository.findOne({ where: { canonicalKey: key } });
-        return conv?.id ?? null;
+        if (conv?.id) return conv.id;
       }
       this.logger.warn(
         `ensureAppSupportTopicThread failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return null;
+      throw new ServiceUnavailableException(
+        'Could not create app support topic thread',
+      );
     }
     return conv!.id;
   }
@@ -1368,9 +1714,7 @@ export class ChatService {
         ? userById.get(customerPart.participantId) ?? null
         : null;
       const last = lastByConv.get(conv.id) ?? null;
-      const name = customer
-        ? `${customer.firstName} ${customer.lastName}`.trim() || customer.email
-        : null;
+      const name = customer ? userPublicDisplayName(customer) : null;
       return {
         conversationId: conv.id,
         customerUserId: customer?.id ?? null,
@@ -1417,9 +1761,7 @@ export class ChatService {
           where: { id: customerPart.participantId },
         })
       : null;
-    const name = customer
-      ? `${customer.firstName} ${customer.lastName}`.trim() || customer.email
-      : null;
+    const name = customer ? userPublicDisplayName(customer) : null;
 
     return {
       conversationId,
@@ -1443,9 +1785,13 @@ export class ChatService {
       const u = await this.userRepository.findOne({ where: { id: senderUserId } });
       const title =
         senderNameOverride ??
-        (u ? `${u.firstName} ${u.lastName}`.trim() || u.email : 'DiveHub');
+        (u ? userPublicDisplayName(u) : 'DiveHub');
       const body = preview.slice(0, 120);
-      await this.pushService.notifyUsers(recipients, title, body);
+      await this.pushService.notifyUsers(recipients, title, body, {
+        conversationId,
+        type: 'message',
+        actionUrl: `divehub://chat?conversationId=${conversationId}`,
+      });
       for (const rid of recipients) {
         await this.notificationsService.createForUser(rid, {
           type: 'message',

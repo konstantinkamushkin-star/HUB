@@ -5,13 +5,19 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { DiveCenterEntity } from './entities/dive-center.entity';
 import { User } from '../users/entities/user.entity';
-import { serializePublicUser } from '../auth/auth.service';
+import { resolveJwtSecret } from '../auth/jwt-secret.util';
+import { withFreshPrivateMediaSignature } from '../media/media-signed-url.util';
+import { withSignedAvatar } from '../media/sign-avatar-url';
+import { isAdminRole } from '../auth/rbac/admin-roles';
+import { Permission, ROLE_PERMISSIONS } from '../auth/rbac/permissions';
+import { UsersService } from '../users/users.service';
 import { PatchDiveCenterInstructorDto } from './dto/patch-dive-center-instructor.dto';
 import {
   SearchDiveCentersDto,
@@ -33,7 +39,19 @@ export class DiveCentersService {
     private usersRepository: Repository<User>,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
     private dataSource: DataSource,
+    private readonly configService: ConfigService,
+    private readonly usersService: UsersService,
   ) {}
+
+  private mediaSecret(): string {
+    return resolveJwtSecret(this.configService);
+  }
+
+  private signAvatar(url: string | null | undefined): string | null {
+    return withFreshPrivateMediaSignature(url, this.mediaSecret(), {
+      ownerUserId: null,
+    });
+  }
 
   /**
    * Search dive centers by location with radius
@@ -878,14 +896,32 @@ export class DiveCentersService {
       return [];
     }
     const users = await this.usersRepository.findBy({ id: In(ids) });
-    return users.map((u) => this.formatInstructorPublic(u, diveCenterId));
+    // On-read migrate legacy public avatars (same helper as admin list / findById).
+    const migrated = await Promise.all(
+      users.map((u) => this.usersService.migrateLegacyAvatarIfNeeded(u)),
+    );
+    return migrated.map((u) => this.formatInstructorPublic(u, diveCenterId));
   }
 
-  /** Список пользователей-инструкторов для панели центра (мобильное приложение). */
+  /**
+   * Center-admin roster for the mobile panel.
+   * Contact fields only — never dump diverProfile / DOB / medical via this path
+   * (add-any-UUID then list would otherwise harvest stranger PII).
+   */
   async listInstructorUsersForCenterAdmin(
     diveCenterId: string,
     actorUserId: string,
-  ): Promise<ReturnType<typeof serializePublicUser>[]> {
+  ): Promise<
+    Array<{
+      id: string;
+      firstName: string | null;
+      lastName: string | null;
+      email: string;
+      phone: string | null;
+      avatarUrl: string | null;
+      role: string;
+    }>
+  > {
     const center = await this.diveCenterRepository.findOne({
       where: { id: diveCenterId },
     });
@@ -898,18 +934,37 @@ export class DiveCentersService {
       return [];
     }
     const users = await this.usersRepository.findBy({ id: In(ids) });
-    return users.map((u) => serializePublicUser(u));
+    const migrated = await Promise.all(
+      users.map((u) => this.usersService.migrateLegacyAvatarIfNeeded(u)),
+    );
+    const secret = this.mediaSecret();
+    return migrated.map((u) => {
+      const signed = withSignedAvatar(
+        { avatarUrl: u.avatarUrl ?? null },
+        secret,
+      );
+      return {
+        id: u.id,
+        firstName: u.firstName ?? null,
+        lastName: u.lastName ?? null,
+        email: u.email,
+        phone: u.phone ?? null,
+        avatarUrl: signed.avatarUrl ?? null,
+        role: u.role,
+      };
+    });
   }
 
   private formatInstructorPublic(user: User, diveCenterId: string): Record<string, unknown> {
     const name =
       `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || user.email;
+    const signedAvatar = this.signAvatar(user.avatarUrl ?? null);
     return {
       id: user.id,
       userId: user.id,
       name,
-      avatarURL: user.avatarUrl ?? null,
-      photoURL: user.avatarUrl ?? null,
+      avatarURL: signedAvatar,
+      photoURL: signedAvatar,
       bio: user.bio ?? null,
       certifications: [],
       languages: [],
@@ -925,6 +980,8 @@ export class DiveCentersService {
     center: DiveCenterEntity,
     actorUserId: string,
   ): Promise<void> {
+    // Roster mutations are owner/super-admin only — peer instructors must not
+    // add/remove others, and catalog-email match is not ownership.
     if (center.owner_id === actorUserId) {
       return;
     }
@@ -935,20 +992,8 @@ export class DiveCentersService {
     if (!actor) {
       throw new ForbiddenException('Нет прав');
     }
-    if (actor.role === 'SUPER_ADMIN') {
+    if ((actor.role ?? '').toUpperCase() === 'SUPER_ADMIN') {
       return;
-    }
-
-    const role = (actor.role ?? '').toUpperCase();
-    if (role === 'DIVE_CENTER_ADMIN' || role === 'INSTRUCTOR') {
-      if ((center.instructor_ids ?? []).includes(actorUserId)) {
-        return;
-      }
-      const a = actor.email?.toLowerCase().trim();
-      const c = center.email?.toLowerCase().trim();
-      if (a && c && a === c) {
-        return;
-      }
     }
 
     throw new ForbiddenException(
@@ -983,11 +1028,7 @@ export class DiveCentersService {
       await this.diveCenterRepository.save(center);
     }
 
-    const r = (target.role ?? '').toUpperCase();
-    if (r === 'DIVER_BASIC') {
-      target.role = 'INSTRUCTOR';
-      await this.usersRepository.save(target);
-    }
+    // Center membership must not mass-assign global RBAC (e.g. DIVER_BASIC → INSTRUCTOR).
 
     return this.formatInstructorPublic(target, diveCenterId);
   }
@@ -1042,7 +1083,11 @@ export class DiveCentersService {
     await this.usersRepository.save(target);
   }
 
-  /** Центры, для которых пользователь может создавать поездки (как в TripsWriteService.assertUserCanImportTripsForDiveCenter). */
+  /**
+   * Centers for which the user can create/import priced trips.
+   * Matches TripsWriteService.assertUserCanImportTripsForDiveCenter:
+   * owner (or SUPER_ADMIN / MANAGE_BILLING staff), not bare instructor_ids.
+   */
   async listCentersManagedForTripCreation(
     userId: string,
     userRole?: string,
@@ -1057,42 +1102,33 @@ export class DiveCentersService {
         name: r.name,
       }));
     }
+    // Billing staff can pick any active center when creating trips via admin tools.
+    if (isAdminRole(userRole)) {
+      const perms = ROLE_PERMISSIONS[role] ?? [];
+      if (perms.includes(Permission.MANAGE_BILLING)) {
+        const rows = await this.dataSource.query(
+          `SELECT id, name FROM dive_centers WHERE deleted_at IS NULL ORDER BY name ASC LIMIT 200`,
+        );
+        return rows.map((r: { id: string; name: string }) => ({
+          id: r.id,
+          name: r.name,
+        }));
+      }
+    }
     const user = await this.usersRepository.findOne({ where: { id: userId } });
     if (!user) {
       return [];
     }
-    const map = new Map<string, string>();
 
     const owners = await this.dataSource.query(
-      `SELECT id, name FROM dive_centers WHERE owner_id = $1 AND deleted_at IS NULL`,
+      `SELECT id, name FROM dive_centers WHERE owner_id = $1 AND deleted_at IS NULL ORDER BY name ASC`,
       [userId],
     );
-    for (const r of owners) {
-      map.set(r.id, r.name);
-    }
-
-    const instructors = await this.dataSource.query(
-      `SELECT id, name FROM dive_centers WHERE deleted_at IS NULL AND $1 = ANY(instructor_ids)`,
-      [userId],
-    );
-    for (const r of instructors) {
-      map.set(r.id, r.name);
-    }
-
-    if (role === 'DIVE_CENTER_ADMIN' && user.email) {
-      const email = user.email.toLowerCase().trim();
-      const byEmail = await this.dataSource.query(
-        `SELECT id, name FROM dive_centers WHERE deleted_at IS NULL AND LOWER(TRIM(email)) = $1`,
-        [email],
-      );
-      for (const r of byEmail) {
-        map.set(r.id, r.name);
-      }
-    }
-
-    return [...map.entries()]
-      .map(([id, name]) => ({ id, name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    // Roster instructors must not create priced center trips — owner only.
+    return owners.map((r: { id: string; name: string }) => ({
+      id: r.id,
+      name: r.name,
+    }));
   }
 
   async getAffiliatedSitesForCenterAdmin(
@@ -1119,7 +1155,8 @@ export class DiveCentersService {
     actorRole: string | undefined,
     siteIds: string[],
   ): Promise<{ siteIds: string[] }> {
-    await this.assertCanManageCenterForMobileAdmin(actorId, actorRole, centerId);
+    // Catalog affiliation writes: owner / billing — roster may only read.
+    await this.assertCanMutateCenterInventory(actorId, actorRole, centerId);
     const uniq = [
       ...new Set(
         siteIds.map((s) => String(s).trim()).filter((s) => s.length > 0),
@@ -1166,7 +1203,7 @@ export class DiveCentersService {
       return;
     }
     const r = await this.dataSource.query(
-      `SELECT id, owner_id, email, instructor_ids FROM dive_centers WHERE id = $1::uuid AND deleted_at IS NULL LIMIT 1`,
+      `SELECT id, owner_id, instructor_ids FROM dive_centers WHERE id = $1::uuid AND deleted_at IS NULL LIMIT 1`,
       [centerId],
     );
     if (!r?.length) {
@@ -1174,7 +1211,6 @@ export class DiveCentersService {
     }
     const row = r[0] as {
       owner_id?: string | null;
-      email?: string | null;
       instructor_ids?: string[] | null;
     };
     if (row.owner_id === actorId) {
@@ -1186,23 +1222,66 @@ export class DiveCentersService {
     if (instructors.includes(actorId)) {
       return;
     }
-    if (roleUpper === 'DIVE_CENTER_ADMIN') {
-      const uRows = await this.dataSource.query(
-        `SELECT email FROM users WHERE id = $1 LIMIT 1`,
-        [actorId],
-      );
-      const uEmail = String(uRows[0]?.email ?? '')
-        .toLowerCase()
-        .trim();
-      const cEmail = String(row.email ?? '')
-        .toLowerCase()
-        .trim();
-      if (uEmail && cEmail && uEmail === cEmail) {
-        return;
-      }
-    }
+    // Catalog email match is not authorization — ownership is owner_id / instructor_ids.
     throw new ForbiddenException(
       'No permission to manage affiliated sites for this dive center',
     );
+  }
+
+  /**
+   * Center inventory / gear SKU / affiliated-sites catalog mutations: owner,
+   * SUPER_ADMIN, or staff with MANAGE_BILLING. Roster `instructor_ids` alone
+   * is read-only for catalog create/delete/rename — too broad for priced
+   * center data. Day-to-day checkout/check-in + maintenance tickets use
+   * `assertCanManageCenterForMobileAdmin` (roster OK) in CenterInventoryService.
+   */
+  async assertCanMutateCenterInventory(
+    actorId: string,
+    actorRole: string | undefined,
+    centerId: string,
+  ): Promise<void> {
+    const roleUpper = (actorRole ?? '').toUpperCase();
+    if (roleUpper === 'SUPER_ADMIN') {
+      const r = await this.dataSource.query(
+        `SELECT id FROM dive_centers WHERE id = $1::uuid AND deleted_at IS NULL LIMIT 1`,
+        [centerId],
+      );
+      if (!r.length) {
+        throw new NotFoundException('Dive center not found');
+      }
+      return;
+    }
+    if (isAdminRole(actorRole)) {
+      const perms = ROLE_PERMISSIONS[actorRole] ?? [];
+      if (!perms.includes(Permission.MANAGE_BILLING)) {
+        throw new ForbiddenException(
+          'MANAGE_BILLING permission required to mutate center inventory as staff',
+        );
+      }
+      const exists = await this.dataSource.query(
+        `SELECT 1 FROM dive_centers WHERE id = $1::uuid AND deleted_at IS NULL LIMIT 1`,
+        [centerId],
+      );
+      if (!exists.length) {
+        throw new NotFoundException('Dive center not found');
+      }
+      return;
+    }
+    const rows = await this.dataSource.query(
+      `
+      SELECT id
+      FROM dive_centers
+      WHERE id = $2::uuid
+        AND deleted_at IS NULL
+        AND owner_id = $1
+      LIMIT 1
+      `,
+      [actorId, centerId],
+    );
+    if (!rows.length) {
+      throw new ForbiddenException(
+        'No permission to mutate inventory for this dive center',
+      );
+    }
   }
 }

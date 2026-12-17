@@ -45,7 +45,11 @@ class ExploreViewModel: ObservableObject {
         locationDelegate.lastLocationSubject
             .compactMap { $0 }
             .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
-            .assign(to: &$userLocation)
+            .sink { [weak self] location in
+                self?.userLocation = location
+                LocationSharingService.shared.ingest(location)
+            }
+            .store(in: &cancellables)
         
         locationDelegate.authorizationStatusSubject
             .sink { [weak self] status in
@@ -114,8 +118,28 @@ class ExploreViewModel: ObservableObject {
     }
     
     func search(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             await loadData()
+            guard !trimmed.isEmpty else { return }
+            let needle = trimmed.lowercased()
+            // Prefer API results, then tighten by name/country/description client-side.
+            diveSites = diveSites.filter { site in
+                site.name.lowercased().contains(needle)
+                    || site.country.lowercased().contains(needle)
+                    || site.description.lowercased().contains(needle)
+            }
+            diveCenters = diveCenters.filter { center in
+                center.name.lowercased().contains(needle)
+                    || center.location.city.lowercased().contains(needle)
+                    || center.location.country.lowercased().contains(needle)
+            }
+            if diveSites.isEmpty, !allDiveSites.isEmpty {
+                diveSites = allDiveSites.filter {
+                    $0.name.lowercased().contains(needle)
+                        || $0.country.lowercased().contains(needle)
+                }
+            }
         }
     }
 }

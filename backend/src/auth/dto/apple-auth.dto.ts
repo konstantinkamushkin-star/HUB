@@ -59,4 +59,12 @@ export class AppleAuthDto {
   @MinLength(20)
   @MaxLength(2000)
   personalDataConsentText: string;
+
+  @ApiPropertyOptional({
+    description:
+      'When no account exists yet, return a signup token instead of creating one (finish via POST /auth/oauth/complete-signup).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  deferNewAccount?: boolean;
 }

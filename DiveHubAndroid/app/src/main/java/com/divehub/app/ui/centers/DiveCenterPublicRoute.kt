@@ -18,17 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,9 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,27 +48,34 @@ import androidx.compose.ui.unit.dp
 import android.widget.Toast
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
-import coil.compose.SubcomposeAsyncImage
 import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.ReviewsRepository
 import com.divehub.app.data.remote.dto.CourseListItemDto
-import com.divehub.app.data.remote.dto.DiveCenterInstructorDto
 import com.divehub.app.data.remote.dto.ReviewDto
+import com.divehub.app.ui.components.DetailInfoRow
+import com.divehub.app.ui.components.DetailSection
+import com.divehub.app.ui.components.DetailSectionDivider
 import com.divehub.app.ui.components.DiveCenterPromoCard
+import com.divehub.app.ui.components.FullscreenImageViewer
 import com.divehub.app.ui.components.IosFormSheetScaffold
-import com.divehub.app.ui.components.IosProminentButton
+import com.divehub.app.ui.components.IosGroupedDivider
+import com.divehub.app.ui.components.IosGroupedSection
 import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.navigation.InnerRoutes
 import com.divehub.app.ui.reviews.AddReviewableDialog
 import com.divehub.app.ui.reviews.ReviewListRow
-import com.divehub.app.ui.trips.TripListCard
+import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
 import com.divehub.app.util.absoluteMediaUrl
+import com.divehub.app.util.userFacingErrorMessage
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -84,6 +84,7 @@ fun DiveCenterPublicRoute(
     graph: AppGraph,
     centerId: String,
     innerNav: NavController,
+    onSignIn: () -> Unit,
 ) {
     val vm: DiveCenterPublicViewModel = viewModel(
         key = "dive_center_public_$centerId",
@@ -94,11 +95,14 @@ fun DiveCenterPublicRoute(
     var currentUserId by remember { mutableStateOf<String?>(null) }
     var reviews by remember { mutableStateOf<List<ReviewDto>>(emptyList()) }
     var reviewsLoading by remember { mutableStateOf(false) }
+    var reviewsError by remember { mutableStateOf<String?>(null) }
     var showReviewDialog by remember { mutableStateOf(false) }
     val myReview = reviews.firstOrNull { !it.userId.isNullOrBlank() && it.userId == currentUserId }
     var selectedCourse by remember { mutableStateOf<CourseListItemDto?>(null) }
     var showAllBranches by remember { mutableStateOf(false) }
     var claimPrefill by remember { mutableStateOf<CatalogClaimPrefill?>(null) }
+    var fullscreenPhotos by remember { mutableStateOf<List<String>?>(null) }
+    var fullscreenPhotoIndex by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val openUri = rememberOpenUri()
@@ -114,10 +118,17 @@ fun DiveCenterPublicRoute(
 
     LaunchedEffect(centerId) {
         reviewsLoading = true
+        reviewsError = null
         // Always load reviews (public). Backend also self-heals average_rating / review_count.
-        reviews = runCatching {
+        runCatching {
             ReviewsRepository(graph).listReviews("dive_center", centerId)
-        }.getOrElse { emptyList() }
+        }.onSuccess {
+            reviews = it
+            reviewsError = null
+        }.onFailure { e ->
+            reviews = emptyList()
+            reviewsError = context.userFacingErrorMessage(e)
+        }
         reviewsLoading = false
         vm.refresh()
     }
@@ -134,7 +145,13 @@ fun DiveCenterPublicRoute(
                 backContentDescription = stringResource(R.string.common_back),
                 useLargeTitle = false,
                 toolbarTrailing = {
-                    if (loggedIn) {
+                    val center = state.center
+                    // Only partner centers have an inbox. Hide until loaded / for catalog.
+                    val showMessage =
+                        loggedIn &&
+                            center != null &&
+                            !center.isCatalogListing()
+                    if (showMessage) {
                         IconButton(
                             onClick = {
                                 innerNav.navigate(
@@ -142,7 +159,10 @@ fun DiveCenterPublicRoute(
                                 )
                             },
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = stringResource(R.string.dive_center_public_cd_message))
+                            Icon(
+                                Icons.AutoMirrored.Filled.Chat,
+                                contentDescription = stringResource(R.string.dive_center_public_cd_message),
+                            )
                         }
                     }
                 },
@@ -175,8 +195,7 @@ fun DiveCenterPublicRoute(
             }
             state.center != null -> {
                 val c = state.center!!
-                val photos = c.photos?.filter { it.isNotBlank() }.orEmpty()
-                    .ifEmpty { listOfNotNull(c.thumbnailUrl?.takeIf { it.isNotBlank() }) }
+                val photos = galleryRasterPhotos(c.photos, c.thumbnailUrl)
                 val branches = c.locations.orEmpty()
                 val hasMultipleBranches = branches.size > 1
                 val showsPartnerProgram =
@@ -200,21 +219,94 @@ fun DiveCenterPublicRoute(
                         .weight(1f),
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
+                    // Secondary catalog failure must not look like an empty program.
+                    if (state.error != null && state.error != "not_found") {
+                        item {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = IosDesign.ScreenPadding, vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    stringResource(
+                                        R.string.dive_center_public_catalog_load_error,
+                                        state.error ?: stringResource(R.string.common_error),
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                TextButton(onClick = { vm.refresh() }) {
+                                    Text(stringResource(R.string.common_retry))
+                                }
+                            }
+                        }
+                    }
                     item {
-                        // Always the iOS Alpha-style full-bleed hero (never a 280dp inset strip).
-                        CatalogListingLogoCard(
-                            name = c.name,
-                            photos = photos,
-                            website = c.website,
-                            imageApiRoot = state.imageApiRoot,
-                        )
+                        if (isCatalog) {
+                            CatalogListingLogoCard(
+                                name = c.name,
+                                photos = (c.photos.orEmpty() + listOfNotNull(c.thumbnailUrl))
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct(),
+                                website = c.website,
+                                imageApiRoot = state.imageApiRoot,
+                            )
+                        } else if (photos.isNotEmpty()) {
+                            val absolute = photos.map {
+                                absoluteMediaUrl(state.imageApiRoot, it).ifBlank { it }
+                            }.filter { it.isNotEmpty() }
+                            DiveCenterPartnerPhotoGallery(
+                                photos = photos,
+                                imageApiRoot = state.imageApiRoot,
+                                contentDescription = c.name,
+                                onOpenFullscreen = { index ->
+                                    fullscreenPhotos = absolute
+                                    fullscreenPhotoIndex = index
+                                },
+                            )
+                        }
                     }
                     item {
                         Column(
-                            Modifier.padding(horizontal = 16.dp),
+                            Modifier.padding(horizontal = IosDesign.ScreenPadding),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(c.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    c.name,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = iosLabelPrimaryColor(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val displayRating = when {
+                                    !reviewsLoading && reviews.isNotEmpty() ->
+                                        reviews.map { it.rating.toDouble() }.average()
+                                    !reviewsLoading && reviewsError == null -> 0.0
+                                    else -> c.averageRating ?: 0.0
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFCC00),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "%.1f".format(displayRating),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = iosLabelPrimaryColor(),
+                                    )
+                                }
+                            }
                             val loc = listOfNotNull(
                                 c.city?.trim()?.takeIf { it.isNotEmpty() },
                                 localizeCountryName(c.country).takeIf { it.isNotEmpty() },
@@ -223,55 +315,35 @@ fun DiveCenterPublicRoute(
                                 Text(
                                     loc,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = iosSecondaryMutedTextColor(),
                                 )
                             }
-                            // Prefer live reviews list so header matches the section below
-                            // (denormalized average_rating/review_count can lag until backend heals).
-                            val displayReviewCount = if (!reviewsLoading) {
-                                reviews.size
-                            } else {
-                                c.reviewCount ?: 0
+                            val displayReviewCount = when {
+                                !reviewsLoading && reviewsError == null -> reviews.size
+                                else -> c.reviewCount ?: 0
                             }
-                            val displayRating = when {
-                                !reviewsLoading && reviews.isNotEmpty() ->
-                                    reviews.map { it.rating.toDouble() }.average()
-                                !reviewsLoading -> 0.0
-                                else -> c.averageRating ?: 0.0
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Default.Star,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFFCC00),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "%.1f".format(displayRating),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    stringResource(
-                                        R.string.dive_center_public_reviews_count,
-                                        displayReviewCount,
-                                        when {
-                                            displayReviewCount % 10 == 1 && displayReviewCount % 100 != 11 ->
-                                                stringResource(R.string.dive_center_public_review_one)
-                                            displayReviewCount % 10 in 2..4 && displayReviewCount % 100 !in 12..14 ->
-                                                stringResource(R.string.dive_center_public_review_few)
-                                            else ->
-                                                stringResource(R.string.dive_center_public_review_many)
-                                        },
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                stringResource(
+                                    R.string.dive_center_public_reviews_count,
+                                    displayReviewCount,
+                                    when {
+                                        displayReviewCount % 10 == 1 && displayReviewCount % 100 != 11 ->
+                                            stringResource(R.string.dive_center_public_review_one)
+                                        displayReviewCount % 10 in 2..4 && displayReviewCount % 100 !in 12..14 ->
+                                            stringResource(R.string.dive_center_public_review_few)
+                                        else ->
+                                            stringResource(R.string.dive_center_public_review_many)
+                                    },
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = iosSecondaryMutedTextColor(),
+                            )
                             if (c.nitroxAvailable == true) {
-                                Text(stringResource(R.string.dive_center_public_nitrox), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    stringResource(R.string.dive_center_public_nitrox),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = iosSecondaryMutedTextColor(),
+                                )
                             }
                             if (trainingSystems.isNotEmpty()) {
                                 FlowRow(
@@ -294,45 +366,50 @@ fun DiveCenterPublicRoute(
                                     }
                                 }
                             }
-                            if (showsPartnerProgram) {
-                                Spacer(Modifier.height(4.dp))
-                                HorizontalDivider()
+                        }
+                    }
+                    if (showsPartnerProgram) {
+                        item {
+                            Column(Modifier.padding(horizontal = IosDesign.ScreenPadding)) {
                                 Spacer(Modifier.height(4.dp))
                                 DiveCenterPromoCard()
                             }
-                            val hasLocationContent = primaryAddress != null ||
-                                visibleBranches.any {
-                                    branchDisplayLine(it.city, it.address).isNotBlank()
-                                }
-                            if (hasLocationContent) {
-                            Spacer(Modifier.height(4.dp))
-                            HorizontalDivider()
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (hasMultipleBranches) {
+                        }
+                    }
+                    val hasLocationContent = primaryAddress != null ||
+                        visibleBranches.any {
+                            branchDisplayLine(it.city, it.address).isNotBlank()
+                        }
+                    if (hasLocationContent) {
+                        item {
+                            DetailSection(
+                                title = if (hasMultipleBranches) {
                                     stringResource(R.string.dive_center_public_addresses)
                                 } else {
                                     stringResource(R.string.dive_center_public_location)
                                 },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            primaryAddress?.let { DiveCenterAddressRow(it) }
-                            visibleBranches.forEachIndexed { index, branch ->
-                                val line = branchDisplayLine(branch.city, branch.address)
-                                if (line.isNotBlank()) {
-                                    if (index > 0 || primaryAddress != null) {
-                                        HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        DiveCenterAddressRow(line)
+                                useGroupedCard = true,
+                            ) {
+                                var locationRowIndex = 0
+                                primaryAddress?.let { address ->
+                                    DetailInfoRow(Icons.Default.LocationOn, address)
+                                    locationRowIndex++
+                                }
+                                visibleBranches.forEach { branch ->
+                                    val line = branchDisplayLine(branch.city, branch.address)
+                                    if (line.isNotBlank()) {
+                                        if (locationRowIndex > 0) IosGroupedDivider()
+                                        DetailInfoRow(Icons.Default.LocationOn, line)
+                                        locationRowIndex++
                                         val branchPhone = splitContactPhones(branch.phone).firstOrNull()
                                         if (branchPhone != null && centerPhones.none { samePhone(it, branchPhone) }) {
+                                            IosGroupedDivider()
                                             DiveCenterContactLinkRow(
                                                 icon = Icons.Default.Phone,
                                                 text = branchPhone,
                                                 onClick = { openUri(telUri(branchPhone)) },
                                             )
+                                            locationRowIndex++
                                         }
                                     }
                                 }
@@ -340,7 +417,10 @@ fun DiveCenterPublicRoute(
                             if (branches.size > 4) {
                                 TextButton(
                                     onClick = { showAllBranches = !showAllBranches },
-                                    modifier = Modifier.padding(top = 4.dp),
+                                    modifier = Modifier.padding(
+                                        horizontal = IosDesign.ScreenPadding,
+                                        vertical = 4.dp,
+                                    ),
                                 ) {
                                     Text(
                                         if (showAllBranches) {
@@ -356,23 +436,29 @@ fun DiveCenterPublicRoute(
                                     )
                                 }
                             }
-                            } // hasLocationContent
-                            val hasContacts = centerPhones.isNotEmpty() ||
-                                !c.email.isNullOrBlank() ||
-                                !c.website.isNullOrBlank()
-                            if (hasContacts) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    stringResource(R.string.dive_center_public_contacts),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                        }
+                    }
+                    val hasContacts = centerPhones.isNotEmpty() ||
+                        !c.email.isNullOrBlank() ||
+                        !c.website.isNullOrBlank()
+                    if (hasContacts) {
+                        item {
+                            DetailSection(
+                                title = stringResource(R.string.dive_center_public_contacts),
+                                useGroupedCard = true,
+                            ) {
+                                var contactRowIndex = 0
+                                val contactRowCount = centerPhones.size +
+                                    (if (!c.email.isNullOrBlank()) 1 else 0) +
+                                    (if (!c.website.isNullOrBlank()) 1 else 0)
                                 centerPhones.forEach { phone ->
                                     DiveCenterContactLinkRow(
                                         icon = Icons.Default.Phone,
                                         text = phone,
                                         onClick = { openUri(telUri(phone)) },
                                     )
+                                    contactRowIndex++
+                                    if (contactRowIndex < contactRowCount) IosGroupedDivider()
                                 }
                                 c.email?.takeIf { it.isNotBlank() }?.let { email ->
                                     DiveCenterContactLinkRow(
@@ -380,6 +466,8 @@ fun DiveCenterPublicRoute(
                                         text = email,
                                         onClick = { openUri("mailto:$email") },
                                     )
+                                    contactRowIndex++
+                                    if (contactRowIndex < contactRowCount) IosGroupedDivider()
                                 }
                                 c.website?.takeIf { it.isNotBlank() }?.let { website ->
                                     DiveCenterContactLinkRow(
@@ -389,171 +477,189 @@ fun DiveCenterPublicRoute(
                                     )
                                 }
                             }
-                            if (showsPartnerProgram) {
-                                val desc = c.description?.trim().orEmpty()
-                                if (desc.isNotEmpty()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(desc, style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
                         }
                     }
-                    item {
-                        Column(Modifier.padding(horizontal = 16.dp)) {
-                            Spacer(Modifier.height(12.dp))
-                            HorizontalDivider()
-                            Spacer(Modifier.height(12.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                    if (showsPartnerProgram) {
+                        val desc = c.description?.trim().orEmpty()
+                        if (desc.isNotEmpty()) {
+                            item {
                                 Text(
-                                    stringResource(R.string.explore_reviews),
-                                    fontWeight = FontWeight.SemiBold,
+                                    desc,
+                                    modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = iosLabelPrimaryColor(),
                                 )
-                                TextButton(
-                                    onClick = {
-                                        if (!loggedIn) {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.review_login_required),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        } else {
-                                            showReviewDialog = true
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        stringResource(
-                                            if (myReview != null) R.string.review_edit else R.string.explore_add_review,
-                                        ),
-                                    )
-                                }
-                            }
-                            when {
-                                reviewsLoading -> Row(
-                                    Modifier.padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.chat_loading), style = MaterialTheme.typography.bodySmall)
-                                }
-                                reviews.isEmpty() -> Text(
-                                    stringResource(R.string.explore_no_reviews_yet),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                else -> {
-                                    reviews.forEach { r ->
-                                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                                        ReviewListRow(
-                                            r = r,
-                                            isMine = !r.userId.isNullOrBlank() && r.userId == currentUserId,
-                                            onEdit = { showReviewDialog = true },
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
                     if (state.courses.isNotEmpty()) {
                         item {
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                stringResource(R.string.dive_center_public_section_courses),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        items(state.courses, key = { it.id }) { course ->
-                            Card(
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .fillMaxWidth()
-                                    .clickable { selectedCourse = course },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                ),
+                            DetailSectionDivider()
+                            DiveCenterHorizontalCarousel(
+                                title = stringResource(R.string.dive_center_public_section_courses),
                             ) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(course.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    course.level?.takeIf { it.isNotBlank() }?.let {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                DiveCenterCarouselRow(
+                                    items = state.courses,
+                                    key = { it.id },
+                                ) { course ->
+                                    DiveCenterCourseCarouselCard(
+                                        course = course,
+                                        imageApiRoot = state.imageApiRoot,
+                                        onClick = { selectedCourse = course },
+                                    )
                                 }
                             }
                         }
                     }
                     if (state.instructors.isNotEmpty()) {
                         item {
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                stringResource(R.string.dive_center_public_section_instructors),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        items(state.instructors, key = { it.id }) { inst ->
-                            InstructorRow(
-                                instructor = inst,
-                                imageRoot = state.imageApiRoot,
-                                onClick = {
-                                    innerNav.navigate(InnerRoutes.instructorPublic(inst.id, centerId))
-                                },
-                            )
+                            DetailSectionDivider()
+                            DiveCenterHorizontalCarousel(
+                                title = stringResource(R.string.dive_center_public_section_instructors),
+                            ) {
+                                DiveCenterCarouselRow(
+                                    items = state.instructors,
+                                    key = { it.id },
+                                ) { inst ->
+                                    DiveCenterInstructorCarouselCard(
+                                        instructor = inst,
+                                        imageApiRoot = state.imageApiRoot,
+                                        onClick = {
+                                            innerNav.navigate(InnerRoutes.instructorPublic(inst.id, centerId))
+                                        },
+                                        onBook = {
+                                            innerNav.navigate(
+                                                InnerRoutes.bookingWizard(
+                                                    centerId = centerId,
+                                                    siteId = null,
+                                                    instructorId = inst.id,
+                                                    courseId = null,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                     if (state.upcomingTrips.isNotEmpty()) {
                         item {
-                            Spacer(Modifier.height(16.dp))
+                            DetailSectionDivider()
+                            DiveCenterHorizontalCarousel(
+                                title = stringResource(R.string.dive_center_public_section_trips),
+                            ) {
+                                DiveCenterCarouselRow(
+                                    items = state.upcomingTrips,
+                                    key = { it.id },
+                                ) { trip ->
+                                    DiveCenterTripCarouselCard(
+                                        trip = trip,
+                                        imageApiRoot = state.imageApiRoot,
+                                        onClick = { innerNav.navigate(InnerRoutes.tripDetail(trip.id)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        DetailSectionDivider()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = IosDesign.ScreenPadding),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                stringResource(R.string.dive_center_public_section_trips),
+                                stringResource(R.string.explore_reviews),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = iosLabelPrimaryColor(),
                             )
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        items(state.upcomingTrips, key = { it.id }) { trip ->
-                            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                                TripListCard(trip = trip, onClick = { innerNav.navigate(InnerRoutes.tripDetail(trip.id)) })
+                            TextButton(
+                                onClick = {
+                                    if (!loggedIn) {
+                                        onSignIn()
+                                    } else {
+                                        showReviewDialog = true
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    stringResource(
+                                        if (myReview != null) R.string.review_edit else R.string.explore_add_review,
+                                    ),
+                                )
                             }
+                        }
+                        when {
+                            reviewsLoading -> Row(
+                                Modifier.padding(
+                                    horizontal = IosDesign.ScreenPadding,
+                                    vertical = 8.dp,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(R.string.chat_loading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = iosSecondaryMutedTextColor(),
+                                )
+                            }
+                            reviewsError != null -> Text(
+                                reviewsError!!,
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            reviews.isEmpty() -> Text(
+                                stringResource(R.string.explore_no_reviews_yet),
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                color = iosSecondaryMutedTextColor(),
+                            )
+                            else -> {
+                                IosGroupedSection {
+                                    reviews.forEachIndexed { index, r ->
+                                        ReviewListRow(
+                                            r = r,
+                                            isMine = !r.userId.isNullOrBlank() && r.userId == currentUserId,
+                                            onEdit = { showReviewDialog = true },
+                                        )
+                                        if (index < reviews.lastIndex) IosGroupedDivider()
+                                    }
+                                }
+                            }
+                        }
+                        if (isCatalog) {
+                            Spacer(Modifier.height(12.dp))
+                            CatalogListingClaimFooter(
+                                modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                                onContact = {
+                                    claimPrefill = CatalogClaimPrefill.from(c)
+                                },
+                            )
                         }
                     }
                     if (state.pastTrips.isNotEmpty()) {
                         item {
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                stringResource(R.string.dive_center_public_section_trips_past),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        items(state.pastTrips, key = { it.id }) { trip ->
-                            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                                TripListCard(trip = trip, onClick = { innerNav.navigate(InnerRoutes.tripDetail(trip.id)) })
-                            }
-                        }
-                    }
-                    if (isCatalog) {
-                        item {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
-                                CatalogListingClaimFooter(
-                                    onContact = {
-                                        claimPrefill = CatalogClaimPrefill.from(c)
-                                    },
-                                )
+                            DetailSectionDivider()
+                            DiveCenterHorizontalCarousel(
+                                title = stringResource(R.string.dive_center_public_section_trips_past),
+                            ) {
+                                DiveCenterCarouselRow(
+                                    items = state.pastTrips,
+                                    key = { it.id },
+                                ) { trip ->
+                                    DiveCenterTripCarouselCard(
+                                        trip = trip,
+                                        imageApiRoot = state.imageApiRoot,
+                                        onClick = { innerNav.navigate(InnerRoutes.tripDetail(trip.id)) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -572,38 +678,22 @@ fun DiveCenterPublicRoute(
             onDismiss = { selectedCourse = null },
             cancelLabel = stringResource(R.string.common_cancel),
             onCancel = { selectedCourse = null },
+            doneLabel = stringResource(R.string.common_done),
+            onDone = { selectedCourse = null },
         ) {
-            course.level?.takeIf { it.isNotBlank() }?.let { level ->
-                Text(
-                    level,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                course.description?.trim().orEmpty().ifBlank { stringResource(R.string.explore_no_description) },
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 24.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            IosProminentButton(
-                text = stringResource(R.string.explore_book),
-                onClick = {
+            DiveCenterCourseDetailContent(
+                course = course,
+                imageApiRoot = state.imageApiRoot,
+                onBook = {
                     selectedCourse = null
                     innerNav.navigate(
-                        InnerRoutes.bookingWizard(
+                        InnerRoutes.courseBooking(
                             centerId = centerId,
-                            siteId = null,
-                            instructorId = null,
                             courseId = course.id,
                         ),
                     )
                 },
-                modifier = Modifier.padding(horizontal = 24.dp),
             )
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -614,13 +704,20 @@ fun DiveCenterPublicRoute(
             graph = graph,
             existing = myReview,
             onDismiss = { showReviewDialog = false },
+            onSignIn = onSignIn,
             onSuccess = {
                 val editingMine = myReview != null
                 showReviewDialog = false
                 scope.launch {
-                    reviews = runCatching {
+                    runCatching {
                         ReviewsRepository(graph).listReviews("dive_center", centerId)
-                    }.getOrElse { emptyList() }
+                    }.onSuccess {
+                        reviews = it
+                        reviewsError = null
+                    }.onFailure { e ->
+                        // Keep prior list; do not look like "no reviews" after a successful submit.
+                        reviewsError = context.userFacingErrorMessage(e)
+                    }
                     val stillMine = reviews.any { it.userId == currentUserId }
                     Toast.makeText(
                         context,
@@ -642,44 +739,13 @@ fun DiveCenterPublicRoute(
             onDismiss = { claimPrefill = null },
         )
     }
-}
 
-@Composable
-private fun InstructorRow(
-    instructor: DiveCenterInstructorDto,
-    imageRoot: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val avatar = instructor.avatarURL ?: instructor.photoURL
-        if (!avatar.isNullOrBlank()) {
-            AsyncImage(
-                model = absoluteMediaUrl(imageRoot, avatar),
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    (instructor.name?.firstOrNull() ?: '?').toString(),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(instructor.name?.trim().orEmpty().ifBlank { "—" }, fontWeight = FontWeight.SemiBold)
-            instructor.bio?.trim()?.takeIf { it.isNotEmpty() }?.let { bio ->
-                Text(bio, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-            }
-        }
+    fullscreenPhotos?.let { urls ->
+        FullscreenImageViewer(
+            urls = urls,
+            startIndex = fullscreenPhotoIndex,
+            onDismiss = { fullscreenPhotos = null },
+        )
     }
 }
 

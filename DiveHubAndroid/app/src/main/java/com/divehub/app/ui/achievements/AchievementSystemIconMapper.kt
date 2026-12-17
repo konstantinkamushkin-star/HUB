@@ -38,6 +38,7 @@ fun achievementImageVectorForSfName(sf: String): ImageVector = when (sf) {
     "map" -> Icons.Filled.Map
     "globe" -> Icons.Filled.Public
     "globe.europe.africa.fill" -> Icons.Filled.Public
+    "globe.asia.australia.fill" -> Icons.Filled.Public
     "building.2" -> Icons.Filled.Business
     "building.2.crop.circle" -> Icons.Filled.Business
     "house.and.flag" -> Icons.Filled.Home

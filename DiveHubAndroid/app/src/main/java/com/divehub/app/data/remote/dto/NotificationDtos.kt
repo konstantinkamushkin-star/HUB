@@ -4,6 +4,8 @@ import com.google.gson.annotations.SerializedName
 
 data class NotificationsListResponse(
     @SerializedName("notifications") val notifications: List<AppNotificationDto> = emptyList(),
+    /** Full unread count (list is capped at 200). */
+    @SerializedName("unreadTotal") val unreadTotal: Int? = null,
 )
 
 data class AppNotificationDto(

@@ -34,6 +34,18 @@ enum class AchievementRuleKind {
     MIN_FRIENDS,
     HAS_ANY_DIVE_WITH_NOTES,
     ALL_DIVES_SHALLOW_MAX_DEPTH,
+    MIN_UNIQUE_COUNTRIES,
+    ;
+
+    /** Profile / social rules do not need a successful dive-log fetch. */
+    fun requiresDiveLogs(): Boolean = when (this) {
+        PROFILE_USERNAME_SET,
+        PROFILE_ONBOARDING_COMPLETE,
+        PROFILE_BIO_MIN_CHARS,
+        MIN_FRIENDS,
+        -> false
+        else -> true
+    }
 }
 
 data class AchievementRule(
@@ -54,7 +66,7 @@ data class AchievementDefinition(
 )
 
 /**
- * Kept in lockstep with iOS [AchievementCatalog] (59 definitions).
+ * Kept in lockstep with iOS [AchievementCatalog] (60 definitions).
  */
 object AchievementCatalog {
     val all: List<AchievementDefinition> = listOf(
@@ -93,8 +105,8 @@ object AchievementCatalog {
         AchievementDefinition("ach.photo.10d", "Album Builder", "Создатель альбома", "10 dives with at least one photo each.", "10 погружений, у каждого ≥ 1 фото.", "photo.on.rectangle", AchievementRule(AchievementRuleKind.MIN_DIVES_WITH_PHOTO, valueInt = 10)),
         AchievementDefinition("ach.photo.5one", "Shutter Bursts", "Серия кадров", "One dive with 5+ photos in the log.", "Одно погружение, у которого ≥5 фото.", "camera.fill", AchievementRule(AchievementRuleKind.MIN_PHOTOS_IN_SINGLE_DIVE, valueInt = 5)),
         AchievementDefinition("ach.video.1", "Moving Memories", "Кино", "Log a dive with at least one video.", "Погружение с видео (список не пустой).", "video.fill", AchievementRule(AchievementRuleKind.MIN_DIVES_WITH_VIDEO, valueInt = 1)),
-        AchievementDefinition("ach.published.1", "First Share", "Первый пост", "Publish a dive to the feed.", "Публикация погружения/пост (isPublished).", "square.and.arrow.up", AchievementRule(AchievementRuleKind.MIN_PUBLISHED_DIVES, valueInt = 1)),
-        AchievementDefinition("ach.published.10", "Social Butterfly", "Соцсети", "10 published dives or posts (flag).", "10 публикаций в фид (флаг isPublished).", "antenna.radiowaves.left.and.right", AchievementRule(AchievementRuleKind.MIN_PUBLISHED_DIVES, valueInt = 10)),
+        AchievementDefinition("ach.published.1", "First Share", "Первый пост", "Publish a dive to the feed.", "Опубликуйте погружение в ленте.", "square.and.arrow.up", AchievementRule(AchievementRuleKind.MIN_PUBLISHED_DIVES, valueInt = 1)),
+        AchievementDefinition("ach.published.10", "Social Butterfly", "Соцсети", "Publish 10 dives to the feed.", "Опубликуйте 10 погружений в ленте.", "antenna.radiowaves.left.and.right", AchievementRule(AchievementRuleKind.MIN_PUBLISHED_DIVES, valueInt = 10)),
         AchievementDefinition("ach.fish.1", "Checklist", "Список", "List at least one fish species in a log.", "В логе указан вид рыб.", "fish", AchievementRule(AchievementRuleKind.MIN_DISTINCT_FISH, valueInt = 1)),
         AchievementDefinition("ach.fish.5", "Ichthyology Kickoff", "Погружение в ихтио", "5+ different species across your logs.", "≥5 разных видов по всем логам.", "leaf", AchievementRule(AchievementRuleKind.MIN_DISTINCT_FISH, valueInt = 5)),
         AchievementDefinition("ach.fish.15", "Field Guide", "Определитель", "15+ different fish species in logs.", "15+ уникальных видов.", "book", AchievementRule(AchievementRuleKind.MIN_DISTINCT_FISH, valueInt = 15)),
@@ -127,5 +139,7 @@ object AchievementCatalog {
         AchievementDefinition("ach.friend.5", "Pod", "Стая", "5+ app friends (friends list).", "≥5 друзей (список друзей).", "person.3.fill", AchievementRule(AchievementRuleKind.MIN_FRIENDS, valueInt = 5)),
         // Style
         AchievementDefinition("ach.shallow.5", "Mermaid", "Русалка", "10+ logs all with max depth ≤ 12m (snorkel-ish).", "10+ погр., max глуб. у каждого ≤ 12м.", "figure.pool.swim", AchievementRule(AchievementRuleKind.ALL_DIVES_SHALLOW_MAX_DEPTH, valueDouble = 12.0)),
+        // Countries
+        AchievementDefinition("ach.countries.3", "Three Flags", "Три флага", "Log dives in at least 3 different countries (country on the dive or linked site).", "Погружения минимум в 3 разных странах (поле country в логе или у сайта).", "globe.asia.australia.fill", AchievementRule(AchievementRuleKind.MIN_UNIQUE_COUNTRIES, valueInt = 3)),
     )
 }

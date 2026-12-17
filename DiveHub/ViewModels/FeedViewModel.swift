@@ -37,13 +37,29 @@ class FeedViewModel: ObservableObject {
     private var feedNextCursor: String?
     private var profileNextCursor: String?
     private var profileFeedUserId: String?
+    private var hashtagFilter: String?
+    private var hashtagNextCursor: String?
+    private var hashtagHasMore = false
+    /// Per-post single-flight so rapid taps cannot invert like state.
+    private var likeInFlight = Set<String>()
     
     func loadFeed() async {
+        #if DEBUG
+        if AppStoreScreenshot.isActive {
+            posts = AppStoreFixtures.feedPosts
+            feedHasMore = false
+            feedNextCursor = nil
+            isLoading = false
+            error = nil
+            return
+        }
+        #endif
         guard authService.isAuthenticated else { return }
         
         isLoading = true
         error = nil
         profileFeedUserId = nil
+        hashtagFilter = nil
         
         do {
             let page = try await NetworkService.shared.getFeedPosts()
@@ -70,8 +86,48 @@ class FeedViewModel: ObservableObject {
             self.error = error
         }
     }
+
+    func loadHashtagFeed(hashtag: String) async {
+        guard authService.isAuthenticated else { return }
+        let normalized = FeedHashtagParser.normalize(hashtag)
+        guard !normalized.isEmpty else { return }
+
+        isLoading = true
+        error = nil
+        profileFeedUserId = nil
+        hashtagFilter = normalized
+
+        do {
+            let page = try await NetworkService.shared.getFeedPosts(hashtag: normalized)
+            posts = page.items
+            hashtagHasMore = page.hasMore
+            hashtagNextCursor = page.nextCursor
+            isLoading = false
+        } catch {
+            self.error = error
+            isLoading = false
+        }
+    }
+
+    func loadMoreHashtagFeed() async {
+        guard authService.isAuthenticated,
+              let tag = hashtagFilter,
+              hashtagHasMore,
+              let cursor = hashtagNextCursor,
+              !isLoadingMore else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        do {
+            let page = try await NetworkService.shared.getFeedPosts(cursor: cursor, hashtag: tag)
+            posts.append(contentsOf: page.items)
+            hashtagHasMore = page.hasMore
+            hashtagNextCursor = page.nextCursor
+        } catch {
+            self.error = error
+        }
+    }
     
-    /// Posts visible on a user's profile (self or accepted friend).
+    /// Posts on a user's profile (self, accepted friend, or public profile).
     func loadProfileFeed(userId: String) async {
         guard authService.isAuthenticated else { return }
         isLoading = true
@@ -108,6 +164,9 @@ class FeedViewModel: ObservableObject {
     }
     
     func toggleLike(postId: String) async {
+        guard !likeInFlight.contains(postId) else { return }
+        likeInFlight.insert(postId)
+        defer { likeInFlight.remove(postId) }
         do {
             let updatedPost = try await NetworkService.shared.togglePostLike(postId: postId)
             if let index = posts.firstIndex(where: { $0.id == postId }) {
@@ -116,6 +175,21 @@ class FeedViewModel: ObservableObject {
         } catch {
             self.error = error
         }
+    }
+
+    func deletePost(postId: String) async {
+        let previous = posts
+        posts.removeAll { $0.id == postId }
+        do {
+            try await NetworkService.shared.deleteFeedPost(postId: postId)
+        } catch {
+            posts = previous
+            self.error = error
+        }
+    }
+
+    var currentUserId: String? {
+        authService.currentUser?.id
     }
     
     func loadComments(postId: String) async {
@@ -126,12 +200,16 @@ class FeedViewModel: ObservableObject {
         }
     }
     
-    func addComment(postId: String, content: String) async {
+    @discardableResult
+    func addComment(postId: String, content: String) async -> Bool {
         do {
             let comment = try await NetworkService.shared.addPostComment(postId: postId, content: content)
             comments.append(comment)
+            error = nil
+            return true
         } catch {
             self.error = error
+            return false
         }
     }
     

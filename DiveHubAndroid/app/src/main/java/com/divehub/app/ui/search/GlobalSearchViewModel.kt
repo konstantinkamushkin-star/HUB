@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
+import com.divehub.app.util.userFacingErrorMessage
 
 enum class SearchCategory {
     ALL,
@@ -74,10 +75,20 @@ class GlobalSearchViewModel(
                     .filter { place -> placeMatchesQuery(place, qLower) }
                     .distinctBy { "${it.kind.name}_${it.id}" }
                     .take(40)
-                val users = runCatching { socialRepo.searchUsers(raw) }.getOrElse { emptyList() }
-                _state.value = _state.value.copy(loading = false, error = null, sites = sites, users = users)
+                val usersResult = runCatching { socialRepo.searchUsers(raw) }
+                val users = usersResult.getOrElse { emptyList() }
+                val usersErr = usersResult.exceptionOrNull()?.let {
+                    graph.application.userFacingErrorMessage(it)
+                }
+                _state.value = _state.value.copy(
+                    loading = false,
+                    // Places may still be useful; surface people-search failure instead of fake empty users.
+                    error = usersErr,
+                    sites = sites,
+                    users = users,
+                )
             } catch (e: Exception) {
-                _state.value = _state.value.copy(loading = false, error = e.message ?: "Error")
+                _state.value = _state.value.copy(loading = false, error = graph.application.userFacingErrorMessage(e))
             }
         }
     }

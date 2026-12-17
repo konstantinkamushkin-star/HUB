@@ -62,6 +62,19 @@ export enum DiveLogModerationStatus {
   RESTORED = 'restored',
 }
 
+const DIVE_LOG_PUBLIC_MODERATION = new Set<string>([
+  DiveLogModerationStatus.PUBLISHED,
+  DiveLogModerationStatus.RESTORED,
+]);
+
+/** True when a dive log may appear in public-by-site / feed attach payloads. */
+export function isDiveLogModerationPublic(status?: string | null): boolean {
+  const s = String(status ?? DiveLogModerationStatus.PUBLISHED)
+    .trim()
+    .toLowerCase();
+  return DIVE_LOG_PUBLIC_MODERATION.has(s);
+}
+
 export enum ReportStatus {
   NEW = 'new',
   IN_REVIEW = 'in_review',

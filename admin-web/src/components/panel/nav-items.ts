@@ -1,40 +1,38 @@
+import type { PanelGroup } from "@/lib/panel-copy";
+
 export type NavItem = {
   href: string;
-  label: string;
-  group: string;
+  group: PanelGroup;
 };
 
-/** Разделы панели в соответствии с ТЗ (десктоп, супер-админ). */
+/** Panel sections. Labels come from panel-copy for the active language. */
 export const NAV_ITEMS: NavItem[] = [
-  { group: "Обзор", href: "/dashboard", label: "Дашборд" },
-  { group: "Обзор", href: "/analytics", label: "Аналитика и ошибки" },
-  { group: "Пользователи и роли", href: "/users", label: "Пользователи" },
-  { group: "Пользователи и роли", href: "/roles", label: "Роли и права" },
-  { group: "Пользователи и роли", href: "/devices", label: "Устройства и сессии" },
-  { group: "Дайвинг", href: "/dive-logs", label: "Дайв-логи" },
-  { group: "Дайвинг", href: "/dive-centers", label: "Дайв-центры" },
-  { group: "Дайвинг", href: "/shops", label: "Магазины" },
-  { group: "Дайвинг", href: "/dive-sites", label: "Дайв-сайты" },
-  {
-    group: "Дайвинг",
-    href: "/dive-site-contributions",
-    label: "Заявки на дайв-сайты",
-  },
-  { group: "Дайвинг", href: "/marine-life", label: "Морская жизнь" },
-  { group: "Контент", href: "/feed", label: "Лента" },
-  { group: "Контент", href: "/comments", label: "Комментарии" },
-  { group: "Модерация", href: "/reports", label: "Жалобы и модерация" },
-  { group: "Модерация", href: "/verification", label: "Верификация" },
-  { group: "Коммуникации", href: "/notifications", label: "Уведомления" },
-  { group: "Финансы", href: "/subscriptions", label: "Подписки и платежи" },
-  { group: "Поддержка", href: "/support", label: "Поддержка" },
-  { group: "Система", href: "/settings", label: "Системные настройки" },
-  { group: "Система", href: "/feature-flags", label: "Feature flags" },
-  { group: "Система", href: "/audit-logs", label: "Аудит" },
-  { group: "Система", href: "/integrations", label: "Интеграции" },
-  { group: "Система", href: "/cms", label: "CMS" },
-  { group: "Данные", href: "/trip-import", label: "Импорт поездок (сайт)" },
-  { group: "Данные", href: "/import-export", label: "Импорт / экспорт" },
-  { group: "Данные", href: "/merge", label: "Слияние дубликатов" },
-  { group: "Данные", href: "/legal", label: "Право и compliance" },
+  { group: "overview", href: "/dashboard" },
+  { group: "overview", href: "/analytics" },
+  { group: "people", href: "/users" },
+  { group: "people", href: "/roles" },
+  { group: "people", href: "/devices" },
+  { group: "diving", href: "/dive-logs" },
+  { group: "diving", href: "/dive-centers" },
+  { group: "diving", href: "/shops" },
+  { group: "diving", href: "/dive-sites" },
+  { group: "diving", href: "/dive-site-contributions" },
+  { group: "diving", href: "/marine-life" },
+  { group: "content", href: "/feed" },
+  { group: "content", href: "/comments" },
+  { group: "moderation", href: "/reports" },
+  { group: "moderation", href: "/verification" },
+  { group: "comms", href: "/notifications" },
+  { group: "finance", href: "/subscriptions" },
+  { group: "support", href: "/support" },
+  { group: "system", href: "/security" },
+  { group: "system", href: "/settings" },
+  { group: "system", href: "/feature-flags" },
+  { group: "system", href: "/audit-logs" },
+  { group: "system", href: "/integrations" },
+  { group: "system", href: "/cms" },
+  { group: "data", href: "/trip-import" },
+  { group: "data", href: "/import-export" },
+  { group: "data", href: "/merge" },
+  { group: "data", href: "/legal" },
 ];

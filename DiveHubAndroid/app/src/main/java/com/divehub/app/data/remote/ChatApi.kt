@@ -1,8 +1,10 @@
 package com.divehub.app.data.remote
 
 import com.divehub.app.data.remote.dto.ChatConversationDto
+import com.divehub.app.data.remote.dto.ChatMessageDto
 import com.divehub.app.data.remote.dto.ChatMessagesPageDto
 import com.divehub.app.data.remote.dto.OpenAppSupportTopicRequest
+import com.divehub.app.data.remote.dto.OpenContributionSupportChatRequest
 import com.divehub.app.data.remote.dto.OpenConversationRequest
 import com.divehub.app.data.remote.dto.SendMessageRequest
 import retrofit2.http.Body
@@ -18,6 +20,11 @@ interface ChatApi {
     @POST("chat/conversations")
     suspend fun openConversation(@Body body: OpenConversationRequest): ChatConversationDto
 
+    @POST("chat/conversations/contribution-support")
+    suspend fun openContributionSupport(
+        @Body body: OpenContributionSupportChatRequest,
+    ): ChatConversationDto
+
     @POST("chat/support/topics")
     suspend fun openAppSupportTopic(@Body body: OpenAppSupportTopicRequest): ChatConversationDto
 
@@ -29,5 +36,5 @@ interface ChatApi {
     ): ChatMessagesPageDto
 
     @POST("chat/messages")
-    suspend fun sendMessage(@Body body: SendMessageRequest)
+    suspend fun sendMessage(@Body body: SendMessageRequest): ChatMessageDto
 }

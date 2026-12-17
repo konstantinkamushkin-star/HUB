@@ -11,6 +11,7 @@ import com.divehub.app.R
 @Composable
 fun DiveHubLogoMark(
     modifier: Modifier = Modifier,
+    /** Kept for call-site parity with iOS; full-color raster ignores tint. */
     color: Color = Color(0xFF0077C8),
 ) {
     Image(

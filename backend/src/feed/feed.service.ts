@@ -2,8 +2,10 @@ import {
   Injectable,
   BadRequestException,
   ForbiddenException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
 import { User } from '../users/entities/user.entity';
@@ -14,15 +16,16 @@ import { FeedPostComment } from './entities/feed-post-comment.entity';
 import { CreateFeedPostDto } from './dto/create-feed-post.dto';
 import { DiveLogEntity } from '../dive-logs/entities/dive-log.entity';
 import { DiveSiteEntity } from '../dive-sites/entities/dive-site.entity';
+import { filterPublicMediaUrls } from '../common/media-url.util';
 import {
-  normalizeStoredMediaUrls,
-} from '../common/media-url.util';
-import { FeedPostStatus, UserAccountStatus } from '../common/statuses';
-
-function toPublicUser(user: User): Omit<User, 'password'> {
-  const { password: _, ...rest } = user;
-  return rest;
-}
+  FeedPostStatus,
+  UserAccountStatus,
+  isDiveLogModerationPublic,
+} from '../common/statuses';
+import { serializeSocialUser } from '../auth/auth.service';
+import { resolveJwtSecret } from '../auth/jwt-secret.util';
+import { extractPublicMediaName } from '../media/media-signed-url.util';
+import { MediaService } from '../media/media.service';
 
 const DEFAULT_FEED_LIMIT = 20;
 const MAX_FEED_LIMIT = 50;
@@ -55,6 +58,8 @@ function decodeFeedCursor(cursor: string): { t: Date; id: string } | null {
 
 @Injectable()
 export class FeedService {
+  private readonly logger = new Logger(FeedService.name);
+
   constructor(
     @InjectRepository(FeedPost)
     private readonly postRepository: Repository<FeedPost>,
@@ -67,7 +72,17 @@ export class FeedService {
     @InjectRepository(DiveSiteEntity)
     private readonly diveSiteRepository: Repository<DiveSiteEntity>,
     private readonly friendsService: FriendsService,
+    private readonly configService: ConfigService,
+    private readonly mediaService: MediaService,
   ) {}
+
+  private mediaSecret(): string {
+    return resolveJwtSecret(this.configService);
+  }
+
+  private socialUser(user: User) {
+    return serializeSocialUser(user, this.mediaSecret());
+  }
 
   private async visibleAuthorIds(viewerId: string): Promise<string[]> {
     const friendIds = await this.friendsService.listFriendUserIds(viewerId);
@@ -99,6 +114,14 @@ export class FeedService {
       activeStatus: UserAccountStatus.ACTIVE,
     });
     qb.andWhere('u.deletedAt IS NULL');
+    // Defense in depth: hide posts whose linked dive log was soft-deleted
+    // (legacy rows before cascade soft-delete on dive log delete).
+    qb.andWhere(
+      `(p."diveLogId" IS NULL OR EXISTS (
+        SELECT 1 FROM dive_logs dl
+        WHERE dl.id = p."diveLogId" AND dl."deletedAt" IS NULL
+      ))`,
+    );
     qb.andWhere(
       new Brackets((outer) => {
         outer
@@ -113,11 +136,13 @@ export class FeedService {
           )
           .orWhere(
             new Brackets((discover) => {
+              // Discover must honor public_profile — private authors stay friends-only.
               discover
                 .where('p.userId NOT IN (:...authorIds)', { authorIds })
                 .andWhere('p.moderationStatus = :published', {
                   published: FeedPostStatus.PUBLISHED,
-                });
+                })
+                .andWhere('u.publicProfile = true');
             }),
           );
       }),
@@ -132,14 +157,33 @@ export class FeedService {
     if (!post) {
       throw new NotFoundException('Post not found');
     }
+    if (!(await this.isLinkedDiveLogAlive(post))) {
+      throw new NotFoundException('Post not found');
+    }
     const allowed = await this.visibleAuthorIds(viewerId);
-    if (
-      !allowed.includes(post.userId) &&
-      !this.isPublishedFeedPost(post, post.user)
-    ) {
-      throw new ForbiddenException('Post not visible');
+    if (!allowed.includes(post.userId)) {
+      // Non-friends only see published posts from public profiles (same as unified feed).
+      if (
+        !this.isPublishedFeedPost(post, post.user) ||
+        !post.user?.publicProfile
+      ) {
+        throw new ForbiddenException('Post not visible');
+      }
     }
     return post;
+  }
+
+  /** False when the post links a deleted or admin-hidden dive log (treat as gone). */
+  private async isLinkedDiveLogAlive(post: FeedPost): Promise<boolean> {
+    if (!post.diveLogId) return true;
+    const log = await this.diveLogRepository.findOne({
+      where: { id: post.diveLogId },
+    });
+    return (
+      !!log &&
+      !log.deletedAt &&
+      isDiveLogModerationPublic(log.moderationStatus)
+    );
   }
 
   private async enrichPosts(posts: FeedPost[], viewerId: string) {
@@ -156,9 +200,18 @@ export class FeedService {
       .getRawMany<{ postId: string; cnt: string }>();
     const commentRows = await this.commentRepository
       .createQueryBuilder('c')
+      .innerJoin('c.user', 'cu')
       .select('c.postId', 'postId')
       .addSelect('COUNT(*)', 'cnt')
       .where('c.postId IN (:...ids)', { ids })
+      .andWhere('c.deletedAt IS NULL')
+      .andWhere('c.moderationStatus = :published', {
+        published: FeedPostStatus.PUBLISHED,
+      })
+      .andWhere('cu.deletedAt IS NULL')
+      .andWhere('cu.accountStatus = :activeStatus', {
+        activeStatus: UserAccountStatus.ACTIVE,
+      })
       .groupBy('c.postId')
       .getRawMany<{ postId: string; cnt: string }>();
     const myLikes = await this.likeRepository.find({
@@ -204,7 +257,22 @@ export class FeedService {
       const linkedDiveLog = await this.diveLogRepository.findOne({
         where: { id: post.diveLogId },
       });
-      if (linkedDiveLog) {
+      // Only expose a dive log owned by the post author (blocks IDOR via foreign diveLogId).
+      // Unpublished logs stay private — author may see their own draft payload;
+      // friends / public-profile viewers must not get notes/metrics until published.
+      // Admin-hidden / removed logs must not leak notes via feed attach (even to author
+      // peers — author still sees the post shell without diveLog blob).
+      const ownsLinked =
+        !!linkedDiveLog &&
+        linkedDiveLog.userId === post.userId &&
+        !linkedDiveLog.deletedAt &&
+        isDiveLogModerationPublic(linkedDiveLog.moderationStatus);
+      const viewerIsAuthor = viewerId === post.userId;
+      if (
+        ownsLinked &&
+        linkedDiveLog &&
+        (linkedDiveLog.isPublished === true || viewerIsAuthor)
+      ) {
         let diveSiteName: string | null = null;
         if (linkedDiveLog.diveSiteId) {
           const site = await this.diveSiteRepository.findOne({
@@ -247,7 +315,7 @@ export class FeedService {
     return {
       id: post.id,
       userId: post.userId,
-      user: toPublicUser(user),
+      user: this.socialUser(user),
       type: post.type,
       content: post.content,
       diveLogId: post.diveLogId,
@@ -286,6 +354,12 @@ export class FeedService {
       .leftJoinAndSelect('p.user', 'u')
       .where('p.userId = :uid', { uid: profileUserId })
       .andWhere('p.deletedAt IS NULL')
+      .andWhere(
+        `(p."diveLogId" IS NULL OR EXISTS (
+          SELECT 1 FROM dive_logs dl
+          WHERE dl.id = p."diveLogId" AND dl."deletedAt" IS NULL
+        ))`,
+      )
       .orderBy('p.createdAt', 'DESC')
       .addOrderBy('p.id', 'DESC')
       .take(lim + 1);
@@ -381,8 +455,27 @@ export class FeedService {
     if (dto.type === 'video' && !(dto.videos?.length)) {
       throw new BadRequestException('Video posts require videos');
     }
-    const photos = normalizeStoredMediaUrls(dto.photos);
-    const videos = normalizeStoredMediaUrls(dto.videos);
+    if (dto.diveLogId) {
+      const log = await this.diveLogRepository.findOne({
+        where: { id: dto.diveLogId },
+      });
+      if (!log || log.deletedAt || log.userId !== authorId) {
+        throw new ForbiddenException('diveLogId must be your own dive log');
+      }
+      if (log.isPublished !== true) {
+        throw new BadRequestException(
+          'Publish the dive log before attaching it to a feed post',
+        );
+      }
+      if (!isDiveLogModerationPublic(log.moderationStatus)) {
+        throw new BadRequestException(
+          'Dive log is not available for feed posts',
+        );
+      }
+    }
+    // Public media only — same plant/erase guard as dive-log create.
+    const photos = filterPublicMediaUrls(dto.photos);
+    const videos = filterPublicMediaUrls(dto.videos);
     const row = this.postRepository.create({
       userId: authorId,
       type: dto.type,
@@ -403,16 +496,26 @@ export class FeedService {
   }
 
   async toggleLike(viewerId: string, postId: string) {
-    await this.assertPostVisible(postId, viewerId);
-    const existing = await this.likeRepository.findOne({
-      where: { postId, userId: viewerId },
+    const visible = await this.assertPostVisible(postId, viewerId);
+    // Atomic-ish toggle: delete first; if nothing removed, insert (ignore unique race).
+    // Author opted out — allow unlike of legacy rows, refuse new likes.
+    const deleted = await this.likeRepository.delete({
+      postId,
+      userId: viewerId,
     });
-    if (existing) {
-      await this.likeRepository.remove(existing);
-    } else {
-      await this.likeRepository.save(
-        this.likeRepository.create({ postId, userId: viewerId }),
-      );
+    if (!deleted.affected) {
+      if (!visible.likesEnabled) {
+        throw new ForbiddenException('Likes are disabled on this post');
+      }
+      try {
+        await this.likeRepository.insert({ postId, userId: viewerId });
+      } catch (err) {
+        const code = (err as { code?: string; driverError?: { code?: string } })
+          ?.driverError?.code ?? (err as { code?: string })?.code;
+        if (code !== '23505') {
+          throw err;
+        }
+      }
     }
     const post = await this.postRepository.findOne({
       where: { id: postId },
@@ -422,7 +525,19 @@ export class FeedService {
       throw new NotFoundException('Post not found');
     }
     const likeCount = await this.likeRepository.count({ where: { postId } });
-    const commentCount = await this.commentRepository.count({ where: { postId } });
+    const commentCount = await this.commentRepository
+      .createQueryBuilder('c')
+      .innerJoin('c.user', 'cu')
+      .where('c.postId = :postId', { postId })
+      .andWhere('c.deletedAt IS NULL')
+      .andWhere('c.moderationStatus = :published', {
+        published: FeedPostStatus.PUBLISHED,
+      })
+      .andWhere('cu.deletedAt IS NULL')
+      .andWhere('cu.accountStatus = :activeStatus', {
+        activeStatus: UserAccountStatus.ACTIVE,
+      })
+      .getCount();
     const isLiked = !!(await this.likeRepository.findOne({
       where: { postId, userId: viewerId },
     }));
@@ -431,15 +546,24 @@ export class FeedService {
 
   async listComments(viewerId: string, postId: string) {
     await this.assertPostVisible(postId, viewerId);
-    const rows = await this.commentRepository.find({
-      where: { postId },
-      relations: ['user'],
-      order: { createdAt: 'ASC' },
-    });
+    const rows = await this.commentRepository
+      .createQueryBuilder('c')
+      .innerJoinAndSelect('c.user', 'u')
+      .where('c.postId = :postId', { postId })
+      .andWhere('c.deletedAt IS NULL')
+      .andWhere('c.moderationStatus = :published', {
+        published: FeedPostStatus.PUBLISHED,
+      })
+      .andWhere('u.deletedAt IS NULL')
+      .andWhere('u.accountStatus = :activeStatus', {
+        activeStatus: UserAccountStatus.ACTIVE,
+      })
+      .orderBy('c.createdAt', 'ASC')
+      .getMany();
     return rows.map((c) => ({
       id: c.id,
       userId: c.userId,
-      user: c.user ? toPublicUser(c.user) : undefined,
+      user: c.user ? this.socialUser(c.user) : undefined,
       postId: c.postId,
       content: c.content,
       createdAt: c.createdAt,
@@ -448,7 +572,10 @@ export class FeedService {
   }
 
   async addComment(viewerId: string, postId: string, content: string) {
-    await this.assertPostVisible(postId, viewerId);
+    const visible = await this.assertPostVisible(postId, viewerId);
+    if (!visible.commentsEnabled) {
+      throw new ForbiddenException('Comments are disabled on this post');
+    }
     const text = content.trim();
     if (!text) {
       throw new BadRequestException('Comment cannot be empty');
@@ -469,11 +596,82 @@ export class FeedService {
     return {
       id: full.id,
       userId: full.userId,
-      user: toPublicUser(full.user),
+      user: this.socialUser(full.user),
       postId: full.postId,
       content: full.content,
       createdAt: full.createdAt,
       updatedAt: full.updatedAt,
     };
+  }
+
+  /**
+   * Soft-delete own post. Clears media URL arrays + best-effort unlink so
+   * deleted feed content is not left world-readable via /api/media/files/:name
+   * (parity with dive-log softDeleteOwn).
+   */
+  async deletePost(viewerId: string, postId: string): Promise<{ ok: true }> {
+    const post = await this.postRepository.findOne({ where: { id: postId } });
+    if (!post || post.deletedAt) {
+      throw new NotFoundException('Post not found');
+    }
+    if (post.userId !== viewerId) {
+      throw new ForbiddenException('You can only delete your own posts');
+    }
+    const mediaUrls: Array<string | null | undefined> = [
+      ...(post.photos ?? []),
+      ...(post.videos ?? []),
+    ];
+    post.deletedAt = new Date();
+    post.photos = [];
+    post.videos = [];
+    post.content = null;
+    post.moderationStatus = FeedPostStatus.REMOVED;
+    await this.postRepository.save(post);
+    try {
+      const safe = await this.collectUnreferencedPublicMedia(mediaUrls);
+      await this.mediaService.bestEffortUnlinkPublicUrls(safe);
+    } catch (e) {
+      this.logger.warn(
+        `deletePost media unlink failed for ${postId}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+    }
+    return { ok: true };
+  }
+
+  /** Public filenames not still referenced by other live dive logs / feed posts. */
+  private async collectUnreferencedPublicMedia(
+    urls: Array<string | null | undefined>,
+  ): Promise<string[]> {
+    const names = new Set<string>();
+    for (const raw of urls) {
+      const name = extractPublicMediaName(raw || '');
+      if (name) names.add(name);
+    }
+    const safe: string[] = [];
+    for (const name of names) {
+      const pattern = `%${name}%`;
+      const logCount = await this.diveLogRepository
+        .createQueryBuilder('l')
+        .where('l.deletedAt IS NULL')
+        .andWhere(
+          '(CAST(l.photoUrls AS text) LIKE :p OR CAST(l.videoUrls AS text) LIKE :p)',
+          { p: pattern },
+        )
+        .getCount();
+      if (logCount > 0) continue;
+      const postCount = await this.postRepository
+        .createQueryBuilder('p')
+        .where('p.deletedAt IS NULL')
+        .andWhere(
+          '(CAST(p.photos AS text) LIKE :p OR CAST(p.videos AS text) LIKE :p)',
+          { p: pattern },
+        )
+        .getCount();
+      if (postCount > 0) continue;
+      safe.push(`/api/media/files/${name}`);
+    }
+    return safe;
   }
 }

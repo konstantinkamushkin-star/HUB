@@ -9,9 +9,11 @@ import SwiftUI
 import PhotosUI
 import Combine
 import UIKit
+import AVKit
 
 private struct CreatePostDiveEditorImage: Identifiable {
     let id = UUID()
+    let jobId: String
     let image: UIImage
 }
 
@@ -26,19 +28,26 @@ struct CreatePostView: View {
     @State private var content = ""
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var selectedPhotoImages: [UIImage] = []
+    @State private var selectedVideoItem: PhotosPickerItem?
+    @State private var selectedVideoURL: URL?
     @State private var showDiveLogPicker = false
     @State private var diveLogs: [DiveLog] = []
+    @State private var diveLogsLoading = false
+    @State private var diveLogsLoadError: String?
     @State private var selectedDiveLog: DiveLog?
     @State private var restoreDraftDiveAfterLoad = false
     
     private let quickTags = ["#wreck", "#reef", "#nightdive", "#deep"]
     
     private var canPost: Bool {
-        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !selectedPhotoImages.isEmpty || selectedDiveLog != nil
+        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !selectedPhotoImages.isEmpty
+            || selectedVideoURL != nil
+            || selectedDiveLog != nil
     }
     
     private var placeholderText: String {
-        selectedDiveLog == nil ? "Share your dive experience..." : "Tell about this dive..."
+        localizationService.localizedString("postPlaceholder", table: "feed")
     }
     
     var body: some View {
@@ -59,29 +68,7 @@ struct CreatePostView: View {
                             }
                         }
                         
-                        if let selectedDiveLog {
-                            HStack(spacing: 8) {
-                                Image(systemName: "info.circle")
-                                    .foregroundColor(.secondary)
-                                Text("ui_feed_add_dive_details".localized)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                Text(selectedDiveLog.location.name)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                        } else if !selectedPhotoImages.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(systemName: "lightbulb")
-                                    .foregroundColor(.secondary)
-                                Text("ui_feed_add_dive_details".localized)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        
-                        // Quick tags (killer feature)
+                        // Quick tags
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(quickTags, id: \.self) { tag in
@@ -98,18 +85,8 @@ struct CreatePostView: View {
                         }
                     }
                     
-                    Divider()
-                    
-                    // Photos block (dynamic)
-                    if selectedPhotoImages.isEmpty {
-                        PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10, matching: .images) {
-                            Label("ui_feed_add_photos".localized, systemImage: "plus")
-                                .fontWeight(.semibold)
-                        }
-                        .onChange(of: selectedPhotos) { _, newItems in
-                            Task { await loadSelectedImages(newItems) }
-                        }
-                    } else {
+                    // Photos block (shown after selection)
+                    if !selectedPhotoImages.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 12) {
                                 ForEach(Array(selectedPhotoImages.enumerated()), id: \.offset) { index, image in
@@ -121,7 +98,13 @@ struct CreatePostView: View {
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
                                         if diveEditorEnabled {
                                             Button {
-                                                diveEditorSheet = CreatePostDiveEditorImage(image: image)
+                                                Task {
+                                                    if let jobId = await PhotoEnhancementBackgroundService.shared.enqueue(image: image) {
+                                                        await MainActor.run {
+                                                            diveEditorSheet = CreatePostDiveEditorImage(jobId: jobId, image: image)
+                                                        }
+                                                    }
+                                                }
                                             } label: {
                                                 Label(localizationService.localizedString("edit", table: "common"), systemImage: "camera.filters")
                                                     .font(.caption2.weight(.semibold))
@@ -152,58 +135,54 @@ struct CreatePostView: View {
                                             .font(.title3)
                                     }
                                 }
-                                .onChange(of: selectedPhotos) { _, newItems in
+                                .onValueChange(of: selectedPhotos) { _, newItems in
                                     Task { await loadSelectedImages(newItems) }
                                 }
                             }
                         }
                     }
-                    
-                    Divider()
-                    
-                    // Dive block (dynamic)
-                    if let dive = selectedDiveLog {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Dive: \(dive.location.name.isEmpty ? "Unknown site" : dive.location.name)")
-                                .font(.headline)
-                            Text("\(localizationService.localizedString("maxDepth", table: "logbook")): \(Int(dive.maxDepth))m")
-                                .font(.subheadline)
-                            Text("\(localizationService.localizedString("bottomTime", table: "logbook")): \(dive.bottomTime) min")
-                                .font(.subheadline)
-                            Text("📍 \(dive.location.name.isEmpty ? "Unknown" : dive.location.name)")
-                                .font(.subheadline)
-                            
-                            HStack(spacing: 16) {
-                                Button("ui_feed_edit".localized) {
-                                    showDiveLogPicker = true
-                                }
-                                Button("ui_remove".localized) {
-                                    selectedDiveLog = nil
-                                    draftDiveId = ""
-                                }
-                                .foregroundColor(.red)
+
+                    if let videoURL = selectedVideoURL {
+                        VStack(alignment: .leading, spacing: 8) {
+                            VideoPlayer(player: AVPlayer(url: videoURL))
+                                .aspectRatio(16 / 9, contentMode: .fit)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            Button("ui_remove".localized) {
+                                selectedVideoURL = nil
+                                selectedVideoItem = nil
                             }
-                        }
-                        .padding()
-                        .background(Color.diveBackground)
-                        .cornerRadius(12)
-                        
-                        if let temperature = dive.waterTemperature {
-                            Text("\(localizationService.localizedString("waterTemp", table: "statistics")): \(Int(temperature))°C")
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
-                        }
-                    } else {
-                        Button(action: { showDiveLogPicker = true }) {
-                            Label("ui_feed_add_dive".localized, systemImage: "plus")
-                                .fontWeight(.semibold)
+                            .font(.footnote)
+                            .foregroundColor(.red)
                         }
                     }
                     
-                    Divider()
-                    
-                    // Optional preview
+                    if let dive = selectedDiveLog {
+                        HStack(spacing: 10) {
+                            Image(systemName: "figure.open.water.swim")
+                                .foregroundStyle(Color.divePrimary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(dive.location.name.isEmpty ? localizationService.localizedString("diveLog", table: "feed") : dive.location.name)
+                                    .font(.subheadline.weight(.semibold))
+                                Text("\(Int(dive.maxDepth)) m · \(dive.bottomTime) min")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("ui_remove".localized) {
+                                selectedDiveLog = nil
+                                draftDiveId = ""
+                            }
+                            .font(.caption)
+                            .foregroundColor(.red)
+                        }
+                        .padding(12)
+                        .background(Color.diveBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
                     if canPost {
+                        Divider()
+
                         VStack(alignment: .leading, spacing: 6) {
                             Text("ui_feed_preview_post".localized)
                                 .font(.headline)
@@ -216,8 +195,11 @@ struct CreatePostView: View {
                                 if !selectedPhotoImages.isEmpty {
                                     Text("📷 \(selectedPhotoImages.count)")
                                 }
+                                if selectedVideoURL != nil {
+                                    Text(localizationService.localizedString("videoAttached", table: "feed"))
+                                }
                                 if selectedDiveLog != nil {
-                                    Text("ui_feed_aaaa_dive_attached".localized)
+                                    Text(localizationService.localizedString("diveAttached", table: "feed"))
                                 }
                             }
                             .font(.caption)
@@ -225,61 +207,90 @@ struct CreatePostView: View {
                         }
                     }
                     
-                    Divider()
-                    
-                    // Key UX buttons under content
-                    HStack(spacing: 12) {
-                        PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10, matching: .images) {
-                            Label("ui_feed_photo".localized, systemImage: "photo.on.rectangle")
-                                .frame(maxWidth: .infinity)
+                    mediaAttachBar
+                    if let diveLogsLoadError {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(
+                                String(
+                                    format: localizationService.localizedString("diveLogsLoadError", table: "feed"),
+                                    diveLogsLoadError
+                                )
+                            )
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            Button(localizationService.localizedString("retry", table: "common")) {
+                                Task { await loadDiveLogs() }
+                            }
+                            .font(.caption)
                         }
-                        .buttonStyle(.bordered)
-                        .onChange(of: selectedPhotos) { _, newItems in
-                            Task { await loadSelectedImages(newItems) }
-                        }
-                        
-                        Button {
-                            showDiveLogPicker = true
-                        } label: {
-                            Label("ui_feed_dive".localized, systemImage: "figure.open.water.swim")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
+                    } else if !diveLogsLoading && diveLogs.isEmpty {
+                        Text(localizationService.localizedString("noDivesForPost", table: "feed"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                 }
             }
             .padding()
-            .navigationTitle("ui_feed_create_post".localized)
+            .navigationTitle(localizationService.localizedString("createPost", table: "feed"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("ui_cancel".localized) {
                         dismiss()
                     }
+                    .disabled(viewModel.isLoading)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("ui_post".localized) {
-                        Task {
-                            let success = await viewModel.createPost(
-                                content: content.isEmpty ? nil : content,
-                                diveLogId: selectedDiveLog?.id,
-                                photos: selectedPhotoImages
-                            )
-                            if success {
-                                clearDraft()
-                                dismiss()
+                    if viewModel.isLoading {
+                        ProgressView()
+                    } else {
+                        Button(localizationService.localizedString("post", table: "feed")) {
+                            Task {
+                                let success = await viewModel.createPost(
+                                    content: content.isEmpty ? nil : content,
+                                    diveLogId: selectedDiveLog?.id,
+                                    photos: selectedPhotoImages,
+                                    videoURL: selectedVideoURL
+                                )
+                                if success {
+                                    clearDraft()
+                                    dismiss()
+                                }
                             }
                         }
+                        .disabled(!canPost)
                     }
-                    .disabled(viewModel.isLoading || !canPost)
                 }
+            }
+            .alert(
+                localizationService.localizedString("error", table: "common"),
+                isPresented: Binding(
+                    get: { viewModel.errorMessage != nil },
+                    set: { if !$0 { viewModel.errorMessage = nil } }
+                )
+            ) {
+                let notLoggedIn = localizationService.localizedString("userNotLoggedIn", table: "logbook")
+                if viewModel.errorMessage == notLoggedIn {
+                    Button(localizationService.localizedString("signIn", table: "auth")) {
+                        viewModel.errorMessage = nil
+                        AuthenticationService.shared.signOut()
+                    }
+                }
+                Button(localizationService.localizedString("ok", table: "common"), role: .cancel) {
+                    viewModel.errorMessage = nil
+                }
+            } message: {
+                Text(viewModel.errorMessage ?? "")
             }
             .sheet(isPresented: $showDiveLogPicker) {
                 DiveLogPickerView(diveLogs: diveLogs, selectedLog: $selectedDiveLog)
             }
             .fullScreenCover(item: $diveEditorSheet) { payload in
                 NavigationStack {
-                    DiveEditorEditorView(image: payload.image) {
+                    DiveEditorEditorView(
+                        jobId: payload.jobId,
+                        image: payload.image
+                    ) {
                         diveEditorSheet = nil
                     }
                 }
@@ -291,17 +302,60 @@ struct CreatePostView: View {
                 restoreDraftDiveAfterLoad = !draftDiveId.isEmpty
                 await loadDiveLogs()
             }
-            .onChange(of: content) { _, value in
+            .onValueChange(of: content) { _, value in
                 draftText = value
             }
-            .onChange(of: selectedDiveLog?.id) { _, value in
+            .onValueChange(of: selectedDiveLog?.id) { _, value in
                 draftDiveId = value ?? ""
             }
         }
     }
-    
+
+    private var mediaAttachBar: some View {
+        HStack(spacing: 8) {
+            PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10, matching: .images) {
+                CreatePostAttachTile(
+                    title: localizationService.localizedString("photo", table: "feed"),
+                    icon: "photo.on.rectangle"
+                )
+            }
+            .disabled(selectedVideoURL != nil)
+            .onValueChange(of: selectedPhotos) { _, newItems in
+                Task { await loadSelectedImages(newItems) }
+            }
+
+            PhotosPicker(selection: $selectedVideoItem, matching: .videos) {
+                CreatePostAttachTile(
+                    title: localizationService.localizedString("video", table: "feed"),
+                    icon: "video.fill"
+                )
+            }
+            .disabled(!selectedPhotoImages.isEmpty)
+            .onValueChange(of: selectedVideoItem) { _, newItem in
+                Task { await loadSelectedVideo(newItem) }
+            }
+
+            Button {
+                if diveLogsLoadError != nil {
+                    Task { await loadDiveLogs() }
+                } else if !diveLogsLoading && !diveLogs.isEmpty {
+                    showDiveLogPicker = true
+                }
+            } label: {
+                CreatePostAttachTile(
+                    title: localizationService.localizedString("attachDive", table: "feed"),
+                    icon: diveLogsLoading ? "arrow.triangle.2.circlepath" : "figure.open.water.swim"
+                )
+            }
+            .disabled(diveLogsLoading)
+        }
+    }
+
     private func loadDiveLogs() async {
         guard let userId = AuthenticationService.shared.currentUser?.id else { return }
+        diveLogsLoading = true
+        diveLogsLoadError = nil
+        defer { diveLogsLoading = false }
         do {
             diveLogs = try await NetworkService.shared.getDiveLogs(userId: userId)
             if restoreDraftDiveAfterLoad, let restored = diveLogs.first(where: { $0.id == draftDiveId }) {
@@ -309,7 +363,7 @@ struct CreatePostView: View {
             }
             restoreDraftDiveAfterLoad = false
         } catch {
-            // Handle error
+            diveLogsLoadError = NetworkError.userFacingMessage(error)
         }
     }
     
@@ -322,6 +376,30 @@ struct CreatePostView: View {
             }
         }
         selectedPhotoImages = images
+    }
+
+    private func loadSelectedVideo(_ item: PhotosPickerItem?) async {
+        guard let item else {
+            selectedVideoURL = nil
+            return
+        }
+        if let seconds = UnderwaterVideoPrep.durationSeconds(for: item),
+           UnderwaterVideoPrep.exceedsMaxDuration(seconds) {
+            selectedVideoItem = nil
+            selectedVideoURL = nil
+            return
+        }
+        do {
+            guard let loaded = try await item.loadTransferable(type: PickedVideoFile.self) else {
+                selectedVideoItem = nil
+                selectedVideoURL = nil
+                return
+            }
+            selectedVideoURL = loaded.url
+        } catch {
+            selectedVideoItem = nil
+            selectedVideoURL = nil
+        }
     }
     
     private func removePhoto(at index: Int) {
@@ -345,6 +423,31 @@ struct CreatePostView: View {
     private func clearDraft() {
         draftText = ""
         draftDiveId = ""
+    }
+}
+
+private struct CreatePostAttachTile: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+            Text(title)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -390,7 +493,7 @@ struct DiveLogPickerView: View {
                     }
                 }
             }
-            .navigationTitle("ui_feed_select_dive_log".localized)
+            .navigationTitle(localizationService.localizedString("selectDiveLog", table: "feed"))
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: localizationService.localizedString("search"))
             .toolbar {
@@ -407,39 +510,58 @@ struct DiveLogPickerView: View {
 @MainActor
 class CreatePostViewModel: ObservableObject {
     @Published var isLoading = false
-    var errorMessage: String?
+    @Published var errorMessage: String?
     
-    func createPost(content: String?, diveLogId: String?, photos: [UIImage]) async -> Bool {
+    func createPost(content: String?, diveLogId: String?, photos: [UIImage], videoURL: URL? = nil) async -> Bool {
         guard AuthenticationService.shared.currentUser?.id != nil else {
-            errorMessage = "User not logged in"
+            errorMessage = LocalizationService.shared.localizedString("userNotLoggedIn", table: "logbook")
             return false
         }
         
         let trimmedContent = content?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasText = !(trimmedContent?.isEmpty ?? true)
         let hasPhotos = !photos.isEmpty
+        let hasVideo = videoURL != nil
         let hasDive = diveLogId != nil
-        guard hasText || hasPhotos || hasDive else {
-            errorMessage = "Add text, photo, or dive details"
+        guard hasText || hasPhotos || hasVideo || hasDive else {
+            errorMessage = LocalizationService.shared.localizedString("createPostNeedContent", table: "errors")
             return false
         }
         
-        let inferredType: FeedPost.PostType = hasDive ? .dive : (hasPhotos ? .photo : .text)
+        let inferredType: FeedPost.PostType = hasDive ? .dive : (hasVideo ? .video : (hasPhotos ? .photo : .text))
         
         isLoading = true
         
         var photoURLs: [String] = []
         if !photos.isEmpty {
             for (index, image) in photos.enumerated() {
-                guard let data = image.jpegData(compressionQuality: 0.85) else { continue }
+                guard let data = Self.jpegDataForFeedUpload(from: image) else { continue }
                 do {
                     let url = try await NetworkService.shared.uploadMediaImage(data, fileName: "post_\(index).jpg")
                     photoURLs.append(url)
                 } catch {
-                    errorMessage = error.localizedDescription
+                    errorMessage = NetworkError.userFacingMessage(error)
                     isLoading = false
                     return false
                 }
+            }
+            if photoURLs.isEmpty {
+                errorMessage = LocalizationService.shared.localizedString("errorPhotoProcessing", table: "imageEditing")
+                isLoading = false
+                return false
+            }
+        }
+
+        var videoURLs: [String] = []
+        if let videoURL {
+            do {
+                let data = try await UnderwaterVideoPrep.dataForFeedUpload(from: videoURL)
+                let url = try await NetworkService.shared.uploadMediaVideo(data, fileName: "post_video.mp4")
+                videoURLs.append(url)
+            } catch {
+                errorMessage = NetworkError.userFacingMessage(error)
+                isLoading = false
+                return false
             }
         }
         
@@ -448,14 +570,32 @@ class CreatePostViewModel: ObservableObject {
                 type: inferredType,
                 content: trimmedContent,
                 diveLogId: diveLogId,
-                photos: photoURLs
+                photos: photoURLs,
+                videos: videoURLs
             )
             isLoading = false
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
             isLoading = false
             return false
         }
+    }
+
+    /// Сжатие перед загрузкой в ленту (обработанные подводные кадры часто очень большие).
+    private static func jpegDataForFeedUpload(from image: UIImage, maxSide: CGFloat = 2048) -> Data? {
+        let m = max(image.size.width, image.size.height)
+        let toDraw: UIImage
+        if m > maxSide {
+            let scale = maxSide / m
+            let sz = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: sz)
+            toDraw = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: sz))
+            }
+        } else {
+            toDraw = image
+        }
+        return toDraw.jpegData(compressionQuality: 0.85)
     }
 }

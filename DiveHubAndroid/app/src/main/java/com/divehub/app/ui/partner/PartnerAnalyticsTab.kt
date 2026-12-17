@@ -29,16 +29,21 @@ import androidx.compose.ui.unit.dp
 import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.AdminBookingsRepository
+import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.InventoryRepository
 import com.divehub.app.data.remote.dto.AdminBookingLocal
+import com.divehub.app.data.remote.dto.completedRevenueLabel
 import com.divehub.app.data.remote.dto.AdminOverviewDto
 import com.divehub.app.data.remote.dto.ErrorStatsDto
+import com.divehub.app.data.remote.dto.InventoryItemLocal
+import com.divehub.app.data.remote.dto.MaintenanceTicketLocal
 import com.divehub.app.ui.theme.IosDesign
 import retrofit2.HttpException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
+import com.divehub.app.util.userFacingErrorMessage
 
 @Composable
 fun PartnerAnalyticsTab(graph: AppGraph) {
@@ -49,6 +54,7 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
     var localInventory by remember { mutableStateOf<LocalInventoryKpis?>(null) }
     var bookingRows by remember { mutableStateOf<List<AdminBookingLocal>>(emptyList()) }
     var bookingsSyncNote by remember { mutableStateOf<String?>(null) }
+    var inventorySyncNote by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val bookingTrend = remember(bookingRows) { adminBookingsDailyTrend7d(bookingRows) }
@@ -65,12 +71,18 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
                 if (e is HttpException && e.code() == 403) {
                     error = null
                 } else {
-                    error = e.message
+                    error = graph.application.userFacingErrorMessage(e)
                 }
             }
         runCatching { graph.adminDashboardApi().overview() }
             .onSuccess { overview = it }
-            .onFailure { }
+            .onFailure { e ->
+                // Empty onFailure previously left overview null while loading finished —
+                // zeros/blank KPIs looked like a successful empty dashboard.
+                if (error == null && !(e is HttpException && e.code() == 403)) {
+                    error = graph.application.userFacingErrorMessage(e)
+                }
+            }
         runCatching {
             val (rows, syncErr) = AdminBookingsRepository(graph).syncFromRemoteWithFallback(null)
             bookingRows = rows
@@ -84,10 +96,28 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
                 revenue = rows.filter { it.status.equals("completed", ignoreCase = true) }.sumOf { it.amount },
             )
         }.onSuccess { localBookings = it }
+            .onFailure { e ->
+                if (error == null) {
+                    error = graph.application.userFacingErrorMessage(e)
+                }
+            }
+        inventorySyncNote = null
         runCatching {
             val repo = InventoryRepository(graph)
-            val items = repo.loadItems()
-            val tickets = repo.loadTickets()
+            val centerId = AuthRepository(graph).cachedUser()?.diveCenterId?.trim().orEmpty()
+            val items: List<InventoryItemLocal>
+            val tickets: List<MaintenanceTicketLocal>
+            if (centerId.isNotEmpty()) {
+                val (syncedItems, syncedTickets, syncErr) = repo.syncFromRemoteWithFallback(centerId)
+                items = syncedItems
+                tickets = syncedTickets
+                inventorySyncNote = syncErr
+            } else {
+                // No center binding — refuse to paint unrelated device cache as live stock.
+                items = emptyList()
+                tickets = emptyList()
+                inventorySyncNote = graph.application.getString(R.string.partner_analytics_inventory_no_center)
+            }
             LocalInventoryKpis(
                 items = items.size,
                 available = items.count { it.status.equals("available", ignoreCase = true) },
@@ -97,7 +127,11 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
                 ticketsHigh = tickets.count { it.priority.equals("high", ignoreCase = true) },
             )
         }.onSuccess { localInventory = it }
-            .onFailure { }
+            .onFailure { e ->
+                if (error == null) {
+                    error = graph.application.userFacingErrorMessage(e)
+                }
+            }
         loading = false
     }
 
@@ -121,6 +155,14 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
         bookingsSyncNote?.takeIf { it.isNotBlank() }?.let { msg ->
             Text(
                 stringResource(R.string.partner_analytics_bookings_sync_warning, msg),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        inventorySyncNote?.takeIf { it.isNotBlank() }?.let { msg ->
+            Text(
+                stringResource(R.string.partner_analytics_inventory_sync_warning, msg),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(bottom = 8.dp),
@@ -179,8 +221,10 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
                         StatLine(stringResource(R.string.partner_analytics_bookings_confirmed), "${b.confirmed}")
                         StatLine(stringResource(R.string.partner_analytics_bookings_completed), "${b.completed}")
                         StatLine(stringResource(R.string.partner_analytics_bookings_cancelled), "${b.cancelled}")
-                        val rev = "$" + String.format(Locale.US, "%.2f", b.revenue)
-                        StatLine(stringResource(R.string.partner_analytics_bookings_revenue_completed), rev)
+                        StatLine(
+                            stringResource(R.string.partner_analytics_bookings_revenue_completed),
+                            bookingRows.completedRevenueLabel(),
+                        )
                     }
                 }
             }
@@ -220,7 +264,13 @@ fun PartnerAnalyticsTab(graph: AppGraph) {
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            stringResource(R.string.partner_analytics_inventory_section),
+                            stringResource(
+                                if (inventorySyncNote != null) {
+                                    R.string.partner_analytics_inventory_section_stale
+                                } else {
+                                    R.string.partner_analytics_inventory_section
+                                },
+                            ),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )

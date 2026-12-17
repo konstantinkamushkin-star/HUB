@@ -7,11 +7,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -19,6 +21,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.ScubaDiving
 import androidx.compose.material.icons.filled.Videocam
@@ -27,14 +32,18 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
@@ -43,21 +52,43 @@ import com.divehub.app.AppGraph
 import com.divehub.app.diveHubApp
 import com.divehub.app.R
 import com.divehub.app.util.absoluteMediaUrl
+import com.divehub.app.util.formatIsoDateTime
+import com.divehub.app.util.localizedDiveCurrentLabel
 import com.divehub.app.data.remote.dto.DiveLogLiteDto
 import com.divehub.app.data.remote.dto.FeedPostDto
+import com.divehub.app.ui.components.DiveHubUserAvatar
+import com.divehub.app.ui.components.FullscreenImageViewer
+import com.divehub.app.ui.components.IosBorderedButton
+import com.divehub.app.ui.main.diveHubTabBarContentPadding
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosErrorState
+import com.divehub.app.ui.components.IosFormSheetScaffold
+import com.divehub.app.ui.components.IosInlineErrorText
+import com.divehub.app.ui.components.IosProminentButton
+import com.divehub.app.ui.components.IosLargeTitle
 import com.divehub.app.ui.main.DiverTabIndices
 import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.iosChromePageBackground
 import coil.compose.AsyncImage
+import com.divehub.app.ui.theme.exploreChromeColors
+import com.divehub.app.ui.theme.iosGroupedCardColor
+import com.divehub.app.ui.theme.iosHairlineStrokeColor
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosLabelSecondaryColor
+import com.divehub.app.ui.theme.iosSearchFillColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedRoute(graph: AppGraph, innerNav: androidx.navigation.NavController? = null) {
+    val context = LocalContext.current
     val vm: FeedViewModel = viewModel(factory = FeedViewModel.factory(graph))
     val state by vm.state.collectAsState()
     var showCreate by remember { mutableStateOf(false) }
     var commentsFor by remember { mutableStateOf<FeedPostDto?>(null) }
     var diveDetail by remember { mutableStateOf<DiveLogLiteDto?>(null) }
+    val recommendationsTitle = stringResource(R.string.feed_recommendations)
+    val showRecommendations = recommendationsTitle.isNotBlank()
 
     LaunchedEffect(showCreate) {
         if (showCreate) vm.loadDiveLogs()
@@ -65,67 +96,97 @@ fun FeedRoute(graph: AppGraph, innerNav: androidx.navigation.NavController? = nu
 
     Scaffold(
         containerColor = iosChromePageBackground(),
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showCreate = true }) {
-                Icon(Icons.Default.Add, null)
-            }
-        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when {
-                state.loading && state.posts.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                state.error != null && state.posts.isEmpty() && !state.loading -> Column(
-                    Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        state.error ?: stringResource(R.string.common_error),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    TextButton(onClick = { vm.refresh() }) {
-                        Text(stringResource(R.string.common_retry))
-                    }
-                }
-                state.posts.isEmpty() -> EmptyFeed()
-                else -> PullToRefreshBox(
-                    isRefreshing = state.loading && state.posts.isNotEmpty(),
-                    onRefresh = { vm.refresh() },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(IosDesign.ScreenPadding),
-                        verticalArrangement = Arrangement.spacedBy(IosDesign.ScreenPadding),
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosLargeTitle(
+                title = stringResource(R.string.nav_feed),
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(IosDesign.Explore.filterActiveFill)
+                            .clickable { showCreate = true },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (state.error != null) {
-                            item {
-                                Text(
-                                    state.error ?: "",
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(bottom = 8.dp),
-                                )
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = stringResource(R.string.feed_create_post),
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    state.loading && state.posts.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    state.error != null && state.posts.isEmpty() && !state.loading -> IosErrorState(
+                        error = state.error,
+                        onRetry = { vm.refresh() },
+                    )
+                    else -> PullToRefreshBox(
+                        isRefreshing = state.loading && state.posts.isNotEmpty(),
+                        onRefresh = { vm.refresh() },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(exploreChromeColors().listBackground),
+                            contentPadding = diveHubTabBarContentPadding(),
+                        ) {
+                            if (showRecommendations) {
+                                item {
+                                    FeedRecommendationsSection(
+                                        sectionTitle = recommendationsTitle,
+                                        onNearbySites = { context.diveHubApp().emitDiverTab(0) },
+                                        onDivers = { context.diveHubApp().emitDiverTab(4) },
+                                        modifier = Modifier.padding(IosDesign.ScreenPadding),
+                                    )
+                                }
                             }
-                        }
-                        itemsIndexed(state.posts, key = { _, it -> it.id }) { idx, post ->
-                            FeedCard(
-                                post = post,
-                                imageApiRoot = state.imageApiRoot,
-                                onLike = { vm.toggleLike(post.id) },
-                                onComments = { commentsFor = post },
-                                onOpenDiveLog = { diveDetail = it },
-                                onHashtagClick = { tag ->
-                                    innerNav?.navigate(com.divehub.app.ui.navigation.InnerRoutes.hashtagFeed(tag))
-                                },
-                            )
-                            if (idx >= state.posts.size - 2) vm.loadMore()
-                        }
-                        if (state.loadingMore) {
-                            item { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                            if (state.posts.isEmpty()) {
+                                item { EmptyFeedContent(onCreatePost = { showCreate = true }) }
+                            } else {
+                                if (state.error != null) {
+                                    item {
+                                        IosInlineErrorText(
+                                            error = state.error,
+                                            modifier = Modifier.padding(
+                                                horizontal = IosDesign.ScreenPadding,
+                                                vertical = 8.dp,
+                                            ),
+                                        )
+                                    }
+                                }
+                                itemsIndexed(state.posts, key = { _, it -> it.id }) { idx, post ->
+                                    FeedCard(
+                                        post = post,
+                                        imageApiRoot = state.imageApiRoot,
+                                        isOwnPost = state.meId != null && post.userId == state.meId,
+                                        onLike = { vm.toggleLike(post.id) },
+                                        onComments = { commentsFor = post },
+                                        onDelete = { vm.deletePost(post.id) },
+                                        onOpenDiveLog = { diveDetail = it },
+                                        onHashtagClick = { tag ->
+                                            innerNav?.navigate(com.divehub.app.ui.navigation.InnerRoutes.hashtagFeed(tag))
+                                        },
+                                        onAuthorClick = post.userId.takeIf { it.isNotBlank() }?.let { authorId ->
+                                            { innerNav?.navigate(com.divehub.app.ui.navigation.InnerRoutes.userProfile(authorId)) }
+                                        },
+                                    )
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = Color(0x33000000),
+                                    )
+                                    if (idx >= state.posts.size - 2) vm.loadMore()
+                                }
+                                if (state.loadingMore) {
+                                    item { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                                }
+                            }
                         }
                     }
                 }
@@ -177,11 +238,19 @@ fun FeedRoute(graph: AppGraph, innerNav: androidx.navigation.NavController? = nu
 /** Full width, natural aspect ratio (capped height) — avoids hard crop in a fixed square. */
 @Composable
 private fun FeedPostPhoto(model: String) {
+    var showFullscreen by remember { mutableStateOf(false) }
+    if (showFullscreen) {
+        FullscreenImageViewer(
+            urls = listOf(model),
+            onDismiss = { showFullscreen = false },
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .clickable { showFullscreen = true },
     ) {
         AsyncImage(
             model = model,
@@ -204,23 +273,85 @@ internal fun FeedCard(
     onComments: () -> Unit,
     onOpenDiveLog: (DiveLogLiteDto) -> Unit,
     onHashtagClick: ((String) -> Unit)? = null,
+    onAuthorClick: (() -> Unit)? = null,
+    isOwnPost: Boolean = false,
+    onDelete: (() -> Unit)? = null,
 ) {
-    Card(
-        shape = IosDesign.CardCorner,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
-        modifier = Modifier.fillMaxWidth(),
+    var menuExpanded by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(iosGroupedCardColor())
+            .padding(IosDesign.ScreenPadding),
     ) {
-        Column(Modifier.padding(IosDesign.ScreenPadding)) {
-            Text(post.user?.displayName() ?: stringResource(R.string.feed_user_fallback), fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Text(post.createdAt ?: "", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (onAuthorClick != null) Modifier.clickable(onClick = onAuthorClick) else Modifier,
+                    ),
+            ) {
+                FeedPostAvatar(
+                    displayName = post.user?.displayName() ?: stringResource(R.string.feed_user_fallback),
+                    avatarUrl = post.user?.avatarUrl,
+                    imageApiRoot = imageApiRoot,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        post.user?.displayName() ?: stringResource(R.string.feed_user_fallback),
+                        fontWeight = FontWeight.SemiBold,
+                        color = iosLabelPrimaryColor(),
+                    )
+                    Text(
+                        formatIsoDateTime(post.createdAt),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = iosSecondaryMutedTextColor(),
+                    )
+                }
+            }
+            if (isOwnPost && onDelete != null) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.feed_delete_post),
+                            tint = iosLabelSecondaryColor(),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.feed_delete_post),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                confirmDelete = true
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
             if (!post.content.isNullOrBlank()) {
                 if (onHashtagClick != null) {
                     FeedHashtagText(content = post.content!!, onHashtagClick = onHashtagClick)
                 } else {
-                    Text(post.content)
+                    Text(post.content!!, color = iosLabelPrimaryColor())
                 }
             }
             if (post.photos.isNotEmpty()) {
@@ -256,60 +387,128 @@ internal fun FeedCard(
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                TextButton(onClick = onLike) {
-                    Icon(if (post.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("${post.likes}")
-                }
-                TextButton(onClick = onComments) {
-                    Icon(Icons.Default.ChatBubbleOutline, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("${post.comments}")
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                val muted = iosLabelSecondaryColor()
+                FeedInlineAction(
+                    icon = if (post.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    count = post.likes,
+                    tint = if (post.isLiked) Color(0xFFFF3B30) else muted,
+                    onClick = onLike,
+                )
+                FeedInlineAction(
+                    icon = Icons.Default.ChatBubbleOutline,
+                    count = post.comments,
+                    tint = muted,
+                    onClick = onComments,
+                )
             }
-        }
+    }
+
+    if (confirmDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.feed_delete_post)) },
+            text = { Text(stringResource(R.string.feed_delete_post_confirm)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                ) {
+                    Text(
+                        stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FeedPostAvatar(
+    displayName: String,
+    avatarUrl: String?,
+    imageApiRoot: String,
+) {
+    DiveHubUserAvatar(
+        avatarUrl = avatarUrl,
+        apiRoot = imageApiRoot,
+        size = IosDesign.AvatarSizeSmall,
+    )
+}
+
+@Composable
+private fun FeedInlineAction(
+    icon: ImageVector,
+    count: Int,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
+        Text("$count", style = MaterialTheme.typography.bodyMedium, color = tint)
     }
 }
 
 @Composable
 private fun DiveLogPreview(dive: DiveLogLiteDto, onOpen: () -> Unit) {
-    Card(
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen),
+            .clip(RoundedCornerShape(10.dp))
+            .background(iosSearchFillColor())
+            .clickable(onClick = onOpen)
+            .padding(10.dp),
     ) {
-        Column(Modifier.fillMaxWidth().padding(10.dp)) {
-            Text(stringResource(R.string.feed_dive_log), fontWeight = FontWeight.SemiBold)
+            Text(
+                stringResource(R.string.feed_dive_log),
+                fontWeight = FontWeight.SemiBold,
+                color = iosLabelPrimaryColor(),
+            )
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     stringResource(R.string.feed_depth_format, dive.maxDepth?.toInt() ?: 0),
                     style = MaterialTheme.typography.bodySmall,
+                    color = iosLabelSecondaryColor(),
                 )
                 Text(
                     stringResource(R.string.feed_time_format, dive.duration ?: 0),
                     style = MaterialTheme.typography.bodySmall,
+                    color = iosLabelSecondaryColor(),
                 )
             }
             if (!dive.notes.isNullOrBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(dive.notes ?: "", style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                Text(
+                    dive.notes ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = iosLabelPrimaryColor(),
+                    maxLines = 2,
+                )
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 stringResource(R.string.feed_dive_tap_detail),
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = IosDesign.Profile.linkBlue,
             )
-        }
     }
 }
 
 @Composable
-private fun FeedDiveLogDetailSheet(dive: DiveLogLiteDto, imageApiRoot: String, onClose: () -> Unit) {
+internal fun FeedDiveLogDetailSheet(dive: DiveLogLiteDto, imageApiRoot: String, onClose: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -324,8 +523,9 @@ private fun FeedDiveLogDetailSheet(dive: DiveLogLiteDto, imageApiRoot: String, o
         Text(stringResource(R.string.logbook_duration_value, dive.duration ?: 0))
         dive.waterTemperature?.let { Text(stringResource(R.string.logbook_water_temp_value, it.toInt())) }
         dive.visibility?.let { Text(stringResource(R.string.logbook_visibility_value, it.toInt())) }
-        dive.current?.takeIf { it.isNotBlank() }?.let {
-            Text(stringResource(R.string.logbook_current_label) + ": $it")
+        dive.current?.takeIf { it.isNotBlank() }?.let { raw ->
+            val value = localizedDiveCurrentLabel(raw) ?: raw
+            Text(stringResource(R.string.logbook_current_label) + ": $value")
         }
         dive.diveType?.takeIf { it.isNotBlank() }?.let {
             Text(stringResource(R.string.logbook_dive_type_label) + ": $it")
@@ -336,8 +536,6 @@ private fun FeedDiveLogDetailSheet(dive: DiveLogLiteDto, imageApiRoot: String, o
                     stringResource(R.string.feed_dive_site_name, dive.diveSiteName!!),
                     style = MaterialTheme.typography.bodySmall,
                 )
-            !dive.diveSiteId.isNullOrBlank() ->
-                Text(stringResource(R.string.feed_dive_site_id, dive.diveSiteId!!), style = MaterialTheme.typography.bodySmall)
         }
         if (!dive.notes.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -371,14 +569,96 @@ private fun FeedDiveLogDetailSheet(dive: DiveLogLiteDto, imageApiRoot: String, o
 }
 
 @Composable
-private fun EmptyFeed() {
+private fun EmptyFeedContent(onCreatePost: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(stringResource(R.string.feed_no_posts_title), style = MaterialTheme.typography.titleLarge)
-        Text(stringResource(R.string.feed_no_posts_subtitle), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            stringResource(R.string.feed_no_posts_title),
+            style = MaterialTheme.typography.titleLarge,
+            color = iosLabelPrimaryColor(),
+        )
+        Text(
+            stringResource(R.string.feed_no_posts_subtitle),
+            style = MaterialTheme.typography.bodyMedium,
+            color = iosSecondaryMutedTextColor(),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 24.dp),
+        )
+        IosProminentButton(
+            text = stringResource(R.string.feed_create_post),
+            onClick = onCreatePost,
+        )
+    }
+}
+
+@Composable
+private fun FeedRecommendationsSection(
+    sectionTitle: String,
+    onNearbySites: () -> Unit,
+    onDivers: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth()) {
+        Text(
+            sectionTitle,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = iosLabelPrimaryColor(),
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                FeedRecommendationCard(
+                    title = stringResource(R.string.feed_rec_nearby_title),
+                    subtitle = stringResource(R.string.feed_rec_nearby_subtitle),
+                    icon = Icons.Default.LocationOn,
+                    onClick = onNearbySites,
+                )
+            }
+            item {
+                FeedRecommendationCard(
+                    title = stringResource(R.string.feed_rec_divers_title),
+                    subtitle = stringResource(R.string.feed_rec_divers_subtitle),
+                    icon = Icons.Default.People,
+                    onClick = onDivers,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedRecommendationCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(220.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(iosGroupedCardColor())
+            .border(0.5.dp, iosHairlineStrokeColor(), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+    ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                title,
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyMedium,
+                color = iosLabelPrimaryColor(),
+                maxLines = 2,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = iosSecondaryMutedTextColor(), maxLines = 3)
     }
 }
 
@@ -393,6 +673,8 @@ private fun CreatePostFullscreen(
     val diveLogs by vm.diveLogs.collectAsState()
     val diveLogsLoading by vm.diveLogsLoading.collectAsState()
     val diveLogsLoadError by vm.diveLogsLoadError.collectAsState()
+    val creatingPost by vm.creatingPost.collectAsState()
+    val createPostError by vm.createPostError.collectAsState()
     var showDivePicker by remember { mutableStateOf(false) }
     var showEmptyDivesDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -402,6 +684,14 @@ private fun CreatePostFullscreen(
     var selectedVideos by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedDiveLogId by remember { mutableStateOf<String?>(null) }
     val quickTags = listOf("#wreck", "#reef", "#nightdive", "#deep")
+    val canSubmitPost =
+        text.isNotBlank() || selectedPhotos.isNotEmpty() || selectedVideos.isNotEmpty() || selectedDiveLogId != null
+
+    LaunchedEffect(createPostError) {
+        val msg = createPostError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        vm.clearCreatePostError()
+    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
@@ -414,22 +704,32 @@ private fun CreatePostFullscreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.feed_create_post)) },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_close))
-                    }
-                },
-            )
-        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
         Column(
             Modifier
                 .padding(innerPadding)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .background(iosChromePageBackground()),
         ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.common_close))
+                }
+                Text(
+                    stringResource(R.string.feed_create_post),
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.width(48.dp))
+            }
             Column(
                 Modifier
                     .weight(1f)
@@ -450,31 +750,32 @@ private fun CreatePostFullscreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 quickTags.forEach { tag ->
-                    AssistChip(
+                    IosCapsuleChip(
+                        text = tag,
+                        selected = text.contains(tag),
                         onClick = {
                             if (!text.contains(tag)) text = (text + " " + tag).trim() + " "
                         },
-                        label = { Text(tag) },
                     )
                 }
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
+                IosBorderedButton(onClick = {
                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }) {
-                    Icon(Icons.Default.PhotoLibrary, null)
+                    Icon(Icons.Default.PhotoLibrary, null, tint = IosDesign.Profile.linkBlue)
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.feed_add_photo))
+                    Text(stringResource(R.string.feed_add_photo), color = IosDesign.Profile.linkBlue)
                 }
-                OutlinedButton(onClick = {
+                IosBorderedButton(onClick = {
                     videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                 }) {
-                    Icon(Icons.Default.Videocam, null)
+                    Icon(Icons.Default.Videocam, null, tint = IosDesign.Profile.linkBlue)
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.feed_add_video))
+                    Text(stringResource(R.string.feed_add_video), color = IosDesign.Profile.linkBlue)
                 }
-                OutlinedButton(
+                IosBorderedButton(
                     onClick = {
                         when {
                             diveLogsLoading -> Unit
@@ -504,9 +805,9 @@ private fun CreatePostFullscreen(
                                 strokeWidth = 2.dp,
                             )
                         } else {
-                            Icon(Icons.Default.ScubaDiving, contentDescription = null)
+                            Icon(Icons.Default.ScubaDiving, contentDescription = null, tint = IosDesign.Profile.linkBlue)
                         }
-                        Text(stringResource(R.string.feed_add_dive))
+                        Text(stringResource(R.string.feed_add_dive), color = IosDesign.Profile.linkBlue)
                     }
                 }
             }
@@ -577,11 +878,21 @@ private fun CreatePostFullscreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = { onPost(context, text, selectedPhotos, selectedVideos, selectedDiveLogId) },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = text.isNotBlank() || selectedPhotos.isNotEmpty() || selectedVideos.isNotEmpty() || selectedDiveLogId != null,
-            ) { Text(stringResource(R.string.feed_post)) }
+            if (creatingPost) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            IosProminentButton(
+                text = stringResource(R.string.feed_post),
+                onClick = {
+                    if (!creatingPost) {
+                        onPost(context, text, selectedPhotos, selectedVideos, selectedDiveLogId)
+                    }
+                },
+                enabled = canSubmitPost && !creatingPost,
+            )
             }
         }
     }
@@ -646,35 +957,75 @@ private fun CreatePostFullscreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CommentsSheet(post: FeedPostDto, vm: FeedViewModel, onDismiss: () -> Unit) {
-    val comments by vm.comments.collectAsState()
+internal fun FeedCommentsSheet(
+    post: FeedPostDto,
+    comments: List<com.divehub.app.data.remote.dto.FeedCommentDto>,
+    commentError: String? = null,
+    onLoad: (String) -> Unit,
+    onAdd: (postId: String, text: String, onSuccess: () -> Unit) -> Unit,
+    onClearError: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
     var text by remember { mutableStateOf("") }
-    LaunchedEffect(post.id) { vm.loadComments(post.id) }
+    LaunchedEffect(post.id) { onLoad(post.id) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Text(stringResource(R.string.feed_comments), style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(8.dp))
-            comments.forEach { c ->
+    IosFormSheetScaffold(
+        title = stringResource(R.string.feed_comments),
+        onDismiss = onDismiss,
+        cancelLabel = stringResource(R.string.common_close),
+        doneLabel = stringResource(R.string.feed_post),
+        onDone = {
+            if (text.isNotBlank()) {
+                onClearError()
+                onAdd(post.id, text) { text = "" }
+            }
+        },
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            items(comments.size) { idx ->
+                val c = comments[idx]
                 Text("${c.user?.displayName() ?: stringResource(R.string.feed_user_fallback)}: ${c.content}")
                 Spacer(Modifier.height(6.dp))
             }
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text(stringResource(R.string.feed_add_comment)) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    vm.addComment(post.id, text)
-                    text = ""
-                },
-                enabled = text.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.feed_post)) }
-            Spacer(Modifier.height(8.dp))
         }
+        IosInlineErrorText(
+            error = commentError,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        )
+        OutlinedTextField(
+            value = text,
+            onValueChange = {
+                text = it
+                if (commentError != null) onClearError()
+            },
+            placeholder = { Text(stringResource(R.string.feed_add_comment)) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            singleLine = true,
+            shape = IosDesign.SearchFieldCorner,
+        )
     }
+}
+
+@Composable
+private fun CommentsSheet(post: FeedPostDto, vm: FeedViewModel, onDismiss: () -> Unit) {
+    val comments by vm.comments.collectAsState()
+    val commentError by vm.commentError.collectAsState()
+    FeedCommentsSheet(
+        post = post,
+        comments = comments,
+        commentError = commentError,
+        onLoad = { vm.loadComments(it) },
+        onAdd = { id, text, onSuccess -> vm.addComment(id, text, onSuccess) },
+        onClearError = { vm.clearCommentError() },
+        onDismiss = onDismiss,
+    )
 }

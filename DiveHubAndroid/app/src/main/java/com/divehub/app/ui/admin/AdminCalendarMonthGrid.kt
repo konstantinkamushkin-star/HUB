@@ -34,6 +34,7 @@ import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.min
+import com.divehub.app.ui.theme.IosDesign
 
 private val HeatmapDowOrderMonday: List<DayOfWeek> = listOf(
     DayOfWeek.MONDAY,
@@ -80,7 +81,7 @@ fun AdminBookingMonthGrid(
     val header = if (weekStartsOnSunday) HeatmapDowOrderSunday else HeatmapDowOrderMonday
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
     ) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {

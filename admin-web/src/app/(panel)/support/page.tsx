@@ -1,4 +1,6 @@
+import { PanelBusy } from "@/components/panel/PanelBusy";
 import { Suspense } from "react";
+import { SupportChatsInbox } from "./SupportChatsInbox";
 import { SupportTicketsClient } from "./SupportTicketsClient";
 
 export const dynamic = "force-dynamic";
@@ -16,11 +18,14 @@ export default function SupportPage() {
             padding: 24,
           }}
         >
-          Загрузка…
+          <PanelBusy />
         </div>
       }
     >
-      <SupportTicketsClient />
+      <div className="space-y-10" style={{ backgroundColor: "#09090b" }}>
+        <SupportChatsInbox />
+        <SupportTicketsClient />
+      </div>
     </Suspense>
   );
 }

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LockReset
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -36,9 +35,14 @@ import com.divehub.app.R
 import com.divehub.app.ui.Routes
 import com.divehub.app.ui.components.AuthScaffold
 import kotlinx.coroutines.launch
+import com.divehub.app.ui.components.IosProminentButton
 
 @Composable
-fun ChangePasswordRoute(nav: NavHostController, graph: AppGraph) {
+fun ChangePasswordRoute(
+    nav: NavHostController,
+    graph: AppGraph,
+    voluntary: Boolean = false,
+) {
     val scope = rememberCoroutineScope()
     val vm: PasswordViewModel = viewModel(factory = PasswordViewModel.factory(graph))
     val loading by vm.loading.collectAsState()
@@ -61,8 +65,15 @@ fun ChangePasswordRoute(nav: NavHostController, graph: AppGraph) {
         val canSubmit = current.isNotBlank() && newPass.isNotBlank() && confirm.isNotBlank()
 
         AuthScaffold(
-            title = stringResource(R.string.force_password_change_title),
-            subtitle = stringResource(R.string.force_password_change_subtitle),
+            title = stringResource(
+                if (voluntary) R.string.profile_change_password else R.string.force_password_change_title,
+            ),
+            subtitle = if (voluntary) {
+                stringResource(R.string.auth_err_password_letter_digit)
+            } else {
+                stringResource(R.string.force_password_change_subtitle)
+            },
+
         ) {
             Icon(
                 imageVector = Icons.Default.LockReset,
@@ -107,45 +118,56 @@ fun ChangePasswordRoute(nav: NavHostController, graph: AppGraph) {
             if (loading) {
                 CircularProgressIndicator()
             } else {
-                Button(
+                IosProminentButton(
+                    text = stringResource(R.string.auth_save_new_password),
                     onClick = {
                         if (newPass.length < 8) {
                             scope.launch { snackbar.showSnackbar(graph.application.getString(R.string.auth_err_password_short)) }
-                            return@Button
+                            return@IosProminentButton
                         }
                         if (!passHasLetter || !passHasDigit) {
                             scope.launch { snackbar.showSnackbar(graph.application.getString(R.string.auth_err_password_letter_digit)) }
-                            return@Button
+                            return@IosProminentButton
                         }
                         if (newPass != confirm) {
                             scope.launch { snackbar.showSnackbar(graph.application.getString(R.string.auth_passwords_do_not_match)) }
-                            return@Button
+                            return@IosProminentButton
                         }
                         vm.submit(current, newPass) {
-                            nav.navigate(Routes.Main) {
-                                popUpTo(Routes.Login) { inclusive = true }
+                            if (voluntary) {
+                                nav.popBackStack()
+                            } else {
+                                nav.navigate(Routes.Main) {
+                                    popUpTo(Routes.Login) { inclusive = true }
+                                }
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
                     enabled = canSubmit,
-                ) {
-                    Text(stringResource(R.string.auth_save_new_password))
-                }
+                )
             }
-            TextButton(
-                onClick = {
-                    scope.launch {
-                        graph.tokenStore.clearSession()
-                        graph.resetApiClient()
-                        nav.navigate(Routes.Login) {
-                            popUpTo(Routes.ChangePassword) { inclusive = true }
+            if (voluntary) {
+                TextButton(
+                    onClick = { nav.popBackStack() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            } else {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            com.divehub.app.data.AuthRepository(graph).logout()
+                            nav.navigate(Routes.Login) {
+                                popUpTo(Routes.ChangePassword) { inclusive = true }
+                            }
                         }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.profile_logout))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.profile_logout))
+                }
             }
         }
     }

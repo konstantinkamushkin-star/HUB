@@ -38,6 +38,7 @@ import com.divehub.app.data.remote.dto.UpdateReviewRequest
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 import java.util.Locale
+import com.divehub.app.util.userFacingErrorMessage
 
 /**
  * Create or edit a review. One review per user per place — when [existing] is set, saves via PATCH
@@ -50,6 +51,7 @@ fun AddReviewableDialog(
     graph: AppGraph,
     onDismiss: () -> Unit,
     onSuccess: () -> Unit,
+    onSignIn: () -> Unit = {},
     existing: ReviewDto? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -60,6 +62,7 @@ fun AddReviewableDialog(
     var busy by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+    var needsSignIn by remember { mutableStateOf(false) }
 
     if (confirmDelete && existing != null) {
         AlertDialog(
@@ -80,7 +83,7 @@ fun AddReviewableDialog(
                                 .onFailure { e ->
                                     busy = false
                                     confirmDelete = false
-                                    err = e.message ?: context.getString(R.string.review_failed)
+                                    err = context.userFacingErrorMessage(e)
                                 }
                         }
                     },
@@ -119,6 +122,17 @@ fun AddReviewableDialog(
                 )
                 err?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (needsSignIn) {
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onSignIn()
+                            },
+                            enabled = !busy,
+                        ) {
+                            Text(stringResource(R.string.auth_sign_in))
+                        }
+                    }
                 }
             }
         },
@@ -128,6 +142,7 @@ fun AddReviewableDialog(
                     if (text.trim().isEmpty()) return@Button
                     busy = true
                     err = null
+                    needsSignIn = false
                     val lang = Locale.getDefault().language.takeIf { it.length == 2 } ?: "en"
                     scope.launch {
                         runCatching {
@@ -159,11 +174,14 @@ fun AddReviewableDialog(
                             busy = false
                             err = when (e) {
                                 is HttpException -> when (e.code()) {
-                                    401 -> context.getString(R.string.review_login_required)
+                                    401 -> {
+                                        needsSignIn = true
+                                        context.getString(R.string.review_login_required)
+                                    }
                                     409 -> context.getString(R.string.review_already_exists)
                                     else -> context.getString(R.string.review_failed)
                                 }
-                                else -> e.message ?: context.getString(R.string.review_failed)
+                                else -> context.userFacingErrorMessage(e)
                             }
                         }
                     }

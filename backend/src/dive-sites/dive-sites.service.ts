@@ -16,15 +16,52 @@ import {
   SearchMetaDto,
 } from './dto/dive-site-response.dto';
 import * as crypto from 'crypto';
+import {
+  buildDiveSiteMapSvg,
+  fetchGebcoBathymetry,
+  resolveDiveMapUrl,
+  type DiveMapSvgInput,
+} from './dive-site-map-svg.util';
 
 @Injectable()
 export class DiveSitesService {
+  private diveSitesSchemaCapabilities:
+    | { hasLocation: boolean; hasLatitude: boolean; hasLongitude: boolean }
+    | null = null;
+
   constructor(
     @InjectRepository(DiveSiteEntity)
     private diveSiteRepository: Repository<DiveSiteEntity>,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
     private dataSource: DataSource,
   ) {}
+
+  private async getDiveSitesSchemaCapabilities(): Promise<{
+    hasLocation: boolean;
+    hasLatitude: boolean;
+    hasLongitude: boolean;
+  }> {
+    if (this.diveSitesSchemaCapabilities) {
+      return this.diveSitesSchemaCapabilities;
+    }
+    const rows = await this.dataSource.query(
+      `
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'dive_sites'
+      `,
+    );
+    const names = new Set<string>(
+      (rows ?? []).map((r: any) => String(r.column_name ?? '').toLowerCase()),
+    );
+    this.diveSitesSchemaCapabilities = {
+      hasLocation: names.has('location'),
+      hasLatitude: names.has('latitude'),
+      hasLongitude: names.has('longitude'),
+    };
+    return this.diveSitesSchemaCapabilities;
+  }
 
   /**
    * Search dive sites by location with radius
@@ -113,7 +150,7 @@ export class DiveSitesService {
     }
 
     if (searchDto.site_types && searchDto.site_types.length > 0) {
-      query += ` AND site_types && $${paramIndex}`;
+      query += ` AND site_types && $${paramIndex}::text[]`;
       params.push(searchDto.site_types);
       paramIndex++;
     }
@@ -330,7 +367,7 @@ export class DiveSitesService {
     }
 
     if (searchDto.site_types && searchDto.site_types.length > 0) {
-      query += ` AND site_types && $${paramIndex}`;
+      query += ` AND site_types && $${paramIndex}::text[]`;
       params.push(searchDto.site_types);
       paramIndex++;
     }
@@ -338,6 +375,24 @@ export class DiveSitesService {
     if (searchDto.min_rating !== undefined) {
       query += ` AND average_rating >= $${paramIndex}`;
       params.push(searchDto.min_rating);
+      paramIndex++;
+    }
+
+    if (searchDto.country) {
+      query += ` AND country = $${paramIndex}`;
+      params.push(searchDto.country);
+      paramIndex++;
+    }
+
+    if (searchDto.min_depth !== undefined) {
+      query += ` AND depth_max >= $${paramIndex}`;
+      params.push(searchDto.min_depth);
+      paramIndex++;
+    }
+
+    if (searchDto.max_depth !== undefined) {
+      query += ` AND depth_min <= $${paramIndex}`;
+      params.push(searchDto.max_depth);
       paramIndex++;
     }
 
@@ -398,6 +453,15 @@ export class DiveSitesService {
     page: number;
     limit: number;
   }> {
+    const schema = await this.getDiveSitesSchemaCapabilities();
+    const canUsePostgis = schema.hasLocation;
+    const canUseLatLng = schema.hasLatitude && schema.hasLongitude;
+    if (!canUsePostgis && !canUseLatLng) {
+      throw new Error(
+        'dive_sites requires either location (PostGIS) or latitude/longitude columns',
+      );
+    }
+
     const parseNum = (v: unknown, fallback: number): number => {
       if (v === undefined || v === null || v === '') return fallback;
       const n = Number(v);
@@ -470,7 +534,12 @@ export class DiveSitesService {
 
     let where = `
       WHERE is_active = true
-        AND location IS NOT NULL
+        AND deleted_at IS NULL
+        AND ${
+          canUsePostgis
+            ? 'location IS NOT NULL'
+            : '(latitude IS NOT NULL AND longitude IS NOT NULL)'
+        }
     `;
     const params: any[] = [];
     let p = 1;
@@ -489,7 +558,7 @@ export class DiveSitesService {
     }
 
     if (diveTypesArr.length > 0) {
-      where += ` AND site_types && $${p}::varchar[]`;
+      where += ` AND site_types && $${p}::text[]`;
       params.push(diveTypesArr);
       p++;
     }
@@ -526,9 +595,29 @@ export class DiveSitesService {
     }
 
     if (q.length > 0) {
-      where += ` AND (name ILIKE $${p} OR country ILIKE $${p})`;
-      params.push(`%${q.replace(/([%_])/g, '\\$1')}%`);
-      p++;
+      const escaped = q.replace(/([%_])/g, '\\$1');
+      if (q.length < 3) {
+        // Short queries: name only (prefix / word start).
+        // Never match country with `%du%` — that hits Honduras, Sudan, etc.
+        where += ` AND (
+          name ILIKE $${p}
+          OR name ILIKE $${p + 1}
+        )`;
+        params.push(`${escaped}%`);
+        params.push(`% ${escaped}%`);
+        p += 2;
+      } else {
+        // Longer queries: name substring, country prefix or exact (not country substring).
+        where += ` AND (
+          name ILIKE $${p}
+          OR TRIM(COALESCE(country, '')) ILIKE $${p + 1}
+          OR TRIM(COALESCE(country, '')) ILIKE TRIM($${p + 2}::text)
+        )`;
+        params.push(`%${escaped}%`);
+        params.push(`${escaped}%`);
+        params.push(q);
+        p += 3;
+      }
     }
 
     const countSql = `SELECT COUNT(*)::int AS c FROM dive_sites ${where}`;
@@ -554,6 +643,7 @@ export class DiveSitesService {
       orderBy = ` ORDER BY review_count DESC NULLS LAST, average_rating DESC NULLS LAST, id `;
     } else if (
       sort === 'distance' &&
+      (canUsePostgis || canUseLatLng) &&
       userLat !== undefined &&
       !Number.isNaN(userLat) &&
       userLng !== undefined &&
@@ -564,8 +654,12 @@ export class DiveSitesService {
       orderExtra.push(userLat, userLng);
       orderBy = `
         ORDER BY
-          (POWER(ST_Y(location::geometry) - $${latIdx}::double precision, 2)
-          + POWER(ST_X(location::geometry) - $${lngIdx}::double precision, 2)) ASC NULLS LAST,
+          (POWER(${
+            canUsePostgis ? 'ST_Y(location::geometry)' : 'latitude'
+          } - $${latIdx}::double precision, 2)
+          + POWER(${
+            canUsePostgis ? 'ST_X(location::geometry)' : 'longitude'
+          } - $${lngIdx}::double precision, 2)) ASC NULLS LAST,
           id
       `;
     }
@@ -578,8 +672,11 @@ export class DiveSitesService {
       SELECT 
         id,
         name,
-        ST_Y(location::geometry) AS latitude,
-        ST_X(location::geometry) AS longitude,
+        ${
+          canUsePostgis
+            ? 'ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,'
+            : 'latitude, longitude,'
+        }
         site_types,
         difficulty_level,
         depth_min,
@@ -587,7 +684,8 @@ export class DiveSitesService {
         average_rating,
         review_count,
         country,
-        region
+        region,
+        photo_urls
       FROM dive_sites
       ${where}
       ${orderBy}
@@ -609,10 +707,169 @@ export class DiveSitesService {
       review_count: row.review_count || 0,
       country: row.country || undefined,
       region: row.region || undefined,
-      thumbnail_url: undefined,
+      ...this.photosFromRow(row),
     }));
 
     return { data, total, page, limit };
+  }
+
+  private photosFromRow(row: { photo_urls?: unknown }): {
+    thumbnail_url?: string;
+    photo_urls: string[];
+  } {
+    const photo_urls = Array.isArray(row.photo_urls)
+      ? row.photo_urls.map(String).filter((u) => u.trim().length > 0)
+      : [];
+    return {
+      photo_urls,
+      thumbnail_url: photo_urls[0],
+    };
+  }
+
+  /**
+   * Single dive site for iOS detail (`GET /api/dive-sites/:id`).
+   */
+  async findOneIosPayload(
+    id: string,
+    _language?: string,
+  ): Promise<Record<string, unknown> | null> {
+    const rows = await this.dataSource.query(
+      `
+      SELECT
+        id,
+        name,
+        description,
+        localized_name,
+        localized_description,
+        ST_Y(location::geometry) AS latitude,
+        ST_X(location::geometry) AS longitude,
+        country,
+        region,
+        site_types,
+        difficulty_level,
+        depth_min,
+        depth_max,
+        average_rating,
+        review_count,
+        photo_urls,
+        video_urls,
+        marine_life,
+        ai_summary,
+        dive_map_url,
+        dive_map_attribution,
+        source,
+        source_url,
+        data_attribution,
+        created_at,
+        updated_at
+      FROM dive_sites
+      WHERE id = $1::uuid
+        AND is_active = true
+        AND deleted_at IS NULL
+      LIMIT 1
+      `,
+      [id],
+    );
+    if (!rows?.length) return null;
+    const row = rows[0];
+    const photoUrls = Array.isArray(row.photo_urls)
+      ? row.photo_urls.map(String)
+      : [];
+    const thumb = photoUrls[0];
+    const depthMin = row.depth_min != null ? parseFloat(row.depth_min) : 0;
+    const depthMax = row.depth_max != null ? parseFloat(row.depth_max) : 0;
+    return {
+      id: String(row.id),
+      name: String(row.name ?? ''),
+      description: String(row.description ?? ''),
+      localizedName: row.localized_name ?? undefined,
+      localizedDescription: row.localized_description ?? undefined,
+      latitude: row.latitude
+        ? parseFloat(parseFloat(row.latitude).toFixed(6))
+        : 0,
+      longitude: row.longitude
+        ? parseFloat(parseFloat(row.longitude).toFixed(6))
+        : 0,
+      country: String(row.country ?? ''),
+      region: String(row.region ?? ''),
+      diveTypes: Array.isArray(row.site_types)
+        ? row.site_types.map(String)
+        : [],
+      difficultyLevel: Math.min(
+        4,
+        Math.max(1, parseInt(row.difficulty_level, 10) || 1),
+      ),
+      depthMin,
+      depthMax,
+      averageRating: parseFloat(row.average_rating) || 0,
+      reviewCount: parseInt(row.review_count, 10) || 0,
+      photoUrls,
+      thumbnailUrl: thumb,
+      videoUrls: Array.isArray(row.video_urls)
+        ? row.video_urls.map(String)
+        : [],
+      marineLife: Array.isArray(row.marine_life)
+        ? row.marine_life.map(String)
+        : [],
+      aiSummary: row.ai_summary ?? undefined,
+      diveMapUrl: resolveDiveMapUrl(String(row.id), row.dive_map_url),
+      diveMapAttribution:
+        (row.dive_map_attribution as string | null | undefined)?.trim() ||
+        (row.dive_map_url
+          ? undefined
+          : 'DiveHub generated site locator sketch'),
+      source: row.source ?? undefined,
+      sourceUrl: row.source_url ?? undefined,
+      dataAttribution: row.data_attribution ?? undefined,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+      updatedAt: row.updated_at
+        ? new Date(row.updated_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  /** Bathymetry dive chart (GEBCO) when no licensed dive-plan image exists. */
+  async getDiveMapSvg(id: string): Promise<string | null> {
+    const rows = await this.dataSource.query(
+      `
+      SELECT
+        id,
+        name,
+        ST_Y(location::geometry) AS latitude,
+        ST_X(location::geometry) AS longitude,
+        country,
+        region,
+        depth_max,
+        site_types,
+        dive_map_url
+      FROM dive_sites
+      WHERE id = $1::uuid
+        AND is_active = true
+        AND deleted_at IS NULL
+      LIMIT 1
+      `,
+      [id],
+    );
+    if (!rows?.length) return null;
+    const row = rows[0];
+    const latitude = row.latitude ? parseFloat(row.latitude) : 0;
+    const longitude = row.longitude ? parseFloat(row.longitude) : 0;
+    const bathymetry = await fetchGebcoBathymetry(latitude, longitude);
+    const input: DiveMapSvgInput = {
+      name: String(row.name ?? ''),
+      latitude,
+      longitude,
+      country: row.country,
+      region: row.region,
+      depthMax: row.depth_max != null ? parseFloat(row.depth_max) : null,
+      siteTypes: Array.isArray(row.site_types)
+        ? row.site_types.map(String)
+        : [],
+      bathymetry,
+    };
+    return buildDiveSiteMapSvg(input);
   }
 
   /**
@@ -654,26 +911,46 @@ export class DiveSitesService {
       return [];
     };
 
-    const transformed = result.data.map((site) => ({
-      id: String((site as { id?: unknown }).id ?? ''),
-      name: String((site as { name?: unknown }).name ?? ''),
-      description: '',
-      latitude: toNum(site.latitude, 0),
-      longitude: toNum(site.longitude, 0),
-      country: String(site.country ?? ''),
-      region: String(site.region ?? ''),
-      diveTypes: toStrArr(site.site_types),
-      difficultyLevel: Math.min(
-        4,
-        Math.max(1, Math.floor(toNum(site.difficulty_level, 1))),
-      ),
-      depthMin: toNum(site.depth_min, 0),
-      depthMax: toNum(site.depth_max, 0),
-      averageRating: toNum(site.average_rating, 0),
-      reviewCount: Math.max(0, Math.floor(toNum(site.review_count, 0))),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }));
+    const transformed = result.data.map((site) => {
+      const row = site as {
+        thumbnail_url?: unknown;
+        photo_urls?: unknown;
+        photoUrls?: unknown;
+      };
+      const fromArrays = [
+        ...(Array.isArray(row.photo_urls) ? row.photo_urls : []),
+        ...(Array.isArray(row.photoUrls) ? row.photoUrls : []),
+      ]
+        .map((u) => String(u).trim())
+        .filter((u) => u.length > 0);
+      const thumb =
+        typeof row.thumbnail_url === 'string' && row.thumbnail_url.trim()
+          ? row.thumbnail_url.trim()
+          : fromArrays[0];
+      const photoUrls = fromArrays.length > 0 ? [...new Set(fromArrays)] : thumb ? [thumb] : [];
+      return {
+        id: String((site as { id?: unknown }).id ?? ''),
+        name: String((site as { name?: unknown }).name ?? ''),
+        description: '',
+        latitude: toNum(site.latitude, 0),
+        longitude: toNum(site.longitude, 0),
+        country: String(site.country ?? ''),
+        region: String(site.region ?? ''),
+        diveTypes: toStrArr(site.site_types),
+        difficultyLevel: Math.min(
+          4,
+          Math.max(1, Math.floor(toNum(site.difficulty_level, 1))),
+        ),
+        depthMin: toNum(site.depth_min, 0),
+        depthMax: toNum(site.depth_max, 0),
+        averageRating: toNum(site.average_rating, 0),
+        reviewCount: Math.max(0, Math.floor(toNum(site.review_count, 0))),
+        photoUrls,
+        thumbnailUrl: thumb,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    });
 
     return {
       success: true,
@@ -758,22 +1035,27 @@ export class DiveSitesService {
   }
 
   /**
-   * Get unique countries from dive_sites and dive_centers tables
+   * Unique countries that have at least one listable dive site (same visibility as Explore).
    */
   async getCountries(): Promise<string[]> {
-    const cacheKey = 'countries:all';
+    const cacheKey = 'countries:divesites:listed';
     try {
       const cached = await this.cacheManager.get<string[]>(cacheKey);
       if (cached) return cached;
     } catch {}
 
+    const caps = await this.getDiveSitesSchemaCapabilities();
+    const locationOk = caps.hasLocation
+      ? 'location IS NOT NULL'
+      : '(latitude IS NOT NULL AND longitude IS NOT NULL)';
     const result = await this.dataSource.query(`
       SELECT DISTINCT country
-      FROM (
-        SELECT country FROM dive_sites WHERE country IS NOT NULL AND country != '' AND is_active = true
-        UNION
-        SELECT country FROM dive_centers WHERE country IS NOT NULL AND country != ''
-      ) combined
+      FROM dive_sites
+      WHERE country IS NOT NULL
+        AND TRIM(country) != ''
+        AND is_active = true
+        AND deleted_at IS NULL
+        AND ${locationOk}
       ORDER BY country ASC
     `);
 
@@ -784,6 +1066,69 @@ export class DiveSitesService {
     } catch {}
 
     return countries;
+  }
+
+  /**
+   * Unique regions for a country from active dive sites (for trip / filter pickers).
+   */
+  async getRegions(country: string): Promise<string[]> {
+    const trimmed = country?.trim() ?? '';
+    if (!trimmed) return [];
+
+    const cacheKey = `regions:divesites:${trimmed.toLowerCase()}`;
+    try {
+      const cached = await this.cacheManager.get<string[]>(cacheKey);
+      if (cached) return cached;
+    } catch {}
+
+    const result = await this.dataSource.query(
+      `
+      SELECT DISTINCT region
+      FROM dive_sites
+      WHERE country = $1
+        AND region IS NOT NULL
+        AND region != ''
+        AND is_active = true
+      ORDER BY region ASC
+    `,
+      [trimmed],
+    );
+
+    const regions: string[] = result.map((row: any) => row.region as string);
+
+    try {
+      await this.cacheManager.set(cacheKey, regions, 3600000);
+    } catch {}
+
+    return regions;
+  }
+
+  /**
+   * Distinct site types from active dive sites (for filter pickers).
+   */
+  async getSiteTypes(): Promise<string[]> {
+    const cacheKey = 'sitetypes:divesites';
+    try {
+      const cached = await this.cacheManager.get<string[]>(cacheKey);
+      if (cached) return cached;
+    } catch {}
+
+    const result = await this.dataSource.query(`
+      SELECT DISTINCT unnest(site_types) AS type
+      FROM dive_sites
+      WHERE is_active = true
+        AND site_types IS NOT NULL
+        AND cardinality(site_types) > 0
+      ORDER BY type ASC
+    `);
+
+    const types: string[] = result.map((row: { type: string }) => row.type as string);
+
+    try {
+      await this.cacheManager.set(cacheKey, types, 3600000);
+    } catch {}
+
+    return types;
   }
 
   /**
@@ -819,6 +1164,9 @@ export class DiveSitesService {
       difficulty: dto.difficulty,
       site_types: dto.site_types,
       min_rating: dto.min_rating,
+      country: dto.country,
+      min_depth: dto.min_depth,
+      max_depth: dto.max_depth,
     });
     const filtersHash = crypto
       .createHash('md5')

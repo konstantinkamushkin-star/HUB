@@ -1,17 +1,13 @@
 import type { Metadata } from "next";
-import { LegalShell } from "@/components/legal/LegalShell";
-import { DiveHubAgreementContent } from "@/components/legal/DiveHubAgreementContent";
+import { headers } from "next/headers";
+import { AgreementView } from "@/components/legal/LocalizedLegal";
+import { langFromAccept, siteChromeCopy } from "@/lib/site-chrome-copy";
 
-export const metadata: Metadata = {
-  title: "Пользовательское соглашение — DiveHub",
-  description:
-    "Условия использования сервиса DiveHub. Оператор: ИП Попов-Толмачёв Д. Б.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = siteChromeCopy(langFromAccept((await headers()).get("accept-language")));
+  return { title: t.agreementTitle, description: t.agreementDescription };
+}
 
 export default function AgreementPage() {
-  return (
-    <LegalShell title="Пользовательское соглашение DiveHub">
-      <DiveHubAgreementContent />
-    </LegalShell>
-  );
+  return <AgreementView />;
 }

@@ -1,7 +1,14 @@
+"use client";
+
 import Link from "next/link";
 import { BrandLogo } from "@/components/BrandLogo";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { siteChromeCopy } from "@/lib/site-chrome-copy";
 
 export default function NotFound() {
+  const { lang } = usePublicLocale();
+  const t = siteChromeCopy(lang);
+  const homeArrow = lang === "ar" ? "→" : "←";
   return (
     <div
       className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden px-6 py-16 text-zinc-100"
@@ -27,14 +34,13 @@ export default function NotFound() {
         </div>
 
         <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.35em] text-sky-400/90">
-          Страница не найдена
+          {t.notFound}
         </p>
         <h1 className="mt-3 text-7xl font-black tracking-tight text-white sm:text-8xl">
           404
         </h1>
         <p className="mt-6 text-lg leading-relaxed text-zinc-400">
-          Похоже, эта страница уплыла глубже, чем мы ныряли. Проверьте адрес или
-          вернитесь на главную.
+          {t.notFoundBody}
         </p>
         <p className="mt-2 text-4xl" aria-hidden>
           🤿
@@ -45,13 +51,13 @@ export default function NotFound() {
             href="/"
             className="inline-flex min-w-[200px] items-center justify-center rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 px-6 py-3.5 text-sm font-semibold text-white shadow-lg shadow-sky-900/40 transition hover:from-sky-400 hover:to-cyan-400"
           >
-            На главную
+            {homeArrow} {t.backHome}
           </Link>
           <Link
             href="/register"
             className="inline-flex min-w-[200px] items-center justify-center rounded-xl border border-zinc-700 bg-zinc-900/80 px-6 py-3.5 text-sm font-medium text-zinc-200 transition hover:border-sky-600/60 hover:bg-zinc-800"
           >
-            Регистрация партнера
+            {t.partnerRegister}
           </Link>
         </div>
       </div>

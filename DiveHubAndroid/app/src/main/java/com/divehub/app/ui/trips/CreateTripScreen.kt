@@ -5,10 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,26 +22,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.divehub.app.ui.components.CurrencyCodeChips
+import com.divehub.app.ui.components.IosBorderedButton
+import com.divehub.app.ui.components.YmdDateField
+import com.divehub.app.ui.components.formatYmd
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,6 +62,7 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.profile.DiveProfileCatalogLabels
 import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.ExploreRepository
 import com.divehub.app.data.remote.dto.hasActiveProSubscription
@@ -77,7 +75,10 @@ import com.divehub.app.data.remote.dto.DiveCenterBriefDto
 import com.divehub.app.data.remote.dto.UpdateTripRequestDto
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.data.repository.TripsRepository
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosPushRouteHeader
 import com.divehub.app.ui.navigation.InnerRoutes
+import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.util.absoluteMediaUrl
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -87,12 +88,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import com.divehub.app.util.userFacingErrorMessage
 
 private val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
 private fun isoDateToYmd(s: String?): String {
     val t = s?.trim().orEmpty()
-    return if (t.length >= 10 && t[4] == '-' && t[7] == '-') t.take(10) else t
+    val ymd = t.take(10)
+    return if (dateRegex.matches(ymd)) ymd else t
 }
 
 private fun cloneJsonObject(graph: AppGraph, src: JsonObject?): JsonObject? {
@@ -149,8 +152,11 @@ data class CreateTripUiState(
     val expenseDraft: TripExpenseFormDraft? = null,
     val countries: List<String> = emptyList(),
     val loadingCountries: Boolean = false,
+    /** Non-null when country catalog fetch failed (do not treat as empty picker). */
+    val countriesLoadError: String? = null,
     val regions: List<String> = emptyList(),
     val loadingRegions: Boolean = false,
+    val regionsLoadError: String? = null,
     /** API root (e.g. `http://10.0.2.2:3000`) for resolving uploaded relative paths in previews. */
     val imageApiRoot: String = "",
     val photoUploadInProgress: Boolean = false,
@@ -166,6 +172,7 @@ data class CreateTripUiState(
     val cabinDraft: TripCabinDraft? = null,
     val instructors: List<UserDto> = emptyList(),
     val loadingInstructors: Boolean = false,
+    val instructorsLoadError: String? = null,
     val saving: Boolean = false,
     val saveError: String? = null,
     val createdTripId: String? = null,
@@ -204,7 +211,9 @@ class CreateTripViewModel(
                 }
                 _state.value = CreateTripUiState(
                     loadingCenters = false,
-                    centersError = centersResult.exceptionOrNull()?.message ?: "Error",
+                    centersError = centersResult.exceptionOrNull()?.let {
+                        graph.application.userFacingErrorMessage(it)
+                    } ?: "Error",
                     imageApiRoot = imageRoot,
                 )
                 return@launch
@@ -233,7 +242,9 @@ class CreateTripViewModel(
                 _state.value = CreateTripUiState(
                     loadingCenters = false,
                     centers = list,
-                    tripLoadError = tripResult.exceptionOrNull()?.message ?: "Error",
+                    tripLoadError = tripResult.exceptionOrNull()?.let {
+                        graph.application.userFacingErrorMessage(it)
+                    } ?: "Error",
                     imageApiRoot = imageRoot,
                 )
                 return@launch
@@ -241,6 +252,8 @@ class CreateTripViewModel(
             val t = tripResult.getOrThrow()
             val orgId = t.organizerId?.takeIf { it.isNotBlank() } ?: list.firstOrNull()?.id
             val cur = t.priceDetails?.get("currency")?.takeUnless { it.isJsonNull }?.asString?.trim().orEmpty()
+            // Prior saves stuffed hotel/yacht URLs into description — peel them back into fields.
+            val peeled = peelEmbeddedStayLinks(t.description.orEmpty())
             _state.value = CreateTripUiState(
                 loadingCenters = false,
                 centers = list,
@@ -249,12 +262,14 @@ class CreateTripViewModel(
                 tripName = t.name.orEmpty(),
                 tripTypeDaily = (t.tripType == "daily"),
                 hotelLabel = t.hotelLabel.orEmpty(),
+                hotelUrl = peeled.hotelUrl,
                 yachtLabel = t.yachtLabel.orEmpty(),
+                yachtUrl = peeled.yachtUrl,
                 country = t.country.orEmpty(),
                 region = t.region.orEmpty(),
                 startDate = isoDateToYmd(t.startDate),
                 endDate = isoDateToYmd(t.endDate),
-                description = t.description.orEmpty(),
+                description = peeled.description,
                 totalSpots = (t.totalSpots ?: 8).toString(),
                 minimumCertificationLevel = t.minimumCertificationLevel.orEmpty(),
                 minimumDives = t.minimumDives?.takeIf { it > 0 }?.toString().orEmpty(),
@@ -282,15 +297,17 @@ class CreateTripViewModel(
 
     private fun loadCountries() {
         viewModelScope.launch {
-            _state.update { it.copy(loadingCountries = true) }
-            val list = runCatching { ExploreRepository(graph).getCountries() }
-                .getOrElse { emptyList() }
-                .distinct()
-                .sorted()
+            _state.update { it.copy(loadingCountries = true, countriesLoadError = null) }
+            val result = runCatching { ExploreRepository(graph).getCountries() }
+            val list = result.getOrElse { emptyList() }.distinct().sorted()
+            val loadError = result.exceptionOrNull()?.let {
+                graph.application.userFacingErrorMessage(it)
+            }
             _state.update {
                 it.copy(
                     loadingCountries = false,
                     countries = list,
+                    countriesLoadError = loadError,
                 )
             }
             if (_state.value.country.isNotBlank()) {
@@ -301,12 +318,15 @@ class CreateTripViewModel(
 
     private fun loadRegions(country: String) {
         viewModelScope.launch {
-            _state.update { it.copy(loadingRegions = true) }
-            val list = ExploreRepository(graph).getRegions(country)
+            _state.update { it.copy(loadingRegions = true, regionsLoadError = null) }
+            val result = runCatching { ExploreRepository(graph).getRegions(country) }
             _state.update {
                 it.copy(
                     loadingRegions = false,
-                    regions = list,
+                    regions = result.getOrElse { emptyList() },
+                    regionsLoadError = result.exceptionOrNull()?.let { e ->
+                        graph.application.userFacingErrorMessage(e)
+                    },
                 )
             }
         }
@@ -325,7 +345,7 @@ class CreateTripViewModel(
                         it.copy(
                             loadingCourses = false,
                             courses = emptyList(),
-                            coursesLoadError = e.message,
+                            coursesLoadError = graph.application.userFacingErrorMessage(e),
                         )
                     }
                 }
@@ -335,13 +355,25 @@ class CreateTripViewModel(
     private fun loadInstructors(centerId: String?) {
         if (centerId.isNullOrBlank()) return
         viewModelScope.launch {
-            _state.update { it.copy(loadingInstructors = true) }
+            _state.update { it.copy(loadingInstructors = true, instructorsLoadError = null) }
             runCatching { repo.listInstructorsForCenter(centerId) }
                 .onSuccess { list ->
-                    _state.update { it.copy(loadingInstructors = false, instructors = list) }
+                    _state.update {
+                        it.copy(
+                            loadingInstructors = false,
+                            instructors = list,
+                            instructorsLoadError = null,
+                        )
+                    }
                 }
-                .onFailure {
-                    _state.update { it.copy(loadingInstructors = false, instructors = emptyList()) }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            loadingInstructors = false,
+                            instructors = emptyList(),
+                            instructorsLoadError = graph.application.userFacingErrorMessage(e),
+                        )
+                    }
                 }
         }
     }
@@ -383,7 +415,9 @@ class CreateTripViewModel(
     }
 
     fun setCountry(v: String) {
-        _state.update { it.copy(country = v, region = "", regions = emptyList()) }
+        _state.update {
+            it.copy(country = v, region = "", regions = emptyList(), regionsLoadError = null)
+        }
         if (v.isNotBlank()) loadRegions(v)
     }
 
@@ -641,7 +675,7 @@ class CreateTripViewModel(
                     }
                 }
             }.onFailure { e ->
-                _state.update { it.copy(photoUploadError = e.message ?: "Upload failed") }
+                _state.update { it.copy(photoUploadError = graph.application.userFacingErrorMessage(e)) }
             }
             _state.update { it.copy(photoUploadInProgress = false) }
         }
@@ -991,7 +1025,7 @@ class CreateTripViewModel(
                     }
                     .onFailure { e ->
                         _state.update {
-                            it.copy(saving = false, saveError = e.message ?: "Error")
+                            it.copy(saving = false, saveError = graph.application.userFacingErrorMessage(e))
                         }
                     }
             } else {
@@ -1023,7 +1057,7 @@ class CreateTripViewModel(
                     }
                     .onFailure { e ->
                         _state.update {
-                            it.copy(saving = false, saveError = e.message ?: "Error")
+                            it.copy(saving = false, saveError = graph.application.userFacingErrorMessage(e))
                         }
                     }
             }
@@ -1040,8 +1074,36 @@ class CreateTripViewModel(
     }
 }
 
+private data class PeeledStayLinks(
+    val description: String,
+    val hotelUrl: String,
+    val yachtUrl: String,
+)
+
+/** Extract `Hotel link:` / `Yacht link:` lines from description so edit does not duplicate them. */
+private fun peelEmbeddedStayLinks(raw: String): PeeledStayLinks {
+    var hotelUrl = ""
+    var yachtUrl = ""
+    val kept = mutableListOf<String>()
+    for (line in raw.lines()) {
+        val trimmed = line.trim()
+        when {
+            trimmed.startsWith("Hotel link:", ignoreCase = true) -> {
+                hotelUrl = trimmed.substringAfter(':').trim()
+            }
+            trimmed.startsWith("Yacht link:", ignoreCase = true) -> {
+                yachtUrl = trimmed.substringAfter(':').trim()
+            }
+            else -> kept.add(line)
+        }
+    }
+    val description = kept.joinToString("\n").trim()
+    return PeeledStayLinks(description = description, hotelUrl = hotelUrl, yachtUrl = yachtUrl)
+}
+
 private fun tripDescriptionForSave(s: CreateTripUiState, isDaily: Boolean): String {
-    val base = s.description.trim()
+    // Strip any leftover embedded links from the free-text field before re-appending.
+    val base = peelEmbeddedStayLinks(s.description).description
     return buildString {
         append(base)
         if (isDaily && s.hotelUrl.trim().isNotBlank()) {
@@ -1066,7 +1128,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
     val isEdit = !state.editingTripId.isNullOrBlank()
     val langTag by graph.tokenStore.appLanguageTagFlow.collectAsStateWithLifecycle(initialValue = "ru")
     val countryDisplayLocale = remember(langTag) {
-        Locale.forLanguageTag(langTag.ifBlank { "ru" })
+        CountryDisplayNames.localeForLanguageTag(langTag)
     }
     fun localizedCountry(name: String): String = CountryDisplayNames.localized(name, countryDisplayLocale)
     var countryQuery by remember { mutableStateOf("") }
@@ -1246,12 +1308,10 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                         .verticalScroll(progScroll),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(
+                    YmdDateField(
+                        label = stringResource(R.string.trip_create_program_dialog_date),
                         value = d.dateYmd,
-                        onValueChange = { vm.updateProgramDayDraft(dateYmd = it) },
-                        label = { Text(stringResource(R.string.trip_create_program_dialog_date)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        onChange = { vm.updateProgramDayDraft(dateYmd = it) },
                     )
                     OutlinedTextField(
                         value = d.description,
@@ -1301,20 +1361,6 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                                     minLines = 2,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                OutlinedTextField(
-                                    value = a.diveSiteId,
-                                    onValueChange = { vm.updateProgramActivityDraft(idx, diveSiteId = it) },
-                                    label = { Text(stringResource(R.string.trip_create_activity_dive_site_id)) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = a.diveCenterId,
-                                    onValueChange = { vm.updateProgramActivityDraft(idx, diveCenterId = it) },
-                                    label = { Text(stringResource(R.string.trip_create_activity_dive_center_id)) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
                             }
                         }
                     }
@@ -1355,10 +1401,10 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     Text(stringResource(R.string.trip_create_expense_type_label), style = MaterialTheme.typography.labelLarge)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         TRIP_EXPENSE_TYPES.forEach { code ->
-                            FilterChip(
+                            IosCapsuleChip(
+                                text = createTripExpenseTypeLabel(code),
                                 selected = d.expenseType == code,
                                 onClick = { vm.updateExpenseDraft(expenseType = code) },
-                                label = { Text(createTripExpenseTypeLabel(code)) },
                             )
                         }
                     }
@@ -1376,12 +1422,10 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    Text(stringResource(R.string.trip_create_price_currency), style = MaterialTheme.typography.labelLarge)
+                    CurrencyCodeChips(
                         value = d.currency,
-                        onValueChange = { vm.updateExpenseDraft(currency = it) },
-                        label = { Text(stringResource(R.string.trip_create_price_currency)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        onChange = { vm.updateExpenseDraft(currency = it) },
                     )
                 }
             },
@@ -1413,34 +1457,23 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(
-                            if (isEdit) R.string.trip_edit_title else R.string.trip_create_title,
-                        ),
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(if (isEdit) R.string.trip_edit_title else R.string.trip_create_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
             )
-        },
-    ) { padding ->
-        when {
+            when {
             state.loadingCenters -> Column(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CircularProgressIndicator()
             }
             state.centersError != null && !state.usesPersonalOrganizer -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                Modifier.fillMaxSize().padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -1451,7 +1484,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                 }
             }
             state.tripLoadError != null -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                Modifier.fillMaxSize().padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -1462,7 +1495,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                 }
             }
             state.centers.isEmpty() && !state.usesPersonalOrganizer -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                Modifier.fillMaxSize().padding(24.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
@@ -1476,8 +1509,8 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
             }
             else -> Column(
                 Modifier
-                    .fillMaxSize()
-                    .padding(padding)
+                    .weight(1f)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1493,26 +1526,26 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.centers.forEach { c ->
-                            FilterChip(
+                            IosCapsuleChip(
+                                text = c.name,
                                 selected = state.selectedCenterId == c.id,
                                 onClick = { if (!isEdit) vm.setSelectedCenter(c.id) },
                                 enabled = !isEdit,
-                                label = { Text(c.name) },
                             )
                         }
                     }
                 }
                 Text(stringResource(R.string.trip_create_type_label), style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                    IosCapsuleChip(
+                        text = stringResource(R.string.trip_create_type_daily),
                         selected = state.tripTypeDaily,
                         onClick = { vm.setTripTypeDaily(true) },
-                        label = { Text(stringResource(R.string.trip_create_type_daily)) },
                     )
-                    FilterChip(
+                    IosCapsuleChip(
+                        text = stringResource(R.string.trip_create_type_safari),
                         selected = !state.tripTypeDaily,
                         onClick = { vm.setTripTypeDaily(false) },
-                        label = { Text(stringResource(R.string.trip_create_type_safari)) },
                     )
                 }
                 OutlinedTextField(
@@ -1559,6 +1592,12 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                         stringResource(R.string.trip_create_countries_loading),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (state.countriesLoadError != null) {
+                    Text(
+                        state.countriesLoadError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 } else if (state.countries.isEmpty()) {
                     Text(
@@ -1642,6 +1681,12 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                         )
                         if (state.loadingRegions) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        } else if (state.regionsLoadError != null) {
+                            Text(
+                                state.regionsLoadError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         }
                         if (regionFieldFocused && filteredRegions.isNotEmpty() && regionQuery.isNotBlank()) {
                             Card(
@@ -1675,21 +1720,15 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                         )
                     }
                 }
-                OutlinedTextField(
+                YmdDateField(
+                    label = stringResource(R.string.trip_create_start_date),
                     value = state.startDate,
-                    onValueChange = vm::setStartDate,
-                    label = { Text(stringResource(R.string.trip_create_start_date)) },
-                    placeholder = { Text(stringResource(R.string.trip_create_date_placeholder)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    onChange = vm::setStartDate,
                 )
-                OutlinedTextField(
+                YmdDateField(
+                    label = stringResource(R.string.trip_create_end_date),
                     value = state.endDate,
-                    onValueChange = vm::setEndDate,
-                    label = { Text(stringResource(R.string.trip_create_end_date)) },
-                    placeholder = { Text(stringResource(R.string.trip_create_date_placeholder)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    onChange = vm::setEndDate,
                 )
                 OutlinedTextField(
                     value = state.description,
@@ -1705,13 +1744,39 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = state.minimumCertificationLevel,
-                    onValueChange = vm::setMinCert,
-                    label = { Text(stringResource(R.string.trip_create_min_cert)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    stringResource(R.string.trip_create_min_cert),
+                    style = MaterialTheme.typography.labelLarge,
                 )
+                val certOptions = remember(state.minimumCertificationLevel) {
+                    val known = listOf(
+                        "Open Water",
+                        "Advanced Open Water",
+                        "Rescue Diver",
+                        "Divemaster",
+                    )
+                    val current = state.minimumCertificationLevel.trim()
+                    if (current.isNotEmpty() && known.none { it.equals(current, ignoreCase = true) }) {
+                        known + current
+                    } else {
+                        known
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    certOptions.forEach { level ->
+                        val selected = state.minimumCertificationLevel.equals(level, ignoreCase = true)
+                        IosCapsuleChip(
+                            text = DiveProfileCatalogLabels.tripCertificationLabel(LocalContext.current, level),
+                            selected = selected,
+                            onClick = { vm.setMinCert(if (selected) "" else level) },
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = state.minimumDives,
                     onValueChange = vm::setMinDives,
@@ -1720,41 +1785,44 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                    IosCapsuleChip(
+                        text = stringResource(R.string.trip_create_nitrox),
                         selected = state.nitroxAvailable,
                         onClick = { vm.setNitrox(!state.nitroxAvailable) },
-                        label = { Text(stringResource(R.string.trip_create_nitrox)) },
                     )
-                    FilterChip(
+                    IosCapsuleChip(
+                        text = stringResource(R.string.trip_create_equipment),
                         selected = state.equipmentRentalAvailable,
                         onClick = { vm.setEquipmentRental(!state.equipmentRentalAvailable) },
-                        label = { Text(stringResource(R.string.trip_create_equipment)) },
                     )
                 }
                 Text(stringResource(R.string.trip_create_group_leader), style = MaterialTheme.typography.labelLarge)
                 when {
                     state.loadingInstructors -> CircularProgressIndicator(Modifier.size(24.dp))
-                    state.instructors.isEmpty() -> Text(
+                    state.instructors.isEmpty() && state.instructorsLoadError == null -> Text(
                         stringResource(R.string.trip_create_no_instructors),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     else -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
+                            IosCapsuleChip(
+                                text = stringResource(R.string.trip_create_group_leader_none),
                                 selected = state.groupLeaderId == null,
                                 onClick = { vm.setGroupLeader(null) },
-                                label = { Text(stringResource(R.string.trip_create_group_leader_none)) },
                             )
                             state.instructors.forEach { u ->
-                                FilterChip(
+                                IosCapsuleChip(
+                                    text = u.displayName(),
                                     selected = state.groupLeaderId == u.id,
                                     onClick = { vm.setGroupLeader(u.id) },
-                                    label = { Text(u.displayName()) },
                                 )
                             }
                         }
                     }
+                }
+                state.instructorsLoadError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Text(stringResource(R.string.trip_create_courses_label), style = MaterialTheme.typography.labelLarge)
                 when {
@@ -1768,10 +1836,10 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     else -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             state.courses.forEach { c ->
-                                FilterChip(
+                                IosCapsuleChip(
+                                    text = c.name,
                                     selected = state.selectedCourseIds.contains(c.id),
                                     onClick = { vm.toggleCourseSelection(c.id) },
-                                    label = { Text(c.name) },
                                 )
                             }
                         }
@@ -1787,7 +1855,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     }
                     val spotsCap = state.totalSpots.trim().toIntOrNull() ?: 0
                     val roomsTotal = state.roomPrices.sumOf { it.roomCount }
-                    if (spotsCap > 0 && roomsTotal > spotsCap) {
+                    if (spotsCap > 0 && roomsTotal !in 0..spotsCap) {
                         Text(
                             stringResource(R.string.trip_create_room_count_warning, roomsTotal, spotsCap),
                             color = MaterialTheme.colorScheme.error,
@@ -1832,7 +1900,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     }
                     val spotsCap = state.totalSpots.trim().toIntOrNull() ?: 0
                     val cabinsTotal = state.cabinPrices.sumOf { it.cabinCount }
-                    if (spotsCap > 0 && cabinsTotal > spotsCap) {
+                    if (spotsCap > 0 && cabinsTotal !in 0..spotsCap) {
                         Text(
                             stringResource(R.string.trip_create_cabin_count_warning, cabinsTotal, spotsCap),
                             color = MaterialTheme.colorScheme.error,
@@ -1871,12 +1939,10 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                         }
                     }
                 }
-                OutlinedTextField(
+                Text(stringResource(R.string.trip_create_price_currency), style = MaterialTheme.typography.labelLarge)
+                CurrencyCodeChips(
                     value = state.priceCurrency,
-                    onValueChange = vm::setPriceCurrency,
-                    label = { Text(stringResource(R.string.trip_create_price_currency)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    onChange = vm::setPriceCurrency,
                 )
                 Text(stringResource(R.string.trip_create_program_section), style = MaterialTheme.typography.labelLarge)
                 Text(
@@ -1897,7 +1963,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(day.dateYmd, style = MaterialTheme.typography.titleSmall)
+                                Text(formatYmd(day.dateYmd), style = MaterialTheme.typography.titleSmall)
                                 if (day.description.isNotBlank()) {
                                     Text(
                                         day.description,
@@ -1967,7 +2033,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
+                    IosBorderedButton(
                         onClick = {
                             pickTripPhotos.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -2065,6 +2131,7 @@ fun CreateTripRoute(graph: AppGraph, innerNav: NavController, editingTripId: Str
                     }
                 }
             }
+        }
         }
     }
 }

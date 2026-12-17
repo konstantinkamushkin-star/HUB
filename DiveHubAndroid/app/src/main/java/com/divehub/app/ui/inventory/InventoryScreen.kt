@@ -2,7 +2,9 @@ package com.divehub.app.ui.inventory
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -28,14 +32,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.divehub.app.ui.components.IosBorderedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Scaffold
@@ -43,7 +48,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,9 +60,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -68,8 +75,18 @@ import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.InventoryRepository
+import com.divehub.app.data.SocialRepository
+import com.divehub.app.data.repository.TripsRepository
 import com.divehub.app.data.remote.dto.InventoryItemLocal
+import com.divehub.app.data.remote.dto.UserDto
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosLargeTitle
+import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.components.IosSegmentedControl
 import com.divehub.app.ui.components.SignaturePadSheet
+import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.data.remote.dto.MaintenanceTicketEventLocal
 import com.divehub.app.data.remote.dto.MaintenanceTicketLocal
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,8 +96,23 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
-import java.util.UUID
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.util.userFacingErrorMessage
+
+/**
+ * Profile diveCenterId, else first managed center (iOS InventoryViewModel parity).
+ * Managed-list network/auth failures must surface — never look like "no center".
+ */
+private suspend fun resolveInventoryCenterId(graph: AppGraph): String {
+    val fromUser = AuthRepository(graph).cachedUser()?.diveCenterId?.trim().orEmpty()
+    if (fromUser.isNotEmpty()) return fromUser
+    val managed = TripsRepository(graph).listManagedDiveCenters()
+    return managed.firstOrNull()?.id?.trim().orEmpty()
+}
 
 private enum class InventoryTab { DASHBOARD, LIST, MAINTENANCE, REPORTS }
 private data class ItemDraft(
@@ -96,8 +128,10 @@ private data class CheckoutDraft(
     val itemId: String,
     val itemName: String,
     val issuedToName: String = "",
+    val issuedToType: String = "client",
     val dueAt: String = "",
     val notes: String = "",
+    val depositAmount: String = "",
     val handedOffBy: String = "",
     val signatureBase64: String = "",
 )
@@ -119,36 +153,89 @@ data class InventoryUiState(
     val items: List<InventoryItemLocal> = emptyList(),
     val tickets: List<MaintenanceTicketLocal> = emptyList(),
     val error: String? = null,
+    /** True when center-linked remote sync failed — cache must not look like live stock. */
+    val remoteStale: Boolean = false,
 )
 
 class InventoryViewModel(
+    private val graph: AppGraph,
     private val repo: InventoryRepository,
     private val auth: AuthRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(InventoryUiState())
     val state: StateFlow<InventoryUiState> = _state.asStateFlow()
+    private val socialRepo = SocialRepository(graph)
+    @Volatile private var resolvedCenterId: String? = null
 
     init {
         refresh()
     }
 
-    private suspend fun centerId(): String =
-        auth.cachedUser()?.diveCenterId?.trim().orEmpty()
+    suspend fun searchUsers(query: String): List<UserDto> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        return socialRepo.searchUsers(q)
+    }
+
+    /**
+     * Match iOS `resolveCenterId`: profile center, else first managed center.
+     * Failures of the managed-centers API propagate (do not treat as empty center).
+     */
+    private suspend fun centerId(): String {
+        resolvedCenterId?.takeIf { it.isNotBlank() }?.let { return it }
+        val fromUser = auth.cachedUser()?.diveCenterId?.trim().orEmpty()
+        if (fromUser.isNotEmpty()) {
+            resolvedCenterId = fromUser
+            return fromUser
+        }
+        val managed = TripsRepository(graph).listManagedDiveCenters()
+        val first = managed.firstOrNull()?.id?.trim().orEmpty()
+        if (first.isNotEmpty()) {
+            resolvedCenterId = first
+            return first
+        }
+        return ""
+    }
+
+    private fun missingCenterError(): String =
+        graph.application.getString(R.string.inventory_missing_center)
 
     fun refresh() {
         viewModelScope.launch {
             val prev = _state.value
             _state.value = prev.copy(loading = true, error = null)
             val c = centerId()
+            val expectsRemote = c.isNotBlank()
             runCatching {
-                if (c.isNotBlank()) repo.syncFromRemoteOrCache(c)
-                repo.loadItems() to repo.loadTickets()
-            }.onSuccess { (items, tickets) ->
-                _state.value = _state.value.copy(loading = false, error = null, items = items, tickets = tickets)
+                if (expectsRemote) {
+                    repo.syncFromRemoteWithFallback(c)
+                } else {
+                    Triple(repo.loadItems(), repo.loadTickets(), null as String?)
+                }
+            }.onSuccess { (items, tickets, syncErr) ->
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = syncErr,
+                    items = items,
+                    tickets = tickets,
+                    remoteStale = expectsRemote && syncErr != null,
+                )
             }.onFailure { e ->
-                _state.value = prev.copy(loading = false, error = e.message ?: "Error")
+                _state.value = prev.copy(
+                    loading = false,
+                    error = graph.application.userFacingErrorMessage(e),
+                    remoteStale = expectsRemote,
+                )
             }
         }
+    }
+
+    private fun blockIfRemoteStale(): Boolean {
+        if (!_state.value.remoteStale) return false
+        _state.update {
+            it.copy(error = graph.application.getString(R.string.inventory_mutations_blocked))
+        }
+        return true
     }
 
     fun addItem(
@@ -165,9 +252,14 @@ class InventoryViewModel(
             if (c == "needs_service") "needs_service" else "good"
         }
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val c = centerId()
+            if (c.isBlank()) {
+                _state.update { it.copy(error = missingCenterError()) }
+                return@launch
+            }
             val next = InventoryItemLocal(
-                id = if (c.isNotBlank()) "" else UUID.randomUUID().toString(),
+                id = "",
                 name = clean,
                 category = category.trim().ifBlank { "other" },
                 status = "available",
@@ -177,14 +269,9 @@ class InventoryViewModel(
                 notes = notes?.trim()?.takeIf { it.isNotEmpty() },
                 createdAt = Instant.now().toString(),
             )
-            if (c.isNotBlank()) {
-                runCatching { repo.upsertItemRemote(c, next) }
-                    .onSuccess { refresh() }
-                    .onFailure { e -> _state.update { it.copy(error = e.message ?: "Error") } }
-            } else {
-                _state.update { it.copy(items = listOf(next) + it.items) }
-                repo.saveItems(_state.value.items)
-            }
+            runCatching { repo.upsertItemRemote(c, next) }
+                .onSuccess { refresh() }
+                .onFailure { e -> _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) } }
         }
     }
 
@@ -203,7 +290,12 @@ class InventoryViewModel(
             if (c == "needs_service") "needs_service" else "good"
         }
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val c = centerId()
+            if (c.isBlank()) {
+                _state.update { it.copy(error = missingCenterError()) }
+                return@launch
+            }
             val cur = _state.value.items.firstOrNull { it.id == itemId } ?: return@launch
             val updated = cur.copy(
                 name = clean,
@@ -213,16 +305,9 @@ class InventoryViewModel(
                 condition = cond,
                 notes = notes?.trim()?.takeIf { it.isNotEmpty() },
             )
-            if (c.isNotBlank()) {
-                runCatching { repo.upsertItemRemote(c, updated) }
-                    .onSuccess { refresh() }
-                    .onFailure { e -> _state.update { it.copy(error = e.message ?: "Error") } }
-            } else {
-                _state.update { st ->
-                    st.copy(items = st.items.map { item -> if (item.id != itemId) item else updated })
-                }
-                repo.saveItems(_state.value.items)
-            }
+            runCatching { repo.upsertItemRemote(c, updated) }
+                .onSuccess { refresh() }
+                .onFailure { e -> _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) } }
         }
     }
 
@@ -239,7 +324,12 @@ class InventoryViewModel(
         if (assignee.isEmpty() || staff.isEmpty()) return
         val now = Instant.now().toString()
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val c = centerId()
+            if (c.isBlank()) {
+                _state.update { it.copy(error = missingCenterError()) }
+                return@launch
+            }
             val cur = _state.value.items.firstOrNull { it.id == itemId } ?: return@launch
             val updated = cur.copy(
                 status = "issued",
@@ -250,30 +340,34 @@ class InventoryViewModel(
                 checkoutHandedOffAt = now,
                 checkoutSignatureBase64 = signatureBase64?.trim()?.takeIf { it.isNotEmpty() },
             )
-            if (c.isNotBlank()) {
-                runCatching { repo.upsertItemRemote(c, updated) }
-                    .onSuccess { refresh() }
-                    .onFailure { e -> _state.update { it.copy(error = e.message ?: "Error") } }
-            } else {
-                _state.update { st ->
-                    st.copy(items = st.items.map { if (it.id == itemId) updated else it })
+            runCatching { repo.upsertItemRemote(c, updated) }
+                .onSuccess { refresh() }
+                .onFailure { e ->
+                    // 409 = concurrent checkout; refetch so UI shows current assignee.
+                    if (e is retrofit2.HttpException && e.code() == 409) {
+                        refresh()
+                    }
+                    _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) }
                 }
-                repo.saveItems(_state.value.items)
-            }
         }
     }
 
     fun checkIn(itemId: String) {
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val c = centerId()
-            if (c.isNotBlank()) {
-                runCatching { repo.checkInItemRemote(c, itemId) }
-                    .onSuccess { refresh() }
-                    .onFailure { e -> _state.update { it.copy(error = e.message ?: "Error") } }
-            } else {
-                repo.checkInItem(itemId)
-                _state.update { st -> st.copy(items = repo.loadItems()) }
+            if (c.isBlank()) {
+                _state.update { it.copy(error = missingCenterError()) }
+                return@launch
             }
+            runCatching { repo.checkInItemRemote(c, itemId) }
+                .onSuccess { refresh() }
+                .onFailure { e ->
+                    if (e is retrofit2.HttpException && e.code() == 409) {
+                        refresh()
+                    }
+                    _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) }
+                }
         }
     }
 
@@ -286,6 +380,7 @@ class InventoryViewModel(
         signedBy: String?,
     ) {
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val item = _state.value.items.firstOrNull { it.id == itemId } ?: return@launch
             val normalizedPriority = when (priority.trim().lowercase()) {
                 "low" -> "low"
@@ -294,80 +389,54 @@ class InventoryViewModel(
             }
             val now = Instant.now().toString()
             val c = centerId()
-            if (c.isNotBlank()) {
-                val itemUpdated = item.copy(status = "maintenance", condition = "needs_service")
-                runCatching {
-                    val saved = repo.upsertItemRemote(c, itemUpdated)
-                    val ticket = MaintenanceTicketLocal(
-                        id = "",
-                        itemId = saved.id,
-                        itemName = saved.name,
-                        title = title.ifBlank { "Service ticket" },
-                        status = "open",
-                        priority = normalizedPriority,
-                        description = description?.trim()?.takeIf { d -> d.isNotEmpty() },
-                        checklist = checklist,
-                        signedBy = signedBy?.trim()?.takeIf { it.isNotEmpty() },
-                        signedAt = signedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { now },
-                        createdAt = now,
-                        events = listOf(
-                            MaintenanceTicketEventLocal(
-                                type = "opened",
-                                at = now,
-                                note = listOfNotNull(
-                                    description?.trim()?.takeIf { d -> d.isNotEmpty() },
-                                    checklist.takeIf { it.isNotEmpty() }?.joinToString(", "),
-                                ).joinToString(" | ").takeIf { it.isNotBlank() },
-                            ),
-                        ),
-                    )
-                    repo.upsertTicketRemote(c, ticket)
-                }.onSuccess { refresh() }
-                    .onFailure { e -> _state.update { it.copy(error = e.message ?: "Error") } }
-            } else {
-                _state.update { st ->
-                    st.copy(
-                        items = st.items.map {
-                            if (it.id == itemId) it.copy(status = "maintenance", condition = "needs_service") else it
-                        },
-                        tickets = listOf(
-                            MaintenanceTicketLocal(
-                                id = UUID.randomUUID().toString(),
-                                itemId = item.id,
-                                itemName = item.name,
-                                title = title.ifBlank { "Service ticket" },
-                                status = "open",
-                                priority = normalizedPriority,
-                                description = description?.trim()?.takeIf { d -> d.isNotEmpty() },
-                                checklist = checklist,
-                                signedBy = signedBy?.trim()?.takeIf { it.isNotEmpty() },
-                                signedAt = signedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { now },
-                                createdAt = now,
-                                events = listOf(
-                                    MaintenanceTicketEventLocal(
-                                        type = "opened",
-                                        at = now,
-                                        note = listOfNotNull(
-                                            description?.trim()?.takeIf { d -> d.isNotEmpty() },
-                                            checklist.takeIf { it.isNotEmpty() }?.joinToString(", "),
-                                        ).joinToString(" | ").takeIf { it.isNotBlank() },
-                                    ),
-                                ),
-                            ),
-                        ) + st.tickets,
-                    )
-                }
-                repo.saveItems(_state.value.items)
-                repo.saveTickets(_state.value.tickets)
+            if (c.isBlank()) {
+                _state.update { it.copy(error = missingCenterError()) }
+                return@launch
             }
+            // Ticket first, then item status — avoids maintenance without a ticket if the
+            // second write fails. Item update failure still leaves an open ticket to follow up.
+            runCatching {
+                val ticket = MaintenanceTicketLocal(
+                    id = "",
+                    itemId = item.id,
+                    itemName = item.name,
+                    title = title.ifBlank { graph.application.getString(R.string.inventory_ticket_default_title) },
+                    status = "open",
+                    priority = normalizedPriority,
+                    description = description?.trim()?.takeIf { d -> d.isNotEmpty() },
+                    checklist = checklist,
+                    signedBy = signedBy?.trim()?.takeIf { it.isNotEmpty() },
+                    signedAt = signedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { now },
+                    createdAt = now,
+                    events = listOf(
+                        MaintenanceTicketEventLocal(
+                            type = "opened",
+                            at = now,
+                            note = listOfNotNull(
+                                description?.trim()?.takeIf { d -> d.isNotEmpty() },
+                                checklist.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                            ).joinToString(" | ").takeIf { it.isNotBlank() },
+                        ),
+                    ),
+                )
+                repo.upsertTicketRemote(c, ticket)
+                val itemUpdated = item.copy(status = "maintenance", condition = "needs_service")
+                repo.upsertItemRemote(c, itemUpdated)
+            }.onSuccess { refresh() }
+                .onFailure { e -> _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) } }
         }
     }
 
     fun updateTicketStatus(ticketId: String, status: String) {
         viewModelScope.launch {
+            if (blockIfRemoteStale()) return@launch
             val ticket = _state.value.tickets.firstOrNull { it.id == ticketId } ?: return@launch
             val now = Instant.now().toString()
             val c = centerId()
+            if (c.isBlank()) {
+                _state.update { it.copy(error = missingCenterError()) }
+                return@launch
+            }
             val nextTicket = ticket.copy(
                 status = status,
                 startedAt = if (status == "in_progress" && ticket.startedAt == null) now else ticket.startedAt,
@@ -390,22 +459,25 @@ class InventoryViewModel(
                     if (item.id == ticket.itemId) item.copy(status = "available", condition = "good") else item
                 }
             }
-            if (c.isNotBlank()) {
-                runCatching {
-                    if (restoreItem) {
-                        val it = nextItems.firstOrNull { it.id == ticket.itemId }
-                        if (it != null) repo.upsertItemRemote(c, it)
+            runCatching {
+                // Ticket first, then restore item — avoids "available" stock with an open ticket
+                // when the ticket write fails after a premature item upsert.
+                repo.upsertTicketRemote(c, nextTicket)
+                if (restoreItem) {
+                    val it = nextItems.firstOrNull { it.id == ticket.itemId }
+                    if (it != null) {
+                        try {
+                            repo.upsertItemRemote(c, it)
+                        } catch (itemErr: Exception) {
+                            // Roll ticket back so we don't leave "completed" while the item
+                            // is still out of service (opposite partial-write lie).
+                            runCatching { repo.upsertTicketRemote(c, ticket) }
+                            throw itemErr
+                        }
                     }
-                    repo.upsertTicketRemote(c, nextTicket)
-                }.onSuccess { refresh() }
-                    .onFailure { e -> _state.update { it.copy(error = e.message ?: "Error") } }
-            } else {
-                _state.update { st ->
-                    st.copy(items = nextItems, tickets = st.tickets.map { t -> if (t.id != ticketId) t else nextTicket })
                 }
-                repo.saveItems(_state.value.items)
-                repo.saveTickets(_state.value.tickets)
-            }
+            }.onSuccess { refresh() }
+                .onFailure { e -> _state.update { it.copy(error = graph.application.userFacingErrorMessage(e)) } }
         }
     }
 
@@ -413,7 +485,7 @@ class InventoryViewModel(
         fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return InventoryViewModel(InventoryRepository(graph), AuthRepository(graph)) as T
+                return InventoryViewModel(graph, InventoryRepository(graph), AuthRepository(graph)) as T
             }
         }
     }
@@ -425,21 +497,25 @@ fun InventoryRoute(graph: AppGraph, innerNav: NavController) {
     val vm: InventoryViewModel = viewModel(factory = InventoryViewModel.factory(graph))
     val state by vm.state.collectAsState()
     val context = LocalContext.current
+    var staffName by remember { mutableStateOf("") }
+    LaunchedEffect(graph) {
+        staffName = AuthRepository(graph).cachedUser()?.displayName()?.trim().orEmpty()
+    }
     var tab by remember { mutableStateOf(InventoryTab.DASHBOARD) }
     var editorDraft by remember { mutableStateOf<ItemDraft?>(null) }
     var checkoutDraft by remember { mutableStateOf<CheckoutDraft?>(null) }
     var inspectionDraft by remember { mutableStateOf<InspectionDraft?>(null) }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.inventory_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+        containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.inventory_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(onClick = { vm.refresh() }, enabled = !state.loading) {
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh_list))
                     }
@@ -449,26 +525,60 @@ fun InventoryRoute(graph: AppGraph, innerNav: NavController) {
                                 shareInventoryReport(
                                     context = context,
                                     subject = context.getString(R.string.inventory_reports_export_subject),
-                                    body = buildInventoryReportText(state),
+                                    body = buildInventoryReportText(context, state),
                                 )
                             },
                         ) {
                             Icon(Icons.Default.Share, contentDescription = stringResource(R.string.inventory_reports_export_share))
                         }
                     }
-                    IconButton(onClick = { editorDraft = ItemDraft() }) {
+                    IconButton(
+                        onClick = { editorDraft = ItemDraft() },
+                        enabled = !state.remoteStale,
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = stringResource(R.string.inventory_add_item))
                     }
                 },
             )
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            TabRow(selectedTabIndex = tab.ordinal) {
-                Tab(selected = tab == InventoryTab.DASHBOARD, onClick = { tab = InventoryTab.DASHBOARD }, text = { Text(stringResource(R.string.inventory_tab_dashboard)) })
-                Tab(selected = tab == InventoryTab.LIST, onClick = { tab = InventoryTab.LIST }, text = { Text(stringResource(R.string.inventory_tab_list)) })
-                Tab(selected = tab == InventoryTab.MAINTENANCE, onClick = { tab = InventoryTab.MAINTENANCE }, text = { Text(stringResource(R.string.inventory_tab_maintenance)) })
-                Tab(selected = tab == InventoryTab.REPORTS, onClick = { tab = InventoryTab.REPORTS }, text = { Text(stringResource(R.string.inventory_tab_reports)) })
+            IosSegmentedControl(
+                segments = listOf(
+                    stringResource(R.string.inventory_tab_dashboard),
+                    stringResource(R.string.inventory_tab_list),
+                    stringResource(R.string.inventory_tab_maintenance),
+                    stringResource(R.string.inventory_tab_reports),
+                ),
+                selectedIndex = tab.ordinal,
+                onSelect = { tab = InventoryTab.entries[it] },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (state.remoteStale) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .background(Color(0xFFFFEBEE), RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.inventory_stale_banner),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    state.error?.takeIf { it.isNotBlank() }?.let { detail ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            detail,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    TextButton(onClick = { vm.refresh() }) {
+                        Text(stringResource(R.string.common_retry))
+                    }
+                }
             }
 
             when {
@@ -489,18 +599,25 @@ fun InventoryRoute(graph: AppGraph, innerNav: NavController) {
                         InventoryTab.LIST -> InventoryListTab(
                             state = state,
                             onCheckout = { item ->
+                                val stored = parseCheckoutNoteMeta(item.checkoutNotes)
                                 checkoutDraft = CheckoutDraft(
                                     itemId = item.id,
                                     itemName = item.name,
                                     issuedToName = item.issuedToName.orEmpty(),
+                                    issuedToType = stored.issuedType ?: "client",
                                     dueAt = item.dueAt.orEmpty(),
-                                    notes = item.checkoutNotes.orEmpty(),
-                                    handedOffBy = item.checkoutHandedOffBy.orEmpty(),
+                                    notes = stored.text,
+                                    depositAmount = stored.deposit.orEmpty(),
+                                    handedOffBy = item.checkoutHandedOffBy?.trim().orEmpty().ifBlank { staffName },
                                 )
                             },
                             onCheckIn = vm::checkIn,
                             onMaintenance = { item ->
-                                inspectionDraft = InspectionDraft(itemId = item.id, itemName = item.name, title = "Inspection / service required")
+                                inspectionDraft = InspectionDraft(
+                                    itemId = item.id,
+                                    itemName = item.name,
+                                    title = context.getString(R.string.inventory_ticket_service_required),
+                                )
                             },
                             onEdit = { item ->
                                 editorDraft = ItemDraft(
@@ -571,12 +688,23 @@ fun InventoryRoute(graph: AppGraph, innerNav: NavController) {
         CheckoutSheet(
             initial = activeCheckout,
             onDismiss = { checkoutDraft = null },
+            onSearchUsers = { q -> vm.searchUsers(q) },
             onSubmit = { d ->
+                val meta = buildList {
+                    if (d.issuedToType.isNotBlank()) add("type=${d.issuedToType}")
+                    if (d.depositAmount.trim().isNotEmpty()) {
+                        add("deposit=${d.depositAmount.trim()}")
+                    }
+                }.joinToString("; ")
+                val mergedNotes = listOf(d.notes.trim(), meta)
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" | ")
+                    .ifBlank { null }
                 vm.checkout(
                     itemId = d.itemId,
                     issuedToName = d.issuedToName,
                     dueAt = d.dueAt,
-                    notes = d.notes,
+                    notes = mergedNotes,
                     handedOffBy = d.handedOffBy,
                     signatureBase64 = d.signatureBase64.ifBlank { null },
                 )
@@ -619,28 +747,40 @@ fun InventoryItemDetailRoute(
     val scope = rememberCoroutineScope()
     var loading by remember(itemId) { mutableStateOf(true) }
     var error by remember(itemId) { mutableStateOf<String?>(null) }
+    /** True when center-linked remote sync failed — cache must not look like live stock. */
+    var remoteStale by remember(itemId) { mutableStateOf(false) }
     var item by remember(itemId) { mutableStateOf<InventoryItemLocal?>(null) }
     var tickets by remember(itemId) { mutableStateOf<List<MaintenanceTicketLocal>>(emptyList()) }
     var showDeleteDialog by remember(itemId) { mutableStateOf(false) }
+    val mutationsEnabled = !remoteStale
 
     suspend fun loadData() {
         loading = true
         error = null
         val repo = InventoryRepository(graph)
         runCatching {
-            val centerId = AuthRepository(graph).cachedUser()?.diveCenterId?.trim().orEmpty()
-            if (centerId.isNotBlank()) repo.syncFromRemoteOrCache(centerId)
+            val centerId = resolveInventoryCenterId(graph)
+            val expectsRemote = centerId.isNotBlank()
+            val syncErr = if (expectsRemote) {
+                repo.syncFromRemoteWithFallback(centerId).third
+            } else {
+                null
+            }
             val items = repo.loadItems()
             val related = repo.loadTickets().filter { it.itemId == itemId }
-            items.firstOrNull { it.id == itemId } to related
-        }.onSuccess { (found, related) ->
+            Triple(items.firstOrNull { it.id == itemId }, related, syncErr to expectsRemote)
+        }.onSuccess { (found, related, syncMeta) ->
+            val (syncErr, expectsRemote) = syncMeta
             item = found
             tickets = related
             loading = false
-            error = null
+            error = syncErr
+            remoteStale = expectsRemote && syncErr != null
         }.onFailure { e ->
+            // Keep prior cache visible; mark stale so mutations stay blocked.
             loading = false
-            error = e.message ?: "Error"
+            error = graph.application.userFacingErrorMessage(e)
+            remoteStale = true
         }
     }
 
@@ -648,71 +788,128 @@ fun InventoryItemDetailRoute(
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.inventory_item_detail_title)) },
-                    navigationIcon = {
-                        IconButton(onClick = { innerNav.popBackStack() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                        }
-                    },
-                    actions = {
-                        val i = item
-                        if (!loading && error == null && i != null) {
-                            if (i.status == "issued") {
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val repo = InventoryRepository(graph)
-                                            val c = AuthRepository(graph).cachedUser()?.diveCenterId?.trim().orEmpty()
-                                            if (c.isNotBlank()) repo.checkInItemRemote(c, itemId) else repo.checkInItem(itemId)
-                                            loadData()
+            containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { innerNav.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { scope.launch { loadData() } }) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
+                    }
+                    val i = item
+                    if (!loading && i != null) {
+                        if (i.status == "issued") {
+                            TextButton(
+                                enabled = mutationsEnabled,
+                                onClick = {
+                                    if (!mutationsEnabled) {
+                                        error = graph.application.getString(R.string.inventory_mutations_blocked)
+                                        return@TextButton
+                                    }
+                                    scope.launch {
+                                        val repo = InventoryRepository(graph)
+                                        val c = resolveInventoryCenterId(graph)
+                                        if (c.isBlank()) {
+                                            error = graph.application.getString(R.string.inventory_missing_center)
+                                            return@launch
                                         }
-                                    },
-                                ) {
-                                    Text(stringResource(R.string.inventory_action_checkin))
-                                }
-                            }
-                            IconButton(onClick = { showDeleteDialog = true }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = stringResource(R.string.inventory_item_delete_cd),
-                                )
+                                        runCatching {
+                                            repo.checkInItemRemote(c, itemId)
+                                        }.onSuccess {
+                                            loadData()
+                                        }.onFailure { e ->
+                                            error = graph.application.userFacingErrorMessage(e)
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(stringResource(R.string.inventory_action_checkin))
                             }
                         }
-                    },
-                )
-            },
-        ) { padding ->
-            when {
+                        IconButton(
+                            onClick = { showDeleteDialog = true },
+                            enabled = mutationsEnabled,
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.inventory_item_delete_cd),
+                            )
+                        }
+                    }
+                }
+                IosLargeTitle(title = stringResource(R.string.inventory_item_detail_title))
+                if (remoteStale) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .background(Color(0xFFFFEBEE), RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.inventory_stale_banner),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        error?.takeIf { it.isNotBlank() }?.let { detail ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                detail,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                when {
                 loading -> Box(
-                    modifier = Modifier.fillMaxSize().padding(padding),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) { CircularProgressIndicator() }
-                error != null -> Box(
-                    modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(error ?: stringResource(R.string.common_error), color = MaterialTheme.colorScheme.error) }
                 item == null -> Box(
-                    modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
                     contentAlignment = Alignment.Center,
-                ) { Text(stringResource(R.string.inventory_item_not_found), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                ) {
+                    Text(
+                        if (error != null && !remoteStale) {
+                            error ?: stringResource(R.string.common_error)
+                        } else {
+                            stringResource(R.string.inventory_item_not_found)
+                        },
+                        color = if (error != null && !remoteStale) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
                 else -> {
-                    val current = item ?: return@Scaffold
+                    val current = item ?: return@Column
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize().padding(padding),
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         item {
-                            Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                            Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(current.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "${current.category} • ${inventoryStatusLabel(current.status)} • ${inventoryConditionLabel(current.condition)}",
+                                        "${inventoryCategoryLabel(current.category)} • ${inventoryStatusLabel(current.status)} • ${inventoryConditionLabel(current.condition)}",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                     current.size?.takeIf { it.isNotBlank() }?.let {
@@ -732,10 +929,23 @@ fun InventoryItemDetailRoute(
                                     current.issuedToName?.takeIf { it.isNotBlank() }?.let {
                                         Text(stringResource(R.string.inventory_issued_to_line, it), style = MaterialTheme.typography.bodySmall)
                                     }
-                                    current.dueAt?.takeIf { it.isNotBlank() }?.let {
-                                        Text(stringResource(R.string.inventory_due_at_line, it), style = MaterialTheme.typography.bodySmall)
+                                    val checkoutMeta = parseCheckoutNoteMeta(current.checkoutNotes)
+                                    checkoutMeta.issuedType?.let { type ->
+                                        Text(
+                                            stringResource(inventoryIssuedTypeRes(type)),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
                                     }
-                                    current.checkoutNotes?.takeIf { it.isNotBlank() }?.let {
+                                    checkoutMeta.deposit?.let { deposit ->
+                                        Text(
+                                            stringResource(R.string.inventory_checkout_deposit_line, deposit),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                    current.dueAt?.takeIf { it.isNotBlank() }?.let {
+                                        Text(stringResource(R.string.inventory_due_at_line, formatInventoryDue(it)), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    checkoutMeta.text.takeIf { it.isNotBlank() }?.let {
                                         Text(
                                             stringResource(R.string.inventory_checkout_notes_line, it),
                                             style = MaterialTheme.typography.bodySmall,
@@ -751,13 +961,13 @@ fun InventoryItemDetailRoute(
                                     }
                                     current.checkoutHandedOffAt?.takeIf { it.isNotBlank() }?.let { at ->
                                         Text(
-                                            stringResource(R.string.inventory_checkout_handed_off_at_line, at),
+                                            stringResource(R.string.inventory_checkout_handed_off_at_line, formatInventoryStamp(at)),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     Text(
-                                        stringResource(R.string.inventory_created_at_line, current.createdAt),
+                                        stringResource(R.string.inventory_created_at_line, formatInventoryStamp(current.createdAt)),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -785,7 +995,7 @@ fun InventoryItemDetailRoute(
                                     modifier = Modifier.clickable {
                                         innerNav.navigate(com.divehub.app.ui.navigation.InnerRoutes.inventoryTicketDetail(ticket.id))
                                     },
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                                 ) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -797,7 +1007,7 @@ fun InventoryItemDetailRoute(
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                         Text(
-                                            stringResource(R.string.inventory_created_at_line, ticket.createdAt),
+                                            stringResource(R.string.inventory_created_at_line, formatInventoryStamp(ticket.createdAt)),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -828,23 +1038,40 @@ fun InventoryItemDetailRoute(
                     }
                 }
             }
+            }
         }
 
-        if (showDeleteDialog && item != null) {
+        val deleteTarget = item
+        if (showDeleteDialog && deleteTarget != null) {
             AlertDialog(
                 onDismissRequest = { showDeleteDialog = false },
                 title = { Text(stringResource(R.string.inventory_item_delete_title)) },
-                text = { Text(stringResource(R.string.inventory_item_delete_message, item!!.name)) },
+                text = { Text(stringResource(R.string.inventory_item_delete_message, deleteTarget.name)) },
                 confirmButton = {
                     TextButton(
                         onClick = {
+                            if (!mutationsEnabled) {
+                                showDeleteDialog = false
+                                error = graph.application.getString(R.string.inventory_mutations_blocked)
+                                return@TextButton
+                            }
                             scope.launch {
                                 val repo = InventoryRepository(graph)
-                                val c = AuthRepository(graph).cachedUser()?.diveCenterId?.trim().orEmpty()
-                                if (c.isNotBlank()) repo.deleteItemRemote(c, itemId)
-                                else repo.deleteItemAndRelatedTickets(itemId)
-                                showDeleteDialog = false
-                                innerNav.popBackStack()
+                                val c = resolveInventoryCenterId(graph)
+                                if (c.isBlank()) {
+                                    showDeleteDialog = false
+                                    error = graph.application.getString(R.string.inventory_missing_center)
+                                    return@launch
+                                }
+                                runCatching {
+                                    repo.deleteItemRemote(c, itemId)
+                                }.onSuccess {
+                                    showDeleteDialog = false
+                                    innerNav.popBackStack()
+                                }.onFailure { e ->
+                                    showDeleteDialog = false
+                                    error = graph.application.userFacingErrorMessage(e)
+                                }
                             }
                         },
                     ) { Text(stringResource(R.string.common_delete)) }
@@ -859,6 +1086,67 @@ fun InventoryItemDetailRoute(
     }
 }
 
+private suspend fun updateTicketStatusRemote(
+    graph: AppGraph,
+    ticketId: String,
+    status: String,
+    onError: (String) -> Unit,
+    onDone: suspend () -> Unit,
+) {
+    val repo = InventoryRepository(graph)
+    val ticket = repo.loadTickets().firstOrNull { it.id == ticketId } ?: return
+    val now = Instant.now().toString()
+    val nextTicket = ticket.copy(
+        status = status,
+        startedAt = if (status == "in_progress" && ticket.startedAt == null) now else ticket.startedAt,
+        completedAt = if (status == "completed") now else ticket.completedAt,
+        events = ticket.events + MaintenanceTicketEventLocal(
+            type = when (status) {
+                "in_progress" -> "started"
+                "completed" -> "completed"
+                else -> "status_changed"
+            },
+            at = now,
+            note = status,
+        ),
+    )
+    val restoreItem = status == "completed" || status == "closed"
+    val items = repo.loadItems()
+    val nextItems = if (!restoreItem) {
+        items
+    } else {
+        items.map { item ->
+            if (item.id == ticket.itemId) item.copy(status = "available", condition = "good") else item
+        }
+    }
+    val centerId = resolveInventoryCenterId(graph)
+    if (centerId.isBlank()) {
+        onError(graph.application.getString(R.string.inventory_missing_center))
+        return
+    }
+    runCatching {
+        // Ticket first, then restore item — same ordering as InventoryViewModel.updateTicketStatus.
+        repo.upsertTicketRemote(centerId, nextTicket)
+        if (restoreItem) {
+            val it = nextItems.firstOrNull { it.id == ticket.itemId }
+            if (it != null) {
+                try {
+                    repo.upsertItemRemote(centerId, it)
+                } catch (itemErr: Exception) {
+                    // Roll ticket back so we don't leave "completed" while the item
+                    // is still out of service (opposite partial-write lie).
+                    runCatching { repo.upsertTicketRemote(centerId, ticket) }
+                    throw itemErr
+                }
+            }
+        }
+    }.onSuccess {
+        onDone()
+    }.onFailure { e ->
+        onError(graph.application.userFacingErrorMessage(e))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InventoryTicketDetailRoute(
@@ -869,66 +1157,118 @@ fun InventoryTicketDetailRoute(
     val scope = rememberCoroutineScope()
     var loading by remember(ticketId) { mutableStateOf(true) }
     var error by remember(ticketId) { mutableStateOf<String?>(null) }
+    var remoteStale by remember(ticketId) { mutableStateOf(false) }
     var ticket by remember(ticketId) { mutableStateOf<MaintenanceTicketLocal?>(null) }
     var item by remember(ticketId) { mutableStateOf<InventoryItemLocal?>(null) }
+    val mutationsEnabled = !remoteStale
 
     suspend fun reload() {
         val repo = InventoryRepository(graph)
         runCatching {
-            val centerId = AuthRepository(graph).cachedUser()?.diveCenterId?.trim().orEmpty()
-            if (centerId.isNotBlank()) repo.syncFromRemoteOrCache(centerId)
+            val centerId = resolveInventoryCenterId(graph)
+            val expectsRemote = centerId.isNotBlank()
+            val syncErr = if (expectsRemote) {
+                repo.syncFromRemoteWithFallback(centerId).third
+            } else {
+                null
+            }
             val tickets = repo.loadTickets()
             val items = repo.loadItems()
             val foundTicket = tickets.firstOrNull { it.id == ticketId }
             val foundItem = foundTicket?.let { t -> items.firstOrNull { it.id == t.itemId } }
-            foundTicket to foundItem
-        }.onSuccess { (t, i) ->
+            Triple(foundTicket, foundItem, syncErr to expectsRemote)
+        }.onSuccess { (t, i, syncMeta) ->
+            val (syncErr, expectsRemote) = syncMeta
             ticket = t
             item = i
             loading = false
-            error = null
+            error = syncErr
+            remoteStale = expectsRemote && syncErr != null
         }.onFailure { e ->
             loading = false
-            error = e.message ?: "Error"
+            error = graph.application.userFacingErrorMessage(e)
+            remoteStale = true
         }
     }
 
     LaunchedEffect(ticketId) { reload() }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.inventory_ticket_detail_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-            )
-        },
+        containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        when {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { innerNav.popBackStack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { scope.launch { reload() } }) {
+                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
+                }
+            }
+            IosLargeTitle(title = stringResource(R.string.inventory_ticket_detail_title))
+            if (remoteStale) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .background(Color(0xFFFFEBEE), RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.inventory_stale_banner),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    error?.takeIf { it.isNotBlank() }?.let { detail ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            detail,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            when {
             loading -> Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
-            error != null -> Box(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text(error ?: stringResource(R.string.common_error), color = MaterialTheme.colorScheme.error) }
             ticket == null -> Box(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                modifier = Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(stringResource(R.string.inventory_ticket_not_found), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            ) {
+                Text(
+                    if (error != null && !remoteStale) {
+                        error ?: stringResource(R.string.common_error)
+                    } else {
+                        stringResource(R.string.inventory_ticket_not_found)
+                    },
+                    color = if (error != null && !remoteStale) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
             else -> {
-                val current = ticket ?: return@Scaffold
+                val current = ticket ?: return@Column
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(padding),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item {
-                        Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                        Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -939,7 +1279,7 @@ fun InventoryTicketDetailRoute(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Text(
-                                    stringResource(R.string.inventory_created_at_line, current.createdAt),
+                                    stringResource(R.string.inventory_created_at_line, formatInventoryStamp(current.createdAt)),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -967,7 +1307,7 @@ fun InventoryTicketDetailRoute(
                         }
                     }
                     item {
-                        Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                        Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -986,7 +1326,10 @@ fun InventoryTicketDetailRoute(
                                 } else {
                                     item?.let { i ->
                                         Text(i.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text("${i.category} • ${inventoryStatusLabel(i.status)}", style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            "${inventoryCategoryLabel(i.category)} • ${inventoryStatusLabel(i.status)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
                                         TextButton(onClick = {
                                             innerNav.navigate(com.divehub.app.ui.navigation.InnerRoutes.inventoryItemDetail(i.id))
                                         }) {
@@ -998,7 +1341,7 @@ fun InventoryTicketDetailRoute(
                         }
                     }
                     item {
-                        Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                        Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1048,60 +1391,47 @@ fun InventoryTicketDetailRoute(
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (current.status == "open") {
-                                TextButton(onClick = {
+                                TextButton(
+                                    enabled = mutationsEnabled,
+                                    onClick = {
+                                    if (!mutationsEnabled) {
+                                        error = graph.application.getString(R.string.inventory_mutations_blocked)
+                                        return@TextButton
+                                    }
                                     scope.launch {
-                                        val repo = InventoryRepository(graph)
-                                        val tickets = repo.loadTickets()
-                                        val items = repo.loadItems()
-                                        val now = Instant.now().toString()
-                                        val nextTickets = tickets.map { t ->
-                                            if (t.id != ticketId) t else t.copy(
-                                                status = "in_progress",
-                                                startedAt = t.startedAt ?: now,
-                                                events = t.events + MaintenanceTicketEventLocal(
-                                                    type = "started",
-                                                    at = now,
-                                                    note = "in_progress",
-                                                ),
-                                            )
-                                        }
-                                        repo.saveTickets(nextTickets)
-                                        repo.saveItems(items)
-                                        reload()
+                                        updateTicketStatusRemote(
+                                            graph = graph,
+                                            ticketId = ticketId,
+                                            status = "in_progress",
+                                            onError = { error = it },
+                                            onDone = { reload() },
+                                        )
                                     }
                                 }) { Text(stringResource(R.string.inventory_ticket_start)) }
                             }
                             if (current.status == "open" || current.status == "in_progress") {
-                                TextButton(onClick = {
+                                TextButton(
+                                    enabled = mutationsEnabled,
+                                    onClick = {
+                                    if (!mutationsEnabled) {
+                                        error = graph.application.getString(R.string.inventory_mutations_blocked)
+                                        return@TextButton
+                                    }
                                     scope.launch {
-                                        val repo = InventoryRepository(graph)
-                                        val tickets = repo.loadTickets()
-                                        val items = repo.loadItems()
-                                        val now = Instant.now().toString()
-                                        val target = tickets.firstOrNull { it.id == ticketId }
-                                        val nextTickets = tickets.map { t ->
-                                            if (t.id != ticketId) t else t.copy(
-                                                status = "completed",
-                                                completedAt = now,
-                                                events = t.events + MaintenanceTicketEventLocal(
-                                                    type = "completed",
-                                                    at = now,
-                                                    note = "completed",
-                                                ),
-                                            )
-                                        }
-                                        val nextItems = if (target == null) items else items.map { i ->
-                                            if (i.id == target.itemId) i.copy(status = "available", condition = "good") else i
-                                        }
-                                        repo.saveTickets(nextTickets)
-                                        repo.saveItems(nextItems)
-                                        reload()
+                                        updateTicketStatusRemote(
+                                            graph = graph,
+                                            ticketId = ticketId,
+                                            status = "completed",
+                                            onError = { error = it },
+                                            onDone = { reload() },
+                                        )
                                     }
                                 }) { Text(stringResource(R.string.inventory_ticket_complete)) }
                             }
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1149,7 +1479,7 @@ private fun InventoryDashboardTab(state: InventoryUiState) {
         item { KpiCard(stringResource(R.string.inventory_kpi_maintenance), maintenance.toString()) }
         item { KpiCard(stringResource(R.string.inventory_kpi_tickets_open), openTickets.toString()) }
         item {
-            Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+            Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1173,7 +1503,7 @@ private fun InventoryDashboardTab(state: InventoryUiState) {
         }
         if (total > 0) {
             item {
-                Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1205,7 +1535,7 @@ private fun InventoryDashboardTab(state: InventoryUiState) {
         if (state.tickets.isNotEmpty()) {
             val ticketTotal = state.tickets.size
             item {
-                Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1235,7 +1565,7 @@ private fun InventoryDashboardTab(state: InventoryUiState) {
             }
         }
         item {
-            Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+            Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1274,7 +1604,7 @@ private fun InventoryDashboardTab(state: InventoryUiState) {
         }
         if (highOpenTickets > 0 || issuedWithoutDue > 0) {
             item {
-                Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1424,25 +1754,25 @@ private fun InventoryListTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_status_all),
                     selected = statusFilter == "all",
                     onClick = { statusFilter = "all" },
-                    label = { Text(stringResource(R.string.inventory_filter_status_all)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_status_available),
                     selected = statusFilter == "available",
                     onClick = { statusFilter = "available" },
-                    label = { Text(stringResource(R.string.inventory_filter_status_available)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_status_issued),
                     selected = statusFilter == "issued",
                     onClick = { statusFilter = "issued" },
-                    label = { Text(stringResource(R.string.inventory_filter_status_issued)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_status_maintenance),
                     selected = statusFilter == "maintenance",
                     onClick = { statusFilter = "maintenance" },
-                    label = { Text(stringResource(R.string.inventory_filter_status_maintenance)) },
                 )
             }
         }
@@ -1453,17 +1783,17 @@ private fun InventoryListTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_category_all),
                     selected = categoryFilter == "all",
                     onClick = { categoryFilter = "all" },
-                    label = { Text(stringResource(R.string.inventory_filter_category_all)) },
                 )
                 categories.forEach { category ->
-                    FilterChip(
-                        selected = categoryFilter == category,
-                        onClick = { categoryFilter = category },
-                        label = { Text(category) },
-                    )
+                    IosCapsuleChip(
+                    text = inventoryCategoryLabel(category),
+                    selected = categoryFilter == category,
+                    onClick = { categoryFilter = category },
+                )
                 }
             }
         }
@@ -1474,20 +1804,20 @@ private fun InventoryListTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_condition_all),
                     selected = conditionFilter == "all",
                     onClick = { conditionFilter = "all" },
-                    label = { Text(stringResource(R.string.inventory_filter_condition_all)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_condition_good),
                     selected = conditionFilter == "good",
                     onClick = { conditionFilter = "good" },
-                    label = { Text(stringResource(R.string.inventory_filter_condition_good)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_condition_needs_service),
                     selected = conditionFilter == "needs_service",
                     onClick = { conditionFilter = "needs_service" },
-                    label = { Text(stringResource(R.string.inventory_filter_condition_needs_service)) },
                 )
             }
         }
@@ -1498,25 +1828,25 @@ private fun InventoryListTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_due_all),
                     selected = dueFilter == "all",
                     onClick = { dueFilter = "all" },
-                    label = { Text(stringResource(R.string.inventory_filter_due_all)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_due_with_due),
                     selected = dueFilter == "with_due",
                     onClick = { dueFilter = "with_due" },
-                    label = { Text(stringResource(R.string.inventory_filter_due_with_due)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_due_no_due),
                     selected = dueFilter == "no_due",
                     onClick = { dueFilter = "no_due" },
-                    label = { Text(stringResource(R.string.inventory_filter_due_no_due)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_due_overdue),
                     selected = dueFilter == "overdue",
                     onClick = { dueFilter = "overdue" },
-                    label = { Text(stringResource(R.string.inventory_filter_due_overdue)) },
                 )
             }
         }
@@ -1527,25 +1857,25 @@ private fun InventoryListTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_sort_recent),
                     selected = sortFilter == "recent",
                     onClick = { sortFilter = "recent" },
-                    label = { Text(stringResource(R.string.inventory_sort_recent)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_sort_oldest),
                     selected = sortFilter == "oldest",
                     onClick = { sortFilter = "oldest" },
-                    label = { Text(stringResource(R.string.inventory_sort_oldest)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_sort_name_az),
                     selected = sortFilter == "name_az",
                     onClick = { sortFilter = "name_az" },
-                    label = { Text(stringResource(R.string.inventory_sort_name_az)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_sort_name_za),
                     selected = sortFilter == "name_za",
                     onClick = { sortFilter = "name_za" },
-                    label = { Text(stringResource(R.string.inventory_sort_name_za)) },
                 )
             }
         }
@@ -1569,12 +1899,12 @@ private fun InventoryListTab(
             items(filteredItems, key = { it.id }) { item ->
                 Card(
                     modifier = Modifier.clickable { onOpenDetails(item) },
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "${item.category} • ${inventoryStatusLabel(item.status)} • ${inventoryConditionLabel(item.condition)}",
+                            "${inventoryCategoryLabel(item.category)} • ${inventoryStatusLabel(item.status)} • ${inventoryConditionLabel(item.condition)}",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         item.size?.takeIf { it.isNotBlank() }?.let {
@@ -1591,7 +1921,7 @@ private fun InventoryListTab(
                             }
                             item.dueAt?.takeIf { it.isNotBlank() }?.let {
                                 Text(
-                                    stringResource(R.string.inventory_due_at_line, it),
+                                    stringResource(R.string.inventory_due_at_line, formatInventoryDue(it)),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1629,15 +1959,70 @@ private fun InventoryListTab(
     }
 }
 
-@Composable
-private fun inventoryStatusLabel(status: String): String {
-    return when (status.trim().lowercase()) {
-        "available" -> stringResource(R.string.inventory_filter_status_available)
-        "issued" -> stringResource(R.string.inventory_filter_status_issued)
-        "maintenance" -> stringResource(R.string.inventory_filter_status_maintenance)
-        else -> status
+private val inventoryCategoryCodes = listOf(
+    "wetsuit",
+    "bcd",
+    "regulator",
+    "fins",
+    "mask",
+    "snorkel",
+    "boot",
+    "glove",
+    "weight",
+    "tank",
+    "computer",
+    "camera",
+    "flashlight",
+    "compensator",
+    "other",
+)
+
+private fun inventoryCategoryLabel(context: Context, category: String): String {
+    val code = category.trim().lowercase()
+    val res = when (code) {
+        "wetsuit" -> R.string.ui_gear_category_wetsuit
+        "bcd" -> R.string.ui_gear_category_bcd
+        "regulator" -> R.string.ui_gear_category_regulator
+        "fins" -> R.string.ui_gear_category_fins
+        "mask" -> R.string.ui_gear_category_mask
+        "snorkel" -> R.string.ui_gear_category_snorkel
+        "boot" -> R.string.ui_gear_category_boot
+        "glove" -> R.string.ui_gear_category_glove
+        "weight" -> R.string.ui_gear_category_weight
+        "tank" -> R.string.ui_gear_category_tank
+        "computer" -> R.string.ui_gear_category_computer
+        "camera" -> R.string.ui_gear_category_camera
+        "flashlight" -> R.string.ui_gear_category_flashlight
+        "compensator" -> R.string.ui_gear_category_compensator
+        "other" -> R.string.ui_gear_category_other
+        else -> null
+    }
+    return if (res != null) {
+        context.getString(res)
+    } else {
+        category.trim().ifBlank { context.getString(R.string.ui_gear_category_other) }
     }
 }
+
+@Composable
+private fun inventoryCategoryLabel(category: String): String =
+    inventoryCategoryLabel(LocalContext.current, category)
+
+private fun inventoryStatusLabel(context: Context, status: String): String {
+    val key = status.trim().lowercase()
+    val res = when (key) {
+        "available" -> R.string.inventory_filter_status_available
+        "issued" -> R.string.inventory_filter_status_issued
+        "maintenance" -> R.string.inventory_filter_status_maintenance
+        "", "unknown" -> R.string.inventory_status_unknown
+        else -> null
+    }
+    return if (res != null) context.getString(res) else status
+}
+
+@Composable
+private fun inventoryStatusLabel(status: String): String =
+    inventoryStatusLabel(LocalContext.current, status)
 
 @Composable
 private fun inventoryConditionLabel(condition: String): String = when (condition.trim().lowercase()) {
@@ -1654,7 +2039,15 @@ private fun ItemEditorSheet(
     onSubmit: (ItemDraft) -> Unit,
 ) {
     var name by remember(initial.id) { mutableStateOf(initial.name) }
-    var category by remember(initial.id) { mutableStateOf(initial.category) }
+    var category by remember(initial.id) { mutableStateOf(initial.category.ifBlank { "other" }) }
+    val categoryOptions = remember(initial.category) {
+        val current = initial.category.trim()
+        if (current.isNotEmpty() && inventoryCategoryCodes.none { it.equals(current, ignoreCase = true) }) {
+            inventoryCategoryCodes + current
+        } else {
+            inventoryCategoryCodes
+        }
+    }
     var size by remember(initial.id) { mutableStateOf(initial.size) }
     var location by remember(initial.id) { mutableStateOf(initial.location) }
     var condition by remember(initial.id) { mutableStateOf(initial.condition.ifBlank { "good" }) }
@@ -1678,13 +2071,25 @@ private fun ItemEditorSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = category,
-                onValueChange = { category = it },
-                label = { Text(stringResource(R.string.inventory_field_category)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            Text(
+                stringResource(R.string.inventory_field_category),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                categoryOptions.forEach { code ->
+                    IosCapsuleChip(
+                        text = inventoryCategoryLabel(code),
+                        selected = category.equals(code, ignoreCase = true),
+                        onClick = { category = code },
+                    )
+                }
+            }
             OutlinedTextField(
                 value = size,
                 onValueChange = { size = it },
@@ -1710,15 +2115,15 @@ private fun ItemEditorSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_condition_good),
                     selected = condition.equals("good", ignoreCase = true),
                     onClick = { condition = "good" },
-                    label = { Text(stringResource(R.string.inventory_filter_condition_good)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_filter_condition_needs_service),
                     selected = condition.equals("needs_service", ignoreCase = true),
                     onClick = { condition = "needs_service" },
-                    label = { Text(stringResource(R.string.inventory_filter_condition_needs_service)) },
                 )
             }
             OutlinedTextField(
@@ -1761,14 +2166,25 @@ private fun ItemEditorSheet(
 private fun CheckoutSheet(
     initial: CheckoutDraft,
     onDismiss: () -> Unit,
+    onSearchUsers: suspend (String) -> List<UserDto>,
     onSubmit: (CheckoutDraft) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var issuedTo by remember(initial.itemId) { mutableStateOf(initial.issuedToName) }
+    var issuedToType by remember(initial.itemId) { mutableStateOf(initial.issuedToType) }
     var dueAt by remember(initial.itemId) { mutableStateOf(initial.dueAt) }
     var notes by remember(initial.itemId) { mutableStateOf(initial.notes) }
+    var depositAmount by remember(initial.itemId) { mutableStateOf(initial.depositAmount) }
     var handedOffBy by remember(initial.itemId) { mutableStateOf(initial.handedOffBy) }
     var signatureBase64 by remember(initial.itemId) { mutableStateOf(initial.signatureBase64) }
     var showSignaturePad by remember { mutableStateOf(false) }
+    var showDuePicker by remember { mutableStateOf(false) }
+    var candidates by remember { mutableStateOf<List<UserDto>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var staffCandidates by remember { mutableStateOf<List<UserDto>>(emptyList()) }
+    var staffSearching by remember { mutableStateOf(false) }
+    var staffSearchJob by remember { mutableStateOf<Job?>(null) }
 
     SignaturePadSheet(
         visible = showSignaturePad,
@@ -1788,18 +2204,125 @@ private fun CheckoutSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
+            Text(
+                stringResource(R.string.inventory_checkout_issued_to),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("client", "instructor", "employee").forEach { type ->
+                    IosCapsuleChip(
+                        text = stringResource(inventoryIssuedTypeRes(type)),
+                        selected = issuedToType.equals(type, ignoreCase = true),
+                        onClick = { issuedToType = type },
+                    )
+                }
+            }
             OutlinedTextField(
                 value = issuedTo,
-                onValueChange = { issuedTo = it },
+                onValueChange = { value ->
+                    issuedTo = value
+                    searchJob?.cancel()
+                    searchJob = scope.launch {
+                        delay(350)
+                        val q = value.trim()
+                        if (q.length < 2) {
+                            candidates = emptyList()
+                            searching = false
+                            return@launch
+                        }
+                        searching = true
+                        candidates = runCatching { onSearchUsers(q) }.getOrDefault(emptyList())
+                        searching = false
+                    }
+                },
                 label = { Text(stringResource(R.string.inventory_checkout_issued_to)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (searching) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            candidates.take(8).forEach { user ->
+                TextButton(
+                    onClick = {
+                        issuedTo = user.displayName()
+                        candidates = emptyList()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        buildString {
+                            append(user.displayName())
+                            if (user.email.isNotBlank()) append(" · ").append(user.email)
+                        },
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { showDuePicker = true }) {
+                    Text(
+                        if (dueAt.isBlank()) {
+                            stringResource(R.string.inventory_checkout_due_at)
+                        } else {
+                            stringResource(R.string.inventory_due_at_line, formatInventoryDue(dueAt))
+                        },
+                    )
+                }
+                if (dueAt.isNotBlank()) {
+                    TextButton(onClick = { dueAt = "" }) {
+                        Text(stringResource(R.string.trip_book_clear_date))
+                    }
+                }
+            }
+            if (showDuePicker) {
+                val pickerState = rememberDatePickerState()
+                DatePickerDialog(
+                    onDismissRequest = { showDuePicker = false },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val millis = pickerState.selectedDateMillis
+                                if (millis != null) {
+                                    dueAt = Instant.ofEpochMilli(millis)
+                                        .atZone(ZoneOffset.UTC)
+                                        .toLocalDate()
+                                        .toString()
+                                }
+                                showDuePicker = false
+                            },
+                        ) { Text(stringResource(R.string.common_done)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDuePicker = false }) {
+                            Text(stringResource(R.string.common_cancel))
+                        }
+                    },
+                ) { DatePicker(state = pickerState) }
+            }
             OutlinedTextField(
-                value = dueAt,
-                onValueChange = { dueAt = it },
-                label = { Text(stringResource(R.string.inventory_checkout_due_at)) },
+                value = depositAmount,
+                onValueChange = { raw ->
+                    val cleaned = raw.replace(',', '.').filter { it.isDigit() || it == '.' }
+                    val dot = cleaned.indexOf('.')
+                    depositAmount = if (dot < 0) {
+                        cleaned
+                    } else {
+                        cleaned.substring(0, dot + 1) + cleaned.substring(dot + 1).replace(".", "")
+                    }
+                },
+                label = { Text(stringResource(R.string.inventory_checkout_deposit_optional)) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -1810,13 +2333,47 @@ private fun CheckoutSheet(
             )
             OutlinedTextField(
                 value = handedOffBy,
-                onValueChange = { handedOffBy = it },
+                onValueChange = { value ->
+                    handedOffBy = value
+                    staffSearchJob?.cancel()
+                    staffSearchJob = scope.launch {
+                        delay(350)
+                        val q = value.trim()
+                        if (q.length < 2) {
+                            staffCandidates = emptyList()
+                            staffSearching = false
+                            return@launch
+                        }
+                        staffSearching = true
+                        staffCandidates = runCatching { onSearchUsers(q) }.getOrDefault(emptyList())
+                        staffSearching = false
+                    }
+                },
                 label = { Text(stringResource(R.string.inventory_checkout_handed_off_by)) },
                 supportingText = { Text(stringResource(R.string.inventory_checkout_handed_off_hint)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedButton(
+            if (staffSearching) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            staffCandidates.take(8).forEach { user ->
+                TextButton(
+                    onClick = {
+                        handedOffBy = user.displayName()
+                        staffCandidates = emptyList()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        buildString {
+                            append(user.displayName())
+                            if (user.email.isNotBlank()) append(" · ").append(user.email)
+                        },
+                    )
+                }
+            }
+            IosBorderedButton(
                 onClick = { showSignaturePad = true },
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1838,8 +2395,10 @@ private fun CheckoutSheet(
                         onSubmit(
                             initial.copy(
                                 issuedToName = issuedTo,
+                                issuedToType = issuedToType,
                                 dueAt = dueAt,
                                 notes = notes,
+                                depositAmount = depositAmount,
                                 handedOffBy = handedOffBy,
                                 signatureBase64 = signatureBase64,
                             ),
@@ -1915,20 +2474,20 @@ private fun InspectionSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_ticket_priority_low),
                     selected = priority == "low",
                     onClick = { priority = "low" },
-                    label = { Text(stringResource(R.string.inventory_ticket_priority_low)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_ticket_priority_medium),
                     selected = priority == "medium",
                     onClick = { priority = "medium" },
-                    label = { Text(stringResource(R.string.inventory_ticket_priority_medium)) },
                 )
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_ticket_priority_high),
                     selected = priority == "high",
                     onClick = { priority = "high" },
-                    label = { Text(stringResource(R.string.inventory_ticket_priority_high)) },
                 )
             }
             Text(
@@ -2015,11 +2574,11 @@ private fun InventoryMaintenanceTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf("all", "open", "in_progress", "completed").forEach { status ->
-                    FilterChip(
-                        selected = statusFilter == status,
-                        onClick = { statusFilter = status },
-                        label = { Text(ticketStatusLabel(status)) },
-                    )
+                    IosCapsuleChip(
+                    text = ticketStatusLabel(status),
+                    selected = statusFilter == status,
+                    onClick = { statusFilter = status },
+                )
                 }
             }
             Row(
@@ -2028,17 +2587,17 @@ private fun InventoryMaintenanceTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                IosCapsuleChip(
+                    text = stringResource(R.string.inventory_maintenance_filter_priority_all),
                     selected = priorityFilter == "all",
                     onClick = { priorityFilter = "all" },
-                    label = { Text(stringResource(R.string.inventory_maintenance_filter_priority_all)) },
                 )
                 listOf("low", "medium", "high").forEach { pr ->
-                    FilterChip(
-                        selected = priorityFilter == pr,
-                        onClick = { priorityFilter = pr },
-                        label = { Text(ticketPriorityLabel(pr)) },
-                    )
+                    IosCapsuleChip(
+                    text = ticketPriorityLabel(pr),
+                    selected = priorityFilter == pr,
+                    onClick = { priorityFilter = pr },
+                )
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -2073,7 +2632,7 @@ private fun InventoryMaintenanceTab(
             items(filteredTickets, key = { it.id }) { ticket ->
                 Card(
                     modifier = Modifier.clickable { onOpenTicket(ticket.id) },
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         Text(ticket.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -2084,7 +2643,7 @@ private fun InventoryMaintenanceTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            stringResource(R.string.inventory_created_at_line, ticket.createdAt),
+                            stringResource(R.string.inventory_created_at_line, formatInventoryStamp(ticket.createdAt)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2113,14 +2672,21 @@ private fun InventoryMaintenanceTab(
     }
 }
 
-@Composable
-private fun ticketStatusLabel(status: String): String = when (status.lowercase()) {
-    "all" -> stringResource(R.string.inventory_ticket_filter_all)
-    "open" -> stringResource(R.string.inventory_ticket_status_open)
-    "in_progress" -> stringResource(R.string.inventory_ticket_status_in_progress)
-    "completed" -> stringResource(R.string.inventory_ticket_status_completed)
-    else -> status
+private fun ticketStatusLabel(context: Context, status: String): String {
+    val res = when (status.trim().lowercase()) {
+        "all" -> R.string.inventory_ticket_filter_all
+        "open" -> R.string.inventory_ticket_status_open
+        "in_progress" -> R.string.inventory_ticket_status_in_progress
+        "completed" -> R.string.inventory_ticket_status_completed
+        "", "unknown" -> R.string.inventory_status_unknown
+        else -> null
+    }
+    return if (res != null) context.getString(res) else status
 }
+
+@Composable
+private fun ticketStatusLabel(status: String): String =
+    ticketStatusLabel(LocalContext.current, status)
 
 @Composable
 private fun ticketEventLabel(type: String): String = when (type.lowercase()) {
@@ -2130,13 +2696,19 @@ private fun ticketEventLabel(type: String): String = when (type.lowercase()) {
     else -> type
 }
 
-@Composable
-private fun ticketPriorityLabel(priority: String): String = when (priority.trim().lowercase()) {
-    "low" -> stringResource(R.string.inventory_ticket_priority_low)
-    "high" -> stringResource(R.string.inventory_ticket_priority_high)
-    "medium" -> stringResource(R.string.inventory_ticket_priority_medium)
-    else -> priority
+private fun ticketPriorityLabel(context: Context, priority: String): String {
+    val res = when (priority.trim().lowercase()) {
+        "low" -> R.string.inventory_ticket_priority_low
+        "high" -> R.string.inventory_ticket_priority_high
+        "medium", "" -> R.string.inventory_ticket_priority_medium
+        else -> null
+    }
+    return if (res != null) context.getString(res) else priority
 }
+
+@Composable
+private fun ticketPriorityLabel(priority: String): String =
+    ticketPriorityLabel(LocalContext.current, priority)
 
 @Composable
 private fun InventoryReportsTab(state: InventoryUiState) {
@@ -2197,7 +2769,7 @@ private fun InventoryReportsTab(state: InventoryUiState) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
                     onClick = {
-                        val reportText = buildInventoryReportText(state)
+                        val reportText = buildInventoryReportText(context, state)
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.inventory_reports_export_subject))
@@ -2315,7 +2887,7 @@ private fun InventoryReportsTab(state: InventoryUiState) {
         } else {
             items(byCategory, key = { it.first }) { (category, count) ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(category)
+                    Text(inventoryCategoryLabel(category))
                     Text(count.toString(), fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -2377,7 +2949,63 @@ private fun InventoryReportsTab(state: InventoryUiState) {
 private fun parseIsoInstantOrNull(value: String?): Instant? {
     val raw = value?.trim().orEmpty()
     if (raw.isEmpty()) return null
-    return runCatching { Instant.parse(raw) }.getOrNull()
+    runCatching { Instant.parse(raw) }.getOrNull()?.let { return it }
+    return runCatching {
+        LocalDate.parse(raw).atTime(23, 59).atZone(ZoneId.systemDefault()).toInstant()
+    }.getOrNull()
+}
+
+private data class CheckoutNoteMeta(
+    val text: String,
+    val issuedType: String?,
+    val deposit: String?,
+)
+
+private fun parseCheckoutNoteMeta(raw: String?): CheckoutNoteMeta {
+    val source = raw?.trim().orEmpty()
+    if (source.isEmpty()) return CheckoutNoteMeta("", null, null)
+    val chunks = source.split(" | ")
+    val metaBits = chunks.last().split(";").map { it.trim() }
+    val issuedType = metaBits.firstOrNull { it.startsWith("type=") }
+        ?.substringAfter("type=")
+        ?.trim()
+        ?.takeIf { it == "client" || it == "instructor" || it == "employee" }
+    val deposit = metaBits.firstOrNull { it.startsWith("deposit=") }
+        ?.substringAfter("deposit=")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+    val text = if (issuedType != null || deposit != null) {
+        chunks.dropLast(1).joinToString(" | ").trim()
+    } else {
+        source
+    }
+    return CheckoutNoteMeta(text, issuedType, deposit)
+}
+
+private fun formatInventoryStamp(raw: String): String {
+    val instant = parseIsoInstantOrNull(raw) ?: return raw.trim()
+    return DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
+        .withZone(ZoneId.systemDefault())
+        .format(instant)
+}
+
+private fun formatInventoryDue(raw: String): String {
+    val trimmed = raw.trim()
+    runCatching { LocalDate.parse(trimmed) }.getOrNull()?.let { day ->
+        return day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+    }
+    parseIsoInstantOrNull(trimmed)?.let { instant ->
+        return DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+            .withZone(ZoneId.systemDefault())
+            .format(instant)
+    }
+    return trimmed
+}
+
+private fun inventoryIssuedTypeRes(type: String): Int = when (type.trim().lowercase()) {
+    "instructor" -> R.string.inventory_issued_type_instructor
+    "employee" -> R.string.inventory_issued_type_employee
+    else -> R.string.inventory_issued_type_client
 }
 
 private fun shareInventoryReport(context: Context, subject: String, body: String) {
@@ -2389,7 +3017,7 @@ private fun shareInventoryReport(context: Context, subject: String, body: String
     context.startActivity(Intent.createChooser(intent, subject))
 }
 
-private fun buildInventoryReportText(state: InventoryUiState): String {
+private fun buildInventoryReportText(context: Context, state: InventoryUiState): String {
     val byCategory = state.items.groupBy { it.category.trim().ifBlank { "other" } }
     val byItemStatus = state.items.groupBy { it.status.trim().ifBlank { "unknown" } }
     val byTicketStatus = state.tickets.groupBy { it.status.trim().ifBlank { "unknown" } }
@@ -2401,7 +3029,7 @@ private fun buildInventoryReportText(state: InventoryUiState): String {
     val ticketTrend7d = buildDailyTrend7d(state.tickets.mapNotNull { parseIsoInstantOrNull(it.createdAt) })
 
     fun section(title: String, rows: List<Pair<String, Int>>): String {
-        if (rows.isEmpty()) return "$title: n/a"
+        if (rows.isEmpty()) return context.getString(R.string.inventory_report_na, title)
         return buildString {
             appendLine("$title:")
             rows.forEach { (name, count) -> appendLine("- $name: $count") }
@@ -2409,43 +3037,75 @@ private fun buildInventoryReportText(state: InventoryUiState): String {
     }
 
     return buildString {
-        appendLine("DiveHub Inventory Report")
-        appendLine("Generated: ${Instant.now()}")
+        appendLine(context.getString(R.string.inventory_report_share_title))
+        appendLine(
+            context.getString(
+                R.string.inventory_report_generated,
+                DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
+                    .withZone(ZoneId.systemDefault())
+                    .format(Instant.now()),
+            ),
+        )
         appendLine()
-        appendLine("Totals:")
-        appendLine("- Items: ${state.items.size}")
-        appendLine("- Tickets: ${state.tickets.size}")
-        appendLine("- Overdue issued: $overdueIssued")
+        appendLine(context.getString(R.string.inventory_report_totals))
+        appendLine("- " + context.getString(R.string.inventory_report_items, state.items.size))
+        appendLine("- " + context.getString(R.string.inventory_report_tickets, state.tickets.size))
+        appendLine("- " + context.getString(R.string.inventory_report_overdue, overdueIssued))
         appendLine()
-        appendLine("7-day trend:")
-        itemTrend7d.forEach { appendLine("- Items ${it.date}: ${it.count}") }
-        ticketTrend7d.forEach { appendLine("- Tickets ${it.date}: ${it.count}") }
+        appendLine(context.getString(R.string.inventory_report_trend))
+        val trendDate = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+        itemTrend7d.forEach {
+            appendLine(
+                "- " + context.getString(
+                    R.string.inventory_report_trend_items,
+                    it.date.format(trendDate),
+                    it.count,
+                ),
+            )
+        }
+        ticketTrend7d.forEach {
+            appendLine(
+                "- " + context.getString(
+                    R.string.inventory_report_trend_tickets,
+                    it.date.format(trendDate),
+                    it.count,
+                ),
+            )
+        }
         appendLine()
         appendLine(
             section(
-                title = "By item status",
-                rows = byItemStatus.mapValues { it.value.size }.toList().sortedByDescending { it.second },
+                title = context.getString(R.string.inventory_report_by_status),
+                rows = byItemStatus
+                    .map { (key, items) -> inventoryStatusLabel(context, key) to items.size }
+                    .sortedByDescending { it.second },
             ),
         )
         appendLine()
         appendLine(
             section(
-                title = "By category",
-                rows = byCategory.mapValues { it.value.size }.toList().sortedByDescending { it.second },
+                title = context.getString(R.string.inventory_report_by_category),
+                rows = byCategory
+                    .map { (key, items) -> inventoryCategoryLabel(context, key) to items.size }
+                    .sortedByDescending { it.second },
             ),
         )
         appendLine()
         appendLine(
             section(
-                title = "Tickets by status",
-                rows = byTicketStatus.mapValues { it.value.size }.toList().sortedByDescending { it.second },
+                title = context.getString(R.string.inventory_report_tickets_status),
+                rows = byTicketStatus
+                    .map { (key, tickets) -> ticketStatusLabel(context, key) to tickets.size }
+                    .sortedByDescending { it.second },
             ),
         )
         appendLine()
         append(
             section(
-                title = "Tickets by priority",
-                rows = byTicketPriority.mapValues { it.value.size }.toList().sortedByDescending { it.second },
+                title = context.getString(R.string.inventory_report_tickets_priority),
+                rows = byTicketPriority
+                    .map { (key, tickets) -> ticketPriorityLabel(context, key) to tickets.size }
+                    .sortedByDescending { it.second },
             ),
         )
     }.trim()
@@ -2519,7 +3179,7 @@ private fun String.csvEscape(): String = buildString {
 
 @Composable
 private fun KpiCard(title: String, value: String) {
-    Card(elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+    Card(elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))

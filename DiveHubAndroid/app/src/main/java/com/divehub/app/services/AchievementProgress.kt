@@ -14,8 +14,14 @@ import kotlin.math.min
  */
 object AchievementProgress {
     fun progressFor(rule: AchievementRule, context: AchievementContext): Pair<Double?, String?> {
-        val ru = context.languageTag.lowercase().startsWith("ru")
-        fun t(en: String, rus: String) = if (ru) rus else en
+        fun cap(key: String, vararg args: Any) =
+            AchievementProgressPhrases.format(context.languageTag, key, *args)
+        if (!context.diveLogsReliable && rule.kind.requiresDiveLogs()) {
+            return Pair(
+                null,
+                cap("logs_unavailable"),
+            )
+        }
         val logs = context.logs.sortedBy { logSortKey(it.date) }
         val u = context.user
         val clamp: (Double) -> Double = { v -> min(1.0, max(0.0, v)) }
@@ -25,61 +31,61 @@ object AchievementProgress {
             AchievementRuleKind.MIN_TOTAL_DIVES -> {
                 val n = rule.valueInt ?: 1
                 val c = logs.size
-                return Pair(clamp(c.toDouble() / den(n)), t("$c/$n dives", "$c/$n погр."))
+                return Pair(clamp(c.toDouble() / den(n)), cap("dives", c, n))
             }
             AchievementRuleKind.MIN_MAX_DEPTH -> {
                 val d = rule.valueDouble ?: 0.0
                 val best = logs.maxOfOrNull { it.maxDepth } ?: 0.0
                 if (logs.isEmpty()) {
-                    return Pair(0.0, t("0 m, need max ≥${d.toInt()} m", "0 м, макс. глубина ≥${d.toInt()} м"))
+                    return Pair(0.0, cap("depth_empty", d.toInt()))
                 }
-                return Pair(clamp(best / d), t("max ${best.toInt()}m / need ${d.toInt()}m", "макс. ${best.toInt()}м / ≥${d.toInt()}м"))
+                return Pair(clamp(best / d), cap("depth_max", best.toInt(), d.toInt()))
             }
             AchievementRuleKind.MIN_SINGLE_BOTTOM_MIN -> {
                 val m = rule.valueInt ?: 1
                 val best = logs.maxOfOrNull { it.duration } ?: 0
-                return Pair(clamp(best / den(m)), t("$best/$m min (one dive)", "$best/$m мин (лог)"))
+                return Pair(clamp(best / den(m)), cap("bottom_one", best, m))
             }
             AchievementRuleKind.MIN_TOTAL_BOTTOM_MIN -> {
                 val target = rule.valueInt ?: 1
                 val sum = logs.sumOf { it.duration }
-                return Pair(clamp(sum / den(target)), t("$sum/$target min on bottom", "$sum/$target мин на дне"))
+                return Pair(clamp(sum / den(target)), cap("bottom_total", sum, target))
             }
             AchievementRuleKind.MIN_UNIQUE_DIVE_SITES -> {
                 val n = rule.valueInt ?: 1
                 val ids = logs.mapNotNull { it.diveSiteId?.trim() }.filter { it.isNotEmpty() }.toSet()
                 val c = ids.size
                 if (c == 0 && logs.isEmpty()) {
-                    return Pair(0.0, t("0/$n different sites (link a site to logs)", "0/$n — привяжите сайт к погр."))
+                    return Pair(0.0, cap("sites_empty", n))
                 }
                 if (c == 0) {
-                    return Pair(0.0, t("0/$n — set dive site on your logs", "0/$n — укажите дайв-сайт в логах"))
+                    return Pair(0.0, cap("sites_unset", n))
                 }
-                return Pair(clamp(c / den(n)), t("$c/$n different site IDs", "$c/$n id сайта"))
+                return Pair(clamp(c / den(n)), cap("sites_count", c, n))
             }
             AchievementRuleKind.MIN_UNIQUE_DIVE_CENTERS -> {
                 val n = rule.valueInt ?: 1
                 val ids = logs.mapNotNull { it.diveCenterId?.trim() }.filter { it.isNotEmpty() }.toSet()
                 val c = ids.size
                 if (c == 0 && logs.isNotEmpty()) {
-                    return Pair(0.0, t("0/$n different centers (link a center)", "0/$n центр. (id центра)"))
+                    return Pair(0.0, cap("centers_unset", n))
                 }
-                return Pair(clamp(c / den(n)), t("$c/$n different center IDs", "$c/$n id дайв-центра"))
+                return Pair(clamp(c / den(n)), cap("centers_count", c, n))
             }
             AchievementRuleKind.MIN_DIVES_WITH_PHOTO -> {
                 val n = rule.valueInt ?: 1
                 val c = logs.count { !it.photoUrls.isNullOrEmpty() }
-                return Pair(clamp(c / den(n)), t("$c/$n with photos", "$c/$n с фото"))
+                return Pair(clamp(c / den(n)), cap("photos", c, n))
             }
             AchievementRuleKind.MIN_PUBLISHED_DIVES -> {
                 val n = rule.valueInt ?: 1
                 val c = logs.count { it.isPublished == true }
-                return Pair(clamp(c / den(n)), t("$c/$n published to feed", "$c/$n публ. в ленту"))
+                return Pair(clamp(c / den(n)), cap("published", c, n))
             }
             AchievementRuleKind.MIN_DIVES_WITH_VIDEO -> {
                 val n = rule.valueInt ?: 1
                 val c = logs.count { !it.videoUrls.isNullOrEmpty() }
-                return Pair(clamp(c / den(n)), t("$c/$n with video", "$c/$n с видео"))
+                return Pair(clamp(c / den(n)), cap("video", c, n))
             }
             AchievementRuleKind.MIN_DISTINCT_FISH -> {
                 val n = rule.valueInt ?: 1
@@ -91,61 +97,61 @@ object AchievementProgress {
                     }
                 }
                 val c = set.size
-                return Pair(clamp(c / den(n)), t("$c/$n different species (all logs)", "$c/$n уник. вид(ов)"))
+                return Pair(clamp(c / den(n)), cap("species", c, n))
             }
             AchievementRuleKind.MIN_FISH_IN_SINGLE_DIVE -> {
                 val n = rule.valueInt ?: 1
                 val best = logs.maxOfOrNull { it.fishSpecies?.size ?: 0 } ?: 0
-                return Pair(clamp(best / den(n)), t("max $best in one / need $n", "до $best в одной / нужно $n"))
+                return Pair(clamp(best / den(n)), cap("species_one", best, n))
             }
             AchievementRuleKind.ANY_VISIBILITY_AT_LEAST -> {
                 val v = rule.valueDouble ?: 0.0
                 val withV = logs.mapNotNull { it.visibility }
                 if (withV.isEmpty()) {
-                    return Pair(null, t("Log visibility (m) on a dive", "Добавьте видимость, м, в погр."))
+                    return Pair(null, cap("vis_missing"))
                 }
                 val best = withV.maxOrNull() ?: 0.0
                 if (best >= v) {
-                    return Pair(1.0, t("max ${best.toInt()}m vis.", "видим. до ${best.toInt()}м"))
+                    return Pair(1.0, cap("vis_ok", best.toInt()))
                 }
-                return Pair(clamp(best / v), t("max ${best.toInt()}m / need ${v.toInt()}m", "макс. ${best.toInt()}м / ≥${v.toInt()}м"))
+                return Pair(clamp(best / v), cap("depth_max", best.toInt(), v.toInt()))
             }
             AchievementRuleKind.ANY_WATER_TEMP_AT_MOST -> {
                 val tcel = rule.valueDouble ?: 0.0
                 val temps = logs.mapNotNull { it.waterTemperature }
                 if (temps.isEmpty()) {
-                    return Pair(null, t("Log water temperature (°C)", "Укажите темп. воды °C в логе"))
+                    return Pair(null, cap("temp_missing"))
                 }
-                val coldest = temps.minOrNull()!!
+                val coldest = temps.minOrNull() ?: return Pair(null, cap("temp_missing"))
                 if (coldest <= tcel) {
-                    return Pair(1.0, t("≤ ${coldest.toInt()}°C", "≤ ${coldest.toInt()}°C"))
+                    return Pair(1.0, cap("temp_cold_ok", coldest.toInt()))
                 }
-                return Pair(null, t("coldest ${coldest.toInt()}°C, need ≤${tcel.toInt()}°C", "сам. хол. ${coldest.toInt()}°C, нужно ≤${tcel.toInt()}°C"))
+                return Pair(null, cap("temp_cold_need", coldest.toInt(), tcel.toInt()))
             }
             AchievementRuleKind.ANY_WATER_TEMP_AT_LEAST -> {
                 val tcel = rule.valueDouble ?: 0.0
                 val temps = logs.mapNotNull { it.waterTemperature }
                 if (temps.isEmpty()) {
-                    return Pair(null, t("Log water temperature (°C)", "Укажите темп. воды °C"))
+                    return Pair(null, cap("temp_missing"))
                 }
                 val w = temps.maxOrNull() ?: 0.0
                 if (w >= tcel) {
-                    return Pair(1.0, t("≥ ${w.toInt()}°C", "≥ ${w.toInt()}°C"))
+                    return Pair(1.0, cap("temp_warm_ok", w.toInt()))
                 }
-                return Pair(clamp(w / tcel), t("warmest ${w.toInt()}°C / need ≥${tcel.toInt()}°C", "тёпл. ${w.toInt()}°C / ≥${tcel.toInt()}°C"))
+                return Pair(clamp(w / tcel), cap("temp_warm_need", w.toInt(), tcel.toInt()))
             }
             AchievementRuleKind.PROFILE_USERNAME_SET -> {
                 val ok = usernameSet(u)
-                return Pair(if (ok) 1.0 else 0.0, t(if (ok) "Username set" else "Set a unique @ handle in profile", if (ok) "Ник задан" else "Укажите @ в профиле"))
+                return Pair(if (ok) 1.0 else 0.0, if (ok) cap("username_ok") else cap("username_need"))
             }
             AchievementRuleKind.PROFILE_ONBOARDING_COMPLETE -> {
                 val done = (u?.diverProfile?.get("onboardingCompleted") as? Boolean) == true
-                return Pair(if (done) 1.0 else 0.0, t(if (done) "Onboarding done" else "Complete diver onboarding", if (done) "Онбординг" else "Заверши настройку профиля"))
+                return Pair(if (done) 1.0 else 0.0, if (done) cap("onboarding_ok") else cap("onboarding_need"))
             }
             AchievementRuleKind.PROFILE_BIO_MIN_CHARS -> {
                 val c = rule.valueInt ?: 1
                 val len = u?.bio?.trim().orEmpty().length
-                return Pair(clamp(len / den(c)), t("${min(len, c)}/$c characters in bio", "${min(len, c)}/$c симв. в «о себе»"))
+                return Pair(clamp(len / den(c)), cap("bio", min(len, c), c))
             }
             AchievementRuleKind.MAX_DIVES_IN_SINGLE_MONTH -> {
                 val need = rule.valueInt ?: 1
@@ -155,7 +161,7 @@ object AchievementProgress {
                     groups.getOrPut(k) { mutableListOf() }.add(log)
                 }
                 val m = groups.values.maxOfOrNull { it.size } ?: 0
-                return Pair(clamp(m.toDouble() / den(need)), t("best month: $m/$need dives", "лучш. месяц: $m/$need погр."))
+                return Pair(clamp(m.toDouble() / den(need)), cap("month", m, need))
             }
             AchievementRuleKind.DEEP_DIVE_COUNT -> {
                 val minD = rule.valueDouble ?: 0.0
@@ -163,7 +169,7 @@ object AchievementProgress {
                 val deep = logs.filter { it.maxDepth >= minD }
                 return Pair(
                     clamp(deep.size / den(count)),
-                    t("${deep.size}/$count dives at ≥${minD.toInt()}m", "${deep.size}/$count погр. ≥${minD.toInt()}м"),
+                    cap("deep_count", deep.size, count, minD.toInt()),
                 )
             }
             AchievementRuleKind.AVERAGE_MAX_DEPTH_WITH_MIN_DIVES -> {
@@ -171,45 +177,46 @@ object AchievementProgress {
                 val minLogCount = rule.valueInt ?: 1
                 val n = logs.size
                 if (n == 0) {
-                    return Pair(0.0, t("0/$minLogCount logs for average", "0/$minLogCount погр. для средн."))
+                    return Pair(0.0, cap("avg_none", minLogCount))
                 }
                 if (n < minLogCount) {
                     return Pair(
                         clamp(n / den(minLogCount)),
-                        t("$n/$minLogCount logs (then avg ≥ ${minAvg.toInt()}m)", "$n/$minLogCount погр. (потом ср. ≥ ${minAvg.toInt()}м)"),
+                        cap("avg_need_logs", n, minLogCount, minAvg.toInt()),
                     )
                 }
                 val sum = logs.sumOf { it.maxDepth }
                 val avg = sum / n
+                val avgLabel = "%.1f".format(avg)
                 if (avg >= minAvg) {
-                    return Pair(1.0, t("avg ${"%.1f".format(avg)}m (≥ ${minAvg.toInt()}m)", "средн. ${"%.1f".format(avg)}м"))
+                    return Pair(1.0, cap("avg_ok", avgLabel, minAvg.toInt()))
                 }
-                return Pair(clamp(avg / minAvg), t("avg ${"%.1f".format(avg)}m / need ≥ ${minAvg.toInt()}m", "ср. ${"%.1f".format(avg)}м / ≥ ${minAvg.toInt()}м"))
+                return Pair(clamp(avg / minAvg), cap("avg_need", avgLabel, minAvg.toInt()))
             }
             AchievementRuleKind.NIGHT_DIVE_HEURISTIC_COUNT -> {
                 val need = rule.valueInt ?: 1
                 val n = logs.count { isNightDiveHeuristic(it) }
                 return Pair(
                     clamp(n.toDouble() / den(need)),
-                    t("$n/$need “night” dives (time/notes)", "$n/$need «ночн.» (время/текст)"),
+                    cap("night", n, need),
                 )
             }
             AchievementRuleKind.NOTES_CONTAINS_WRECK -> {
                 val hit = logs.any { containsWreckHeuristic(it) }
                 if (hit) {
-                    return Pair(1.0, t("Keyword found in log", "Ключев. слов. в логе"))
+                    return Pair(1.0, cap("wreck_ok"))
                 }
-                return Pair(0.0, t("Add “wreck” / «врейк» in notes or title", "Добав. wreck/врейк в лог, услов. или имя м."))
+                return Pair(0.0, cap("wreck_need"))
             }
             AchievementRuleKind.MIN_DIVES_WITH_CURRENT -> {
                 val n = rule.valueInt ?: 1
                 val c = logs.count { !it.current.isNullOrBlank() }
-                return Pair(clamp(c / den(n)), t("$c/$n with current", "$c/$n с теч."))
+                return Pair(clamp(c / den(n)), cap("current", c, n))
             }
             AchievementRuleKind.MIN_DIVES_WITH_BUDDY -> {
                 val n = rule.valueInt ?: 1
                 val c = logs.count { !it.buddy.isNullOrBlank() }
-                return Pair(clamp(c / den(n)), t("$c/$n with buddy", "$c/$n с напарник."))
+                return Pair(clamp(c / den(n)), cap("buddy", c, n))
             }
             AchievementRuleKind.MIN_SAME_DIVE_SITE_VISITS -> {
                 val need = rule.valueInt ?: 1
@@ -223,19 +230,16 @@ object AchievementProgress {
                     if (c > m) m = c
                 }
                 if (m == 0 && logs.isNotEmpty()) {
-                    return Pair(0.0, t("0/… need same site id repeated", "0/… в одного сайта (id)"))
+                    return Pair(0.0, cap("same_site_none"))
                 }
-                return Pair(clamp(m / den(need)), t("$m/$need at the same site id", "$m/$need к тому же сайту"))
+                return Pair(clamp(m / den(need)), cap("same_site", m, need))
             }
             AchievementRuleKind.SHORT_DIVE_MAX_MIN -> {
                 val maxMin = rule.valueInt ?: 0
                 val ok = logs.any { it.duration in 1..maxMin }
                 return Pair(
                     if (ok) 1.0 else 0.0,
-                    t(
-                        if (ok) "You have a ≤ $maxMin min log" else "Add a log with bottom ≤ $maxMin min",
-                        if (ok) "Есть лог ≤ $maxMin мин" else "Созд. погр. с временем на дне ≤ $maxMin мин",
-                    ),
+                    if (ok) cap("short_ok", maxMin) else cap("short_need", maxMin),
                 )
             }
             AchievementRuleKind.WINTER_HEMISPHERE_DIVE -> {
@@ -245,10 +249,7 @@ object AchievementProgress {
                 }
                 return Pair(
                     if (ok) 1.0 else 0.0,
-                    t(
-                        if (ok) "Dive in Dec / Jan / Feb" else "Log a dive in Dec, Jan, or Feb",
-                        if (ok) "Дек / янв / фев" else "Сдел. погр. в дек, янв или февр.",
-                    ),
+                    if (ok) cap("winter_ok") else cap("winter_need"),
                 )
             }
             AchievementRuleKind.MIN_PHOTOS_IN_SINGLE_DIVE -> {
@@ -256,7 +257,7 @@ object AchievementProgress {
                 val best = logs.maxOfOrNull { it.photoUrls?.size ?: 0 } ?: 0
                 return Pair(
                     clamp(best / den(n)),
-                    t("max $best in one / need $n photos", "макс. $best в одн. / нужно $n фото"),
+                    cap("photos_one", best, n),
                 )
             }
             AchievementRuleKind.NOTES_MAX_LEN_IN_ONE_DIVE -> {
@@ -264,7 +265,7 @@ object AchievementProgress {
                 val best = logs.maxOfOrNull { (it.notes?.length) ?: 0 } ?: 0
                 return Pair(
                     clamp(best / den(n)),
-                    t("longest notes: ${min(best, n)}/$n chars", "сам. дл. notes: ${min(best, n)}/$n с."),
+                    cap("notes_len", min(best, n), n),
                 )
             }
             AchievementRuleKind.YEAR_WITH_MIN_DIVE_COUNT -> {
@@ -277,40 +278,55 @@ object AchievementProgress {
                 val m = by.values.maxOfOrNull { it.size } ?: 0
                 return Pair(
                     clamp(m.toDouble() / need.toDouble().coerceAtLeast(1.0)),
-                    t("best year: $m/$need logs", "лучш. год: $m/$need погр."),
+                    cap("year", m, need),
                 )
             }
             AchievementRuleKind.MIN_FRIENDS -> {
+                if (!context.friendsCountReliable) {
+                    return Pair(
+                        null,
+                        cap("friends_unavailable"),
+                    )
+                }
                 val n = rule.valueInt ?: 1
                 val c = context.friendsCount
                 return Pair(
                     clamp(c / den(n)),
-                    t("$c/$n in-app friends", "$c/$n друга(ей) в приложен."),
+                    cap("friends", c, n),
                 )
             }
             AchievementRuleKind.HAS_ANY_DIVE_WITH_NOTES -> {
                 val hit = logs.any { !it.notes.isNullOrBlank() }
                 return Pair(
                     if (hit) 1.0 else 0.0,
-                    t(if (hit) "You have notes in a log" else "Write a note in any dive", if (hit) "Заметка в погр. есть" else "Впиш. заметку в люб. погр."),
+                    if (hit) cap("notes_ok") else cap("notes_need"),
                 )
             }
             AchievementRuleKind.ALL_DIVES_SHALLOW_MAX_DEPTH -> {
                 val maxD = rule.valueDouble ?: 12.0
                 val deep = logs.filter { it.maxDepth > maxD }
                 if (deep.isNotEmpty()) {
-                    return Pair(0.0, t("Some logs exceed ${maxD.toInt()}m (need all ≤ ${maxD.toInt()}m for 10+)", "Есть погр. > ${maxD.toInt()}м (нужны все ≤ ${maxD.toInt()}м)"))
+                    return Pair(0.0, cap("shallow_over", maxD.toInt()))
                 }
                 if (logs.isEmpty()) {
-                    return Pair(0.0, t("0/10… need 10+ shallow logs (≤ ${maxD.toInt()}m each)", "0/10, нуж. 10+ погр. (каж. ≤ ${maxD.toInt()}м)"))
+                    return Pair(0.0, cap("shallow_empty", maxD.toInt()))
                 }
                 if (logs.size < 10) {
                     return Pair(
                         clamp(logs.size / 10.0),
-                        t("${logs.size}/10 shallow (≤ ${maxD.toInt()}m) logs", "${logs.size}/10 мелк. (каж. ≤ ${maxD.toInt()}м)"),
+                        cap("shallow_count", logs.size, maxD.toInt()),
                     )
                 }
-                return Pair(1.0, t("10+ shallow, all ≤ ${maxD.toInt()}m", "10+ погр., все ≤ ${maxD.toInt()}м"))
+                return Pair(1.0, cap("shallow_ok", maxD.toInt()))
+            }
+            AchievementRuleKind.MIN_UNIQUE_COUNTRIES -> {
+                val n = rule.valueInt ?: 1
+                val ids = logs.mapNotNull { it.country?.trim()?.lowercase() }.filter { it.isNotEmpty() }.toSet()
+                val c = ids.size
+                if (c == 0 && logs.isNotEmpty()) {
+                    return Pair(0.0, cap("country_missing", n))
+                }
+                return Pair(clamp(c / den(n)), cap("countries", c, n))
             }
         }
     }

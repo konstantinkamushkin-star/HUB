@@ -9,14 +9,29 @@ import SwiftUI
 import Charts
 
 struct InventoryDashboardView: View {
-    @StateObject private var viewModel = InventoryViewModel()
+    @EnvironmentObject private var viewModel: InventoryViewModel
+    var onOpenList: () -> Void = {}
+    var onOpenMaintenance: () -> Void = {}
+    var onOpenReports: () -> Void = {}
     @StateObject private var localizationService = LocalizationService.shared
+    @State private var showAddItem = false
     @State private var selectedLocationId: String?
     @State private var showWarnings = true
     
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                if viewModel.remoteStale {
+                    Text(
+                        localizationService.localizedString("staleBanner", table: "inventory")
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
                 // Header with location selector
                 headerSection
                 
@@ -34,6 +49,8 @@ struct InventoryDashboardView: View {
                 
                 // Quick Actions
                 quickActionsSection
+                    .disabled(viewModel.remoteStale)
+                    .opacity(viewModel.remoteStale ? 0.45 : 1)
                 
                 // Charts Section
                 chartsSection
@@ -47,13 +64,16 @@ struct InventoryDashboardView: View {
         .task {
             await viewModel.loadAllData()
         }
+        .sheet(isPresented: $showAddItem) {
+            AddEditItemView(item: nil, viewModel: viewModel)
+        }
         .alert("ui_logbook_error".localized, isPresented: .constant(viewModel.error != nil)) {
             Button("ok".localized) {
                 viewModel.error = nil
             }
         } message: {
             if let error = viewModel.error {
-                Text(error.localizedDescription)
+                Text(NetworkError.userFacingMessage(error))
             }
         }
     }
@@ -74,7 +94,7 @@ struct InventoryDashboardView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .onChange(of: selectedLocationId) { oldValue, newValue in
+                .onValueChange(of: selectedLocationId) { newValue in
                     viewModel.selectedLocationId = newValue
                 }
             }
@@ -82,6 +102,21 @@ struct InventoryDashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     
+    private func invDash(_ key: String) -> String {
+        localizationService.localizedString(key, table: "inventory")
+    }
+
+    private func openList(
+        status: GearItem.GearStatus? = nil,
+        condition: GearItem.GearCondition? = nil,
+        overdue: Bool = false
+    ) {
+        viewModel.selectedStatus = status
+        viewModel.selectedCondition = condition
+        viewModel.filterInspectionOverdue = overdue
+        onOpenList()
+    }
+
     // MARK: - KPI Section
     private func kpiSection(kpis: InventoryKPIs) -> some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -94,63 +129,51 @@ struct InventoryDashboardView: View {
                 GridItem(.flexible())
             ], spacing: 16) {
                 KPICard(
-                    title: "Total Items",
+                    title: invDash("kpiTotalItems"),
                     value: "\(kpis.totalItems)",
-                    subtitle: "\(kpis.uniqueSKUs) unique SKUs",
+                    subtitle: String(format: invDash("kpiUniqueSkus"), kpis.uniqueSKUs),
                     color: .blue,
-                    action: {
-                        // Navigate to filtered list
-                    }
+                    action: { openList() }
                 )
                 
                 KPICard(
-                    title: "Available Now",
+                    title: invDash("kpiAvailableNow"),
                     value: "\(kpis.availableNow)",
-                    subtitle: "Ready to issue",
+                    subtitle: invDash("kpiReadyToIssue"),
                     color: .green,
-                    action: {
-                        viewModel.selectedStatus = .available
-                    }
+                    action: { openList(status: .available) }
                 )
                 
                 KPICard(
-                    title: "In Maintenance",
+                    title: invDash("kpiInMaintenance"),
                     value: "\(kpis.inMaintenance)",
-                    subtitle: "Being serviced",
+                    subtitle: invDash("kpiBeingServiced"),
                     color: .orange,
-                    action: {
-                        viewModel.selectedStatus = .maintenance
-                    }
+                    action: { openList(status: .maintenance) }
                 )
                 
                 KPICard(
-                    title: "Issued Now",
+                    title: invDash("kpiIssuedNow"),
                     value: "\(kpis.issuedNow)",
-                    subtitle: "With clients",
+                    subtitle: invDash("kpiWithClients"),
                     color: .purple,
-                    action: {
-                        viewModel.selectedStatus = .issued
-                    }
+                    action: { openList(status: .issued) }
                 )
                 
                 KPICard(
-                    title: "Inspection Overdue",
+                    title: invDash("kpiInspectionOverdue"),
                     value: "\(kpis.inspectionOverdue)",
-                    subtitle: "Requires attention",
+                    subtitle: invDash("kpiRequiresAttention"),
                     color: .red,
-                    action: {
-                        // Filter by overdue
-                    }
+                    action: { openList(overdue: true) }
                 )
                 
                 KPICard(
-                    title: "Needs Service",
+                    title: invDash("kpiNeedsService"),
                     value: "\(kpis.needsService)",
-                    subtitle: "Service required",
+                    subtitle: invDash("kpiServiceRequired"),
                     color: .red,
-                    action: {
-                        viewModel.selectedCondition = .needsService
-                    }
+                    action: { openList(condition: .needsService) }
                 )
             }
         }
@@ -197,7 +220,7 @@ struct InventoryDashboardView: View {
                 }
                 
                 if viewModel.warnings.count > 5 {
-                    NavigationLink("View All Warnings") {
+                    NavigationLink(invDash("kpiViewAllWarnings")) {
                         WarningsListView(warnings: viewModel.warnings)
                     }
                     .font(.subheadline)
@@ -223,35 +246,35 @@ struct InventoryDashboardView: View {
                 GridItem(.flexible())
             ], spacing: 16) {
                 InventoryQuickActionButton(
-                    title: "Scan QR Code",
-                    icon: "qrcode.viewfinder",
-                    color: .blue
-                ) {
-                    // Open QR scanner
-                }
-                
-                InventoryQuickActionButton(
-                    title: "Create Item",
+                    title: invDash("addItem"),
                     icon: "plus.circle.fill",
                     color: .green
                 ) {
-                    // Navigate to create item
+                    showAddItem = true
                 }
-                
+
                 InventoryQuickActionButton(
-                    title: "Start Audit",
-                    icon: "checklist",
+                    title: "ui_inventory_inventory".localized,
+                    icon: "tray.fill",
+                    color: .blue
+                ) {
+                    onOpenList()
+                }
+
+                InventoryQuickActionButton(
+                    title: "ui_inventory_maintenance".localized,
+                    icon: "wrench.and.screwdriver.fill",
                     color: .orange
                 ) {
-                    // Start inventory audit
+                    onOpenMaintenance()
                 }
-                
+
                 InventoryQuickActionButton(
-                    title: "New Inspection",
-                    icon: "checkmark.shield.fill",
+                    title: "ui_inventory_reports".localized,
+                    icon: "doc.text.fill",
                     color: .purple
                 ) {
-                    // Start new inspection
+                    onOpenReports()
                 }
             }
         }
@@ -448,4 +471,5 @@ struct WarningsListView: View {
     NavigationView {
         InventoryDashboardView()
     }
+    .environmentObject(InventoryViewModel())
 }

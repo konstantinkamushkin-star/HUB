@@ -8,12 +8,12 @@ import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,30 +22,40 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
+import androidx.compose.material3.OutlinedTextField
+import com.divehub.app.ui.components.IosBorderedButton
+import com.divehub.app.ui.components.IosProminentButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,32 +63,49 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.runtime.collectAsState
-import androidx.core.content.FileProvider
-import com.divehub.app.data.diveeditor.DiveEditorPhotoRepository
-import com.divehub.app.services.PhotoEnhancementProcessor
-import com.divehub.app.services.VideoEnhancementProcessor
-import com.divehub.app.ui.components.VideoProcessProgressUi
-import com.divehub.app.ui.components.VideoUnderwaterProgressBanner
-import com.divehub.app.services.PhotoEnhancementJob
-import com.divehub.app.services.PhotoEnhancementQueue
-import com.divehub.app.ui.theme.IosDesign
-import com.divehub.app.ui.theme.iosChromePageBackground
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.divehub.app.R
-import com.divehub.app.diveHubApp
+import com.divehub.app.data.FeedRepository
 import com.divehub.app.data.LogbookRepository
+import com.divehub.app.data.diveeditor.DiveEditorPhotoRepository
+import android.os.Handler
+import android.os.Looper
+import com.divehub.app.DiveHubApp
+import com.divehub.app.diveHubApp
+import com.divehub.app.services.PhotoEnhancementJob
+import com.divehub.app.services.PhotoEnhancementProcessor
+import com.divehub.app.services.PhotoEnhancementQueue
+import com.divehub.app.services.ProcessingGallerySync
+import com.divehub.app.services.ProcessingLocalNotifications
+import com.divehub.app.services.VideoEnhancementProcessor
+import com.divehub.app.ui.components.VideoProcessProgressUi
+import com.divehub.app.ui.components.VideoUnderwaterProgressBanner
+import com.divehub.app.ui.feed.FeedVideoPlayer
+import com.divehub.app.ui.localization.localizedString
+import com.divehub.app.ui.main.diveHubIosScrollTabBarBottomInset
+import com.divehub.app.ui.util.fileProviderImageUri
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosGroupedCardColor
+import com.divehub.app.util.AppMarketing
 import com.divehub.app.util.absoluteMediaUrl
+import com.divehub.app.util.userFacingErrorMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +113,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.URL
+import com.divehub.app.ui.theme.exploreChromeColors
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
 
 @Composable
 fun DiveEditorRoute() {
@@ -93,149 +123,247 @@ fun DiveEditorRoute() {
     val graph = context.diveHubApp().graph
     val scope = rememberCoroutineScope()
     val enhancementJobs by graph.photoEnhancementJobStore.jobs.collectAsState(initial = emptyList())
-    val recentUris by graph.diveEditorRecentStore.recentUris.collectAsState(initial = emptyList())
+    val recentEntries by graph.diveEditorRecentStore.recentEntries.collectAsState(initial = emptyList())
+    val pendingCloudCount = recentEntries.count { it.needsSync || it.remoteId.isNullOrBlank() }
     val activeJobCount = enhancementJobs.count {
         it.state == PhotoEnhancementJob.State.PENDING || it.state == PhotoEnhancementJob.State.RUNNING
     }
-    var compareMode by remember { mutableIntStateOf(0) } // 0 after, 1 before, 2 split
-    var selectedImage by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(Unit) {
+        ProcessingGallerySync(graph).syncPending()
+    }
     var showAppGallery by remember { mutableStateOf(false) }
     var fullEditorJobId by remember { mutableStateOf<String?>(null) }
     var fullEditorSourceUri by remember { mutableStateOf<Uri?>(null) }
-    var brightness by remember { mutableFloatStateOf(0f) }
-    var contrast by remember { mutableFloatStateOf(1f) }
-    var saturation by remember { mutableFloatStateOf(1f) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val title = stringResource(R.string.dive_editor_title)
-    val compareAfter = stringResource(R.string.dive_editor_compare_after)
-    val compareBefore = stringResource(R.string.dive_editor_compare_before)
-    val compareSplit = stringResource(R.string.dive_editor_compare_split)
-    val pickPhotoPrompt = stringResource(R.string.dive_editor_pick_photo_prompt)
-    val openGallery = stringResource(R.string.dive_editor_open_gallery)
-    val processingEngine = stringResource(R.string.dive_editor_processing_engine)
-    val brightnessLabel = stringResource(R.string.dive_editor_brightness)
-    val contrastLabel = stringResource(R.string.dive_editor_contrast)
-    val saturationLabel = stringResource(R.string.dive_editor_saturation)
-    val resetLabel = stringResource(R.string.dive_editor_reset)
-    val saveLabel = stringResource(R.string.dive_editor_save)
-    val selectPhotoFirst = stringResource(R.string.dive_editor_select_photo_first)
-    val openGalleryContentDescription = stringResource(R.string.dive_editor_open_gallery)
-    val openImageError = stringResource(R.string.dive_editor_error_open_image)
-    val decodeImageError = stringResource(R.string.dive_editor_error_decode_image)
-    val createFileError = stringResource(R.string.dive_editor_error_create_file)
-    val writeFileError = stringResource(R.string.dive_editor_error_write_file)
-    val savedToGallery = stringResource(R.string.dive_editor_saved_to_gallery)
-    val videoTeaserTitle = stringResource(R.string.dive_editor_video_coming_soon_title)
-    val backgroundEnqueuedMsg = stringResource(R.string.dive_editor_background_enqueue)
-    val cloudEnhanceLabel = stringResource(R.string.dive_editor_cloud_enhance)
-    val cloudProcessingMsg = stringResource(R.string.dive_editor_cloud_processing)
-    val cloudDoneMsg = stringResource(R.string.dive_editor_cloud_done)
-    val videoTeaserBody = stringResource(R.string.dive_editor_video_coming_soon_body)
-
-    var cloudProcessing by remember { mutableStateOf(false) }
-    var selectedVideo by remember { mutableStateOf<Uri?>(null) }
+    var recentPreviewUri by remember { mutableStateOf<Uri?>(null) }
+    var isLoadingPick by remember { mutableStateOf(false) }
+    var isLoadingVideoPick by remember { mutableStateOf(false) }
     var videoProcessing by remember { mutableStateOf(false) }
     var videoProgress by remember { mutableFloatStateOf(0f) }
     var videoEtaSec by remember { mutableIntStateOf(0) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var isRetryingCloudSync by remember { mutableStateOf(false) }
+
+    val divePrimary = MaterialTheme.colorScheme.primary
+    val pageBg = iosChromePageBackground()
+    val cardBg = iosGroupedCardColor()
+    val secondaryLabel = iosSecondaryMutedTextColor()
+    val tabBarInset = diveHubIosScrollTabBarBottomInset()
+
+    fun openPhotoEditor(uri: Uri) {
+        // Suspend enqueue — never runBlocking DataStore on the UI thread.
+        scope.launch {
+            val id = PhotoEnhancementQueue.enqueue(context, uri, graph.photoEnhancementJobStore)
+            fullEditorJobId = id
+            fullEditorSourceUri = uri
+        }
+    }
+
+    fun startVideoEnhance(uri: Uri) {
+        val app = context.applicationContext as DiveHubApp
+        val mainHandler = Handler(Looper.getMainLooper())
+        app.applicationWorkScope.launch {
+            mainHandler.post {
+                isLoadingVideoPick = false
+                videoProcessing = true
+                videoProgress = 0.05f
+                videoEtaSec = 120
+                status = null
+            }
+            runCatching {
+                runCloudVideoEnhance(context, graph, uri) { p, eta ->
+                    mainHandler.post {
+                        videoProgress = p
+                        videoEtaSec = eta
+                    }
+                }
+            }.onSuccess { (outUri, source) ->
+                val entry = graph.diveEditorRecentStore.prepend(
+                    uri = outUri.toString(),
+                    kind = "video",
+                    source = source,
+                )
+                ProcessingGallerySync(graph).sync(entry)
+                ProcessingLocalNotifications.notifyVideoReady(context.applicationContext)
+                mainHandler.post { recentPreviewUri = outUri }
+            }.onFailure { e ->
+                ProcessingLocalNotifications.notifyVideoFailed(context.applicationContext)
+                mainHandler.post {
+                    status = context.userFacingErrorMessage(e)
+                }
+            }
+            mainHandler.post { videoProcessing = false }
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        selectedImage = uri
+        if (uri == null) {
+            isLoadingPick = false
+            return@rememberLauncherForActivityResult
+        }
+        isLoadingPick = false
+        openPhotoEditor(uri)
     }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        selectedVideo = uri
+        if (uri == null) {
+            isLoadingVideoPick = false
+            return@rememberLauncherForActivityResult
+        }
+        startVideoEnhance(uri)
     }
 
-    val matrix = remember(brightness, contrast, saturation) {
-        val b = brightness * 255f
-        val c = contrast * saturation
-        val t = (1f - c) * 128f
-        ColorMatrix(
-            floatArrayOf(
-                c, 0f, 0f, 0f, t + b,
-                0f, c, 0f, 0f, t + b,
-                0f, 0f, c, 0f, t + b,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        )
-    }
-
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = IosDesign.ScreenPadding, vertical = IosDesign.SectionSpacing)
-            .background(iosChromePageBackground()),
+            .background(pageBg),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineSmall)
-        if (activeJobCount > 0) {
-            Spacer(Modifier.height(8.dp))
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        enhancementJobs.firstOrNull {
-                            it.state == PhotoEnhancementJob.State.PENDING ||
-                                it.state == PhotoEnhancementJob.State.RUNNING ||
-                                it.state == PhotoEnhancementJob.State.COMPLETED
-                        }?.let { job ->
-                            fullEditorJobId = job.id
-                            fullEditorSourceUri = Uri.parse(job.sourceUri)
-                        }
-                    },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
-            ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = IosDesign.ScreenPadding)
+                .padding(top = IosDesign.LargeTitleTopPadding, bottom = tabBarInset + 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    stringResource(R.string.dive_editor_active_jobs, activeJobCount),
-                    modifier = Modifier.padding(12.dp),
+                    text = stringResource(R.string.dive_editor_headline),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = iosLabelPrimaryColor(),
+                )
+                Text(
+                    text = stringResource(R.string.dive_editor_simple_hero_hint),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = secondaryLabel,
                 )
             }
-        }
-        if (recentUris.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.dive_editor_recent_title), style = MaterialTheme.typography.titleSmall)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                recentUris.take(8).forEach { uriStr ->
-                    AsyncImage(
-                        model = Uri.parse(uriStr),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .height(72.dp)
-                            .width(72.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedImage = Uri.parse(uriStr) },
+
+            if (activeJobCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(divePrimary.copy(alpha = 0.1f))
+                        .clickable {
+                            enhancementJobs.firstOrNull {
+                                it.state == PhotoEnhancementJob.State.PENDING ||
+                                    it.state == PhotoEnhancementJob.State.RUNNING ||
+                                    it.state == PhotoEnhancementJob.State.COMPLETED
+                            }?.let { job ->
+                                fullEditorJobId = job.id
+                                fullEditorSourceUri = Uri.parse(job.sourceUri)
+                            }
+                        }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = divePrimary,
+                    )
+                    Text(
+                        text = stringResource(R.string.dive_editor_active_banner),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = iosLabelPrimaryColor(),
                     )
                 }
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = IosDesign.CardCorner,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Default.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text(videoTeaserTitle, style = MaterialTheme.typography.titleSmall)
+
+            if (pendingCloudCount > 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFFFF3E0))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.dive_editor_cloud_sync_pending),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = iosLabelPrimaryColor(),
+                    )
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                isRetryingCloudSync = true
+                                ProcessingGallerySync(graph).syncPending()
+                                isRetryingCloudSync = false
+                            }
+                        },
+                        enabled = !isRetryingCloudSync,
+                    ) {
+                        if (isRetryingCloudSync) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(stringResource(R.string.dive_editor_cloud_sync_retry))
+                    }
                 }
-                Text(
-                    videoTeaserBody,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                DiveEditorHubPrimaryButton(
+                    text = stringResource(R.string.dive_editor_choose_photo),
+                    icon = Icons.Default.PhotoLibrary,
+                    enabled = !isLoadingPick && !videoProcessing,
+                    onClick = {
+                        isLoadingPick = true
+                        picker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
                 )
-                if (videoProcessing) {
+                DiveEditorHubSecondaryButton(
+                    text = stringResource(R.string.dive_editor_choose_video),
+                    icon = Icons.Default.Videocam,
+                    enabled = !isLoadingVideoPick && !videoProcessing,
+                    corner = 14.dp,
+                    verticalPadding = 16.dp,
+                    onClick = {
+                        isLoadingVideoPick = true
+                        videoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                        )
+                    },
+                )
+                DiveEditorHubSecondaryButton(
+                    text = stringResource(R.string.dive_editor_open_app_gallery),
+                    icon = Icons.Default.GridView,
+                    enabled = !videoProcessing,
+                    corner = 12.dp,
+                    verticalPadding = 12.dp,
+                    compact = true,
+                    onClick = { showAppGallery = true },
+                )
+            }
+
+            if (videoProcessing) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardBg)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.dive_editor_video_coming_soon_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     VideoUnderwaterProgressBanner(
                         progress = VideoProcessProgressUi(
                             fraction01 = videoProgress,
@@ -243,264 +371,91 @@ fun DiveEditorRoute() {
                         ),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            videoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                            )
-                        },
-                        enabled = !videoProcessing,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.dive_editor_open_video))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val uri = selectedVideo ?: return@OutlinedButton
-                            scope.launch {
-                                videoProcessing = true
-                                videoProgress = 0.05f
-                                videoEtaSec = 120
-                                status = cloudProcessingMsg
-                                runCatching {
-                                    runCloudVideoEnhance(context, graph, uri) { p, eta ->
-                                        videoProgress = p
-                                        videoEtaSec = eta
-                                    }
-                                }.onSuccess { outUri ->
-                                    selectedVideo = outUri
-                                    status = cloudDoneMsg
-                                }.onFailure { e ->
-                                    status = e.message ?: openImageError
-                                }
-                                videoProcessing = false
-                            }
-                        },
-                        enabled = selectedVideo != null && !videoProcessing,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(cloudEnhanceLabel)
-                    }
-                }
-                if (selectedVideo != null) {
+            }
+
+            status?.takeIf { it.isNotBlank() }?.let { msg ->
+                Text(msg, color = IosDesign.destructiveRed, style = MaterialTheme.typography.bodySmall)
+            }
+
+            DiveEditorSampleBlock()
+
+            if (recentEntries.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        stringResource(R.string.dive_editor_video_selected),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        stringResource(R.string.dive_editor_recent_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = iosLabelPrimaryColor(),
                     )
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SegmentedButton(
-                selected = compareMode == 0,
-                onClick = { compareMode = 0 },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-            ) { Text(compareAfter) }
-            SegmentedButton(
-                selected = compareMode == 1,
-                onClick = { compareMode = 1 },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-            ) { Text(compareBefore) }
-            SegmentedButton(
-                selected = compareMode == 2,
-                onClick = { compareMode = 2 },
-                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-            ) { Text(compareSplit) }
-        }
-        Spacer(Modifier.height(10.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            shape = IosDesign.BubbleCorner,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
-        ) {
-            if (selectedImage == null) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(pickPhotoPrompt)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            picker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = openGalleryContentDescription)
-                        Spacer(Modifier.width(8.dp))
-                        Text(openGallery)
-                    }
-                }
-            } else if (compareMode == 2) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(16.dp)),
-                ) {
-                    AsyncImage(
-                        model = selectedImage,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.weight(1f).fillMaxSize(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)),
-                    )
-                    AsyncImage(
-                        model = selectedImage,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        colorFilter = ColorFilter.colorMatrix(matrix),
-                        modifier = Modifier.weight(1f).fillMaxSize(),
-                    )
-                }
-            } else {
-                AsyncImage(
-                    model = selectedImage,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = if (compareMode == 1) null else ColorFilter.colorMatrix(matrix),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(16.dp)),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-        TextButton(onClick = { showAppGallery = true }, modifier = Modifier.align(Alignment.End)) {
-            Text(stringResource(R.string.dive_editor_open_app_gallery))
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = IosDesign.CardCorner,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
-        ) {
-            Column(Modifier.padding(12.dp)) {
-                Text(processingEngine)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            val uri = selectedImage ?: return@OutlinedButton
-                            scope.launch {
-                                cloudProcessing = true
-                                status = cloudProcessingMsg
-                                runCatching {
-                                    runCloudEnhance(context, graph, uri)
-                                }.onSuccess { resultUri ->
-                                    selectedImage = resultUri
-                                    brightness = 0f
-                                    contrast = 1f
-                                    saturation = 1f
-                                    status = cloudDoneMsg
-                                }.onFailure { e ->
-                                    status = e.message ?: openImageError
-                                }
-                                cloudProcessing = false
-                            }
-                        },
-                        enabled = selectedImage != null && !cloudProcessing,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(cloudEnhanceLabel) }
-                    OutlinedButton(
-                        onClick = {
-                            brightness = 0.06f
-                            contrast = 1.15f
-                            saturation = 1.1f
-                        },
-                        enabled = !cloudProcessing,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Auto") }
-                    OutlinedButton(
-                        onClick = {
-                            brightness = 0.1f
-                            contrast = 1.25f
-                            saturation = 1.3f
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("SeaThru") }
-                    OutlinedButton(
-                        onClick = {
-                            brightness = 0.03f
-                            contrast = 1.08f
-                            saturation = 1.05f
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Cursor") }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("$brightnessLabel ${(brightness * 100).toInt()}%")
-                Slider(value = brightness, onValueChange = { brightness = it }, valueRange = -1f..1f)
-                Text("$contrastLabel ${(contrast * 100).toInt()}%")
-                Slider(value = contrast, onValueChange = { contrast = it }, valueRange = 0.5f..1.8f)
-                Text("$saturationLabel ${(saturation * 100).toInt()}%")
-                Slider(value = saturation, onValueChange = { saturation = it }, valueRange = 0f..2f)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            selectedImage?.let { uri ->
-                                val id = PhotoEnhancementQueue.enqueue(context, uri, graph.photoEnhancementJobStore)
-                                fullEditorJobId = id
-                                fullEditorSourceUri = uri
-                                status = backgroundEnqueuedMsg
-                            }
-                        },
-                        enabled = selectedImage != null && !cloudProcessing,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.dive_editor_background_enqueue)) }
-                    OutlinedButton(
-                        onClick = {
-                            brightness = 0f
-                            contrast = 1f
-                            saturation = 1f
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text(resetLabel) }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                status = run {
-                                    val uri = selectedImage
-                                    if (uri == null) selectPhotoFirst else {
-                                        val msg = saveEditedImage(
-                                            context = context,
-                                            source = uri,
-                                            matrix = matrix,
-                                            openImageError = openImageError,
-                                            decodeImageError = decodeImageError,
-                                            createFileError = createFileError,
-                                            writeFileError = writeFileError,
-                                            savedToGallery = savedToGallery,
+                    // Adaptive-ish grid: wrap in rows of ~3–4
+                    val chunked = recentEntries.chunked(3)
+                    chunked.forEach { row ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            row.forEach { entry ->
+                                val uri = Uri.parse(entry.uri)
+                                val isVideo = entry.kind == "video" || isVideoUri(context, uri)
+                                val pending = entry.needsSync || entry.remoteId.isNullOrBlank()
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(96.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(cardBg)
+                                        .clickable { recentPreviewUri = uri },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isVideo) {
+                                        Icon(
+                                            Icons.Default.Videocam,
+                                            contentDescription = null,
+                                            tint = secondaryLabel,
                                         )
-                                        graph.diveEditorRecentStore.prepend(uri.toString())
-                                        msg
+                                    } else {
+                                        AsyncImage(
+                                            model = uri,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    if (pending) {
+                                        Text(
+                                            text = stringResource(R.string.dive_editor_pending_badge),
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .background(
+                                                    Color(0xFFF57C00),
+                                                    RoundedCornerShape(6.dp),
+                                                )
+                                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        )
                                     }
                                 }
                             }
-                        },
-                        enabled = selectedImage != null && !cloudProcessing,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(saveLabel) }
+                            repeat(3 - row.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
-                if (!status.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(status ?: "")
-                }
+            }
+        }
+
+        if (isLoadingPick || isLoadingVideoPick) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = divePrimary)
             }
         }
     }
@@ -509,24 +464,178 @@ fun DiveEditorRoute() {
         DiveEditorAppGallerySheet(
             graph = graph,
             onPick = { uri ->
-                selectedImage = uri
                 showAppGallery = false
+                openPhotoEditor(uri)
             },
             onDismiss = { showAppGallery = false },
+        )
+    }
+
+    recentPreviewUri?.let { uri ->
+        DiveEditorRecentPreviewDialog(
+            context = context,
+            graph = graph,
+            uri = uri,
+            onDismiss = { recentPreviewUri = null },
+            onEditPhoto = {
+                recentPreviewUri = null
+                openPhotoEditor(uri)
+            },
         )
     }
 
     val editorJobId = fullEditorJobId
     val editorSource = fullEditorSourceUri
     if (editorJobId != null && editorSource != null) {
-        DiveEditorFullScreen(
-            graph = graph,
-            jobId = editorJobId,
-            sourceUri = editorSource,
-            onDismiss = {
+        // Dialog draws above the tab bar (in-tab composable overlay does not).
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {
                 fullEditorJobId = null
                 fullEditorSourceUri = null
             },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            DiveEditorFullScreen(
+                graph = graph,
+                jobId = editorJobId,
+                sourceUri = editorSource,
+                onDismiss = {
+                    fullEditorJobId = null
+                    fullEditorSourceUri = null
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiveEditorHubPrimaryButton(
+    text: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val divePrimary = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (enabled) divePrimary else divePrimary.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 16.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun DiveEditorHubSecondaryButton(
+    text: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    corner: Dp,
+    verticalPadding: Dp,
+    onClick: () -> Unit,
+    compact: Boolean = false,
+) {
+    val cardBg = iosGroupedCardColor()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(corner))
+            .background(cardBg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = verticalPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = iosLabelPrimaryColor())
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            color = iosLabelPrimaryColor(),
+            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun DiveEditorSampleBlock() {
+    val cardBg = iosGroupedCardColor()
+    val secondaryFill = exploreChromeColors().listBackground
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(R.string.dive_editor_sample_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = iosLabelPrimaryColor(),
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            DiveEditorSampleCard(
+                title = stringResource(R.string.dive_editor_sample_before),
+                icon = Icons.Default.Photo,
+                modifier = Modifier.weight(1f),
+                fill = secondaryFill,
+            )
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = null,
+                tint = iosSecondaryMutedTextColor(),
+            )
+            DiveEditorSampleCard(
+                title = stringResource(R.string.dive_editor_sample_after),
+                icon = Icons.Default.AutoFixHigh,
+                modifier = Modifier.weight(1f),
+                fill = secondaryFill,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiveEditorSampleCard(
+    title: String,
+    icon: ImageVector,
+    fill: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(fill)
+            .padding(vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            color = iosSecondaryMutedTextColor(),
         )
     }
 }
@@ -536,27 +645,23 @@ private suspend fun runCloudVideoEnhance(
     graph: com.divehub.app.AppGraph,
     source: Uri,
     onProgress: (Float, Int) -> Unit,
-): Uri = withContext(Dispatchers.IO) {
-    val input = context.contentResolver.openInputStream(source) ?: error("cannot open video")
-    val bytes = input.use { it.readBytes() }
-    onProgress(0.15f, 90)
+): Pair<Uri, String> = withContext(Dispatchers.IO) {
+    val outDir = File(context.cacheDir, "dive_editor_video").apply { mkdirs() }
+    val outFile = File(outDir, "enhanced_${System.currentTimeMillis()}.mp4")
+    onProgress(0.05f, 90)
     val repo = DiveEditorPhotoRepository(
         okHttpClient = graph.httpClient,
         tokenStore = graph.tokenStore,
         gson = graph.gson,
     )
-    onProgress(0.35f, 75)
-    val enhanced = VideoEnhancementProcessor.process(bytes, repo)
-    onProgress(0.9f, 5)
-    val outDir = File(context.cacheDir, "dive_editor_video").apply { mkdirs() }
-    val outFile = File(outDir, "enhanced_${System.currentTimeMillis()}.mp4")
-    FileOutputStream(outFile).use { fos -> fos.write(enhanced) }
+    val processingSource = VideoEnhancementProcessor.process(context, source, outFile, repo, onProgress)
     onProgress(1f, 0)
-    FileProvider.getUriForFile(
+    val uri = FileProvider.getUriForFile(
         context,
         "${context.packageName}.fileprovider",
         outFile,
     )
+    uri to processingSource
 }
 
 private suspend fun runCloudEnhance(
@@ -575,7 +680,7 @@ private suspend fun runCloudEnhance(
         tokenStore = graph.tokenStore,
         gson = graph.gson,
     )
-    val enhanced = PhotoEnhancementProcessor.process(jpeg, repo)
+    val enhanced = PhotoEnhancementProcessor.process(jpeg, repo, context)
     val outDir = File(context.cacheDir, "dive_editor_cloud").apply { mkdirs() }
     val outFile = File(outDir, "enhanced_${System.currentTimeMillis()}.jpg")
     FileOutputStream(outFile).use { fos -> fos.write(enhanced) }
@@ -658,7 +763,7 @@ private fun DiveEditorAppGallerySheet(
                 loading = false
             }
             .onFailure { e ->
-                loadError = e.message
+                loadError = graph.application.userFacingErrorMessage(e)
                 loading = false
             }
     }
@@ -684,7 +789,7 @@ private fun DiveEditorAppGallerySheet(
                                     loading = false
                                 }
                                 .onFailure { e ->
-                                    loadError = e.message
+                                    loadError = graph.application.userFacingErrorMessage(e)
                                     loading = false
                                 }
                         }
@@ -700,7 +805,7 @@ private fun DiveEditorAppGallerySheet(
                             val full = absoluteMediaUrl(imageRoot, stored)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
                                 onClick = { onPick(Uri.parse(full)) },
                             ) {
                                 Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -732,3 +837,543 @@ private fun DiveEditorAppGallerySheet(
         }
     }
 }
+
+private fun isVideoUri(context: android.content.Context, uri: Uri): Boolean {
+    val mime = context.contentResolver.getType(uri)?.lowercase().orEmpty()
+    if (mime.startsWith("video/")) return true
+    val ext = uri.path?.substringAfterLast('.', missingDelimiterValue = "")?.lowercase().orEmpty()
+    return ext in setOf("mp4", "mov", "m4v", "3gp", "avi")
+}
+
+@Composable
+private fun DiveEditorRecentPreviewDialog(
+    context: android.content.Context,
+    graph: com.divehub.app.AppGraph,
+    uri: Uri,
+    onDismiss: () -> Unit,
+    onEditPhoto: () -> Unit,
+) {
+    val isVideo = isVideoUri(context, uri)
+    val scope = rememberCoroutineScope()
+    val recentLabel = stringResource(R.string.dive_editor_recent_title)
+    val shareToFeedLabel = localizedString(
+        "logbook",
+        "shareToFeed",
+        R.string.dive_editor_share_to_feed,
+    )
+
+    var busy by remember { mutableStateOf(false) }
+    var showShareToFeed by remember { mutableStateOf(false) }
+    var cloudPending by remember { mutableStateOf(false) }
+    var isRetryingCloudSync by remember { mutableStateOf(false) }
+    val recentEntries by graph.diveEditorRecentStore.recentEntries.collectAsState(initial = emptyList())
+
+    LaunchedEffect(uri, recentEntries) {
+        val entry = recentEntries.find {
+            it.uri == uri.toString() || it.remoteMediaPath == uri.toString()
+        }
+        cloudPending = entry?.let { it.needsSync || it.remoteId.isNullOrBlank() } ?: false
+    }
+
+    if (showShareToFeed) {
+        ShareToFeedCaptionDialog(
+            graph = graph,
+            uri = uri,
+            isVideo = isVideo,
+            onDismiss = { showShareToFeed = false },
+            onPosted = onDismiss,
+        )
+        return
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = IosDesign.ScreenPadding, vertical = IosDesign.SectionSpacing),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        recentLabel,
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.common_close))
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                if (cloudPending) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFFF3E0))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.dive_editor_cloud_sync_pending),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    isRetryingCloudSync = true
+                                    val entry = graph.diveEditorRecentStore.findByUri(uri.toString())
+                                    if (entry != null) {
+                                        ProcessingGallerySync(graph).sync(entry)
+                                    } else {
+                                        ProcessingGallerySync(graph).syncPending()
+                                    }
+                                    isRetryingCloudSync = false
+                                }
+                            },
+                            enabled = !isRetryingCloudSync && !busy,
+                        ) {
+                            Text(stringResource(R.string.dive_editor_cloud_sync_retry))
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                if (isVideo) {
+                    FeedVideoPlayer(
+                        videoUrl = uri.toString(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                    )
+                } else {
+                    AsyncImage(
+                        model = uri,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .clip(RoundedCornerShape(12.dp)),
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                if (!isVideo) {
+                    IosBorderedButton(
+                        onClick = {
+                            onEditPhoto()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                    ) {
+                        Text(stringResource(R.string.common_edit))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                IosProminentButton(
+                    text = shareToFeedLabel,
+                    onClick = {
+                        if (busy) return@IosProminentButton
+                        showShareToFeed = true
+                    },
+                    enabled = !busy,
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                IosBorderedButton(
+                    onClick = {
+                        if (busy) return@IosBorderedButton
+                        busy = true
+                        scope.launch {
+                            val ok = runCatching { saveRecentToGallery(context, uri, isVideo) }.getOrDefault(false)
+                            if (ok) {
+                                Toast.makeText(context, context.getString(R.string.dive_editor_saved_to_gallery), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, context.getString(R.string.common_error), Toast.LENGTH_SHORT).show()
+                            }
+                            busy = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                ) {
+                    Text(stringResource(R.string.dive_editor_save_to_gallery))
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                IosBorderedButton(
+                    onClick = {
+                        if (busy) return@IosBorderedButton
+                        busy = true
+                        scope.launch {
+                            val entry = graph.diveEditorRecentStore.findByUri(uri.toString())
+                            if (entry != null) {
+                                val remoteOk = runCatching {
+                                    ProcessingGallerySync(graph).deleteRemote(entry)
+                                }
+                                if (remoteOk.isFailure) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.dive_editor_delete_remote_failed),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                    busy = false
+                                    return@launch
+                                }
+                                graph.diveEditorRecentStore.delete(uri.toString())
+                            }
+                            busy = false
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                ) {
+                    Text(
+                        stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal suspend fun saveRecentToGallery(
+    context: android.content.Context,
+    uri: Uri,
+    isVideo: Boolean,
+): Boolean = withContext(Dispatchers.IO) {
+    if (isVideo) {
+        saveVideoToGallery(context, uri)
+    } else {
+        saveImageToGallery(context, uri)
+    }
+}
+
+internal suspend fun saveImageToGallery(
+    context: android.content.Context,
+    uri: Uri,
+): Boolean = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val bitmap = resolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input)
+    } ?: return@withContext false
+
+    val fileName = "dive_editor_${System.currentTimeMillis()}.jpg"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DiveHub")
+        }
+    }
+
+    val outUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: return@withContext false
+
+    resolver.openOutputStream(outUri)?.use { os ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, os)
+        os.flush()
+    } ?: return@withContext false
+
+    true
+}
+
+internal suspend fun saveVideoToGallery(
+    context: android.content.Context,
+    uri: Uri,
+): Boolean = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val mime = resolver.getType(uri)?.lowercase().orEmpty()
+    val ext = uri.path?.substringAfterLast('.', missingDelimiterValue = "")?.lowercase().orEmpty()
+
+    val videoMime = when {
+        mime.contains("quicktime") || ext == "mov" -> "video/quicktime"
+        else -> "video/mp4"
+    }
+    val fileExt = when {
+        videoMime == "video/quicktime" -> "mov"
+        else -> "mp4"
+    }
+
+    val fileName = "dive_editor_${System.currentTimeMillis()}.$fileExt"
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Video.Media.MIME_TYPE, videoMime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/DiveHub")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+    }
+
+    val outUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        ?: return@withContext false
+
+    val copied = runCatching {
+        val input = resolver.openInputStream(uri)
+            ?: uri.takeIf { it.scheme == "file" }?.path?.let { java.io.File(it).inputStream() }
+            ?: return@runCatching false
+        resolver.openOutputStream(outUri)?.use { os ->
+            input.use { it.copyTo(os) }
+            os.flush()
+        } ?: return@runCatching false
+        true
+    }.getOrDefault(false)
+
+    if (!copied) {
+        runCatching { resolver.delete(outUri, null, null) }
+        return@withContext false
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+        resolver.update(outUri, done, null, null)
+    }
+    true
+}
+
+internal suspend fun shareRecentToFeed(
+    context: android.content.Context,
+    graph: com.divehub.app.AppGraph,
+    uri: Uri,
+    isVideo: Boolean,
+    caption: String? = null,
+): Boolean = withContext(Dispatchers.IO) {
+    val repo = FeedRepository(graph)
+    val content = caption?.trim()?.takeIf { it.isNotEmpty() }
+    return@withContext runCatching {
+        val uploaded = repo.uploadMedia(context, uri)
+        if (isVideo) {
+            repo.create(
+                content = content,
+                type = "video",
+                videos = listOf(uploaded),
+                photos = emptyList(),
+                diveLogId = null,
+            )
+        } else {
+            repo.create(
+                content = content,
+                type = "photo",
+                photos = listOf(uploaded),
+                videos = emptyList(),
+                diveLogId = null,
+            )
+        }
+        true
+    }.getOrElse { false }
+}
+
+@Composable
+internal fun ShareToFeedCaptionDialog(
+    graph: com.divehub.app.AppGraph,
+    uri: Uri,
+    isVideo: Boolean,
+    onDismiss: () -> Unit,
+    onPosted: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var caption by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val title = localizedString(
+        "logbook",
+        "shareToFeed",
+        R.string.dive_editor_share_to_feed,
+    )
+    val placeholder = localizedString(
+        "imageEditing",
+        "postProcessedCaptionPlaceholder",
+        R.string.dive_editor_caption_placeholder,
+    )
+    val postedLabel = stringResource(R.string.dive_editor_posted_to_feed)
+
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = iosChromePageBackground(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = IosDesign.ScreenPadding, vertical = IosDesign.SectionSpacing),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { if (!busy) onDismiss() }, enabled = !busy) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = {
+                            if (busy) return@TextButton
+                            busy = true
+                            scope.launch {
+                                val ok = runCatching {
+                                    shareRecentToFeed(context, graph, uri, isVideo, caption)
+                                }.getOrDefault(false)
+                                if (ok) {
+                                    Toast.makeText(context, postedLabel, Toast.LENGTH_SHORT).show()
+                                    onPosted()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.common_error),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    busy = false
+                                }
+                            }
+                        },
+                        enabled = !busy,
+                    ) {
+                        Text(
+                            stringResource(R.string.feed_post),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (isVideo) {
+                        FeedVideoPlayer(
+                            videoUrl = uri.toString(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp),
+                        )
+                    } else {
+                        AsyncImage(
+                            model = uri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    OutlinedTextField(
+                        value = caption,
+                        onValueChange = { caption = it },
+                        label = { Text(placeholder) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 6,
+                        enabled = !busy,
+                    )
+                }
+
+                if (busy) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+internal fun shareProcessedMedia(context: android.content.Context, uri: Uri) {
+    runCatching {
+        val shareUri = resolveShareableUri(context, uri)
+            ?: error("cannot share this file")
+        val mime = context.contentResolver.getType(shareUri)?.takeIf { it.isNotBlank() }
+            ?: guessMime(uri)
+        val isVideo = mime.startsWith("video/") ||
+            uri.path?.lowercase()?.let { p ->
+                p.endsWith(".mp4") || p.endsWith(".mov") || p.endsWith(".m4v")
+            } == true
+        val storeUrl = AppMarketing.playStoreUrl(context.packageName)
+        val promo = context.getString(
+            if (isVideo) R.string.dive_editor_share_video_promo
+            else R.string.dive_editor_share_photo_promo,
+            storeUrl,
+        )
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(android.content.Intent.EXTRA_STREAM, shareUri)
+            putExtra(android.content.Intent.EXTRA_TEXT, promo)
+            putExtra(android.content.Intent.EXTRA_SUBJECT, context.getString(R.string.app_name))
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = android.content.ClipData.newUri(context.contentResolver, "DiveHub", shareUri)
+        }
+        val chooser = android.content.Intent.createChooser(
+            send,
+            context.getString(R.string.common_share),
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+    }.onFailure {
+        android.widget.Toast.makeText(
+            context,
+            context.getString(R.string.common_error),
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+    }
+}
+
+private fun guessMime(uri: Uri): String {
+    val path = uri.path?.lowercase().orEmpty()
+    return when {
+        path.endsWith(".mp4") || path.endsWith(".mov") -> "video/*"
+        path.endsWith(".png") -> "image/png"
+        else -> "image/jpeg"
+    }
+}
+
+private fun resolveShareableUri(context: android.content.Context, uri: Uri): Uri? {
+    when (uri.scheme?.lowercase()) {
+        "content" -> return uri
+        "file" -> {
+            val path = uri.path ?: return null
+            val file = java.io.File(path)
+            if (!file.exists()) return null
+            return fileProviderImageUri(context, file)
+        }
+        else -> {
+            // Absolute path without scheme, or unexpected form — try as file.
+            val asFile = java.io.File(uri.toString())
+            if (asFile.exists()) {
+                return fileProviderImageUri(context, asFile)
+            }
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                val f = java.io.File(path)
+                if (f.exists()) return fileProviderImageUri(context, f)
+            }
+            return null
+        }
+    }
+}
+

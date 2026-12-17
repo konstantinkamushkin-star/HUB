@@ -20,6 +20,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -37,6 +39,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.divehub.app.ui.components.YmdDateField
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -49,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,9 +78,12 @@ import com.divehub.app.data.remote.dto.FriendRequestDto
 import com.divehub.app.data.remote.dto.GroupTripDto
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.ui.components.DiveHubUserAvatar
+import com.divehub.app.ui.components.IosBlurSurface
 import com.divehub.app.ui.components.IosBorderedButton
 import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosMaterialVariant
 import com.divehub.app.ui.components.IosErrorState
+import com.divehub.app.ui.components.IosInlineErrorText
 import com.divehub.app.ui.components.IosFormSheetScaffold
 import com.divehub.app.ui.components.IosGroupedDivider
 import com.divehub.app.ui.components.IosGroupedListRow
@@ -102,12 +109,14 @@ import com.divehub.app.ui.trips.TripBuddyMatchBlock
 import com.divehub.app.util.absoluteMediaUrl
 import com.divehub.app.util.haversineKmRounded1
 import java.util.Locale
+import com.divehub.app.util.userFacingErrorMessage
 
 @Composable
 fun SocialRoute(
     graph: AppGraph,
     innerNav: NavController,
     onOpenChat: (String) -> Unit,
+    onSignIn: () -> Unit,
 ) {
     val vm: SocialViewModel = viewModel(factory = SocialViewModel.factory(graph))
     val state by vm.state.collectAsState()
@@ -163,6 +172,7 @@ fun SocialRoute(
                     state = state,
                     vm = vm,
                     onOpenChat = onOpenChat,
+                    onSignIn = onSignIn,
                 )
             }
         }
@@ -178,6 +188,7 @@ private fun FriendsTabContent(
 ) {
     var showRequests by remember { mutableStateOf(false) }
     var friendsFilter by remember { mutableStateOf("") }
+    var unfriendTarget by remember { mutableStateOf<UserDto?>(null) }
     val link = iosAccentLinkColor()
     val filteredFriends = remember(state.friends, friendsFilter) {
         val q = friendsFilter.trim().lowercase()
@@ -190,6 +201,33 @@ private fun FriendsTabContent(
                     friend.username.orEmpty().lowercase().contains(q)
             }
         }
+    }
+
+    unfriendTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { unfriendTarget = null },
+            title = { Text(stringResource(R.string.social_unfriend)) },
+            text = { Text(stringResource(R.string.social_unfriend_confirm)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.id
+                        unfriendTarget = null
+                        vm.unfriend(id)
+                    },
+                ) {
+                    Text(
+                        stringResource(R.string.social_unfriend),
+                        color = IosDesign.destructiveRed,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unfriendTarget = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 
     if (showRequests) {
@@ -257,6 +295,7 @@ private fun FriendsTabContent(
                                 imageApiRoot = state.imageApiRoot,
                                 onClick = { innerNav.navigate(InnerRoutes.userProfile(friend.id)) },
                                 onMessage = { onOpenChat(friend.id) },
+                                onUnfriend = { unfriendTarget = friend },
                             )
                         }
                     }
@@ -273,6 +312,7 @@ private fun FindTabContent(
     state: SocialUiState,
     vm: SocialViewModel,
     onOpenChat: (String) -> Unit,
+    onSignIn: () -> Unit,
 ) {
     Column(
         Modifier
@@ -285,6 +325,7 @@ private fun FindTabContent(
             graph = graph,
             innerNav = innerNav,
             onOpenChat = onOpenChat,
+            onSignIn = onSignIn,
             modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
         )
         Spacer(Modifier.height(8.dp))
@@ -422,6 +463,7 @@ private fun DiscoverFriendsContent(
             ) {
                 SocialFriendMapOsm(
                     pins = discoverMapPins,
+                    imageApiRoot = state.imageApiRoot,
                     mapHeight = 220.dp,
                     showUserLocation = userLatLng != null,
                     userLatLng = userLatLng,
@@ -450,7 +492,14 @@ private fun DiscoverFriendsContent(
                     .padding(horizontal = IosDesign.ScreenPadding)
                     .fillMaxWidth(),
             )
-            if (discoverForDisplay.isEmpty()) {
+            if (!state.discoverError.isNullOrBlank()) {
+                Text(
+                    state.discoverError ?: "",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding),
+                )
+            } else if (discoverForDisplay.isEmpty()) {
                 Text(
                     stringResource(R.string.social_discover_empty_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -520,6 +569,18 @@ private fun FriendRequestsSheet(
                     onClick = { requestsTab = 1 },
                 )
             }
+            if (!state.actionError.isNullOrBlank()) {
+                Text(
+                    state.actionError.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = IosDesign.ScreenPadding)
+                        .padding(bottom = 8.dp)
+                        .clickable { vm.clearActionError() },
+                )
+            }
             when (requestsTab) {
                 0 -> {
                     if (state.received.isEmpty()) {
@@ -555,7 +616,11 @@ private fun FriendRequestsSheet(
                         IosGroupedSection {
                             state.sent.forEachIndexed { index, req ->
                                 if (index > 0) IosGroupedDivider()
-                                SentRequestRow(req = req, imageApiRoot = state.imageApiRoot)
+                                SentRequestRow(
+                                    req = req,
+                                    imageApiRoot = state.imageApiRoot,
+                                    onCancel = { vm.decline(req.id) },
+                                )
                             }
                         }
                     }
@@ -571,8 +636,17 @@ internal fun GroupTripsTabContent(
     vm: SocialViewModel,
     innerNav: NavController,
     onOpenChat: (String) -> Unit,
+    focusGroupTripId: String? = null,
 ) {
     var showCreateTrip by remember { mutableStateOf(false) }
+    val focusedId = focusGroupTripId?.trim()?.takeIf { it.isNotEmpty() }
+    val orderedTrips = remember(state.groupTrips, focusedId) {
+        if (focusedId == null) {
+            state.groupTrips
+        } else {
+            state.groupTrips.sortedByDescending { it.id == focusedId }
+        }
+    }
 
     if (showCreateTrip) {
         CreateGroupTripSheet(
@@ -599,31 +673,128 @@ internal fun GroupTripsTabContent(
         ) {
             Text(stringResource(R.string.social_create_trip), color = IosDesign.Profile.linkBlue)
         }
-        if (state.groupTrips.isEmpty()) {
-            Text(
-                stringResource(R.string.social_no_group_trips),
-                style = MaterialTheme.typography.bodyMedium,
-                color = IosDesign.Profile.secondaryLabel,
-            )
-        } else {
-            IosGroupedSection {
-                state.groupTrips.forEachIndexed { index, trip ->
-                    if (index > 0) IosGroupedDivider()
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { innerNav.navigate(InnerRoutes.tripGroupChatOpen(trip.chatId)) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                    ) {
-                        Text(trip.name, fontWeight = FontWeight.SemiBold)
-                        trip.description?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = IosDesign.Profile.secondaryLabel)
+        when {
+            state.loading && state.groupTrips.isEmpty() && state.error == null -> {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) { CircularProgressIndicator() }
+            }
+            state.error != null && state.groupTrips.isEmpty() -> {
+                IosErrorState(
+                    error = state.error,
+                    onRetry = { vm.refresh() },
+                )
+            }
+            state.groupTrips.isEmpty() -> {
+                Text(
+                    stringResource(R.string.social_no_group_trips),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = IosDesign.Profile.secondaryLabel,
+                )
+            }
+            else -> {
+                if (state.error != null) {
+                    IosInlineErrorText(error = state.error)
+                }
+                IosGroupedSection {
+                    orderedTrips.forEachIndexed { index, trip ->
+                        if (index > 0) IosGroupedDivider()
+                        val isFocused = focusedId != null && trip.id == focusedId
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isFocused) {
+                                        Modifier.background(IosDesign.Profile.linkBlue.copy(alpha = 0.08f))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .then(
+                                    if (trip.isPendingInvite) Modifier
+                                    else Modifier.clickable {
+                                        innerNav.navigate(InnerRoutes.tripGroupChatOpen(trip.chatId))
+                                    },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Text(trip.name, fontWeight = FontWeight.SemiBold)
+                            trip.description?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = IosDesign.Profile.secondaryLabel)
+                            }
+                            if (trip.isPendingInvite) {
+                                Text(
+                                    stringResource(R.string.social_invite_pending_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IosDesign.Profile.secondaryLabel,
+                                )
+                                Row(
+                                    Modifier.padding(top = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    IosProminentButton(
+                                        text = stringResource(R.string.social_accept_invite),
+                                        onClick = { vm.acceptGroupTripInvite(trip.id) },
+                                    )
+                                    TextButton(onClick = { vm.declineGroupTripInvite(trip.id) }) {
+                                        Text(stringResource(R.string.social_decline_invite))
+                                    }
+                                }
+                            } else {
+                                val pending = trip.pendingInvites.size
+                                Text(
+                                    if (pending > 0) {
+                                        stringResource(R.string.social_group_members, trip.participants.size) +
+                                            " · " +
+                                            stringResource(R.string.social_group_pending, pending)
+                                    } else {
+                                        stringResource(R.string.social_group_members, trip.participants.size)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IosDesign.Profile.secondaryLabel,
+                                )
+                                val me = state.myUserId?.trim().orEmpty()
+                                if (me.isNotEmpty() && me != trip.organizerId) {
+                                    TextButton(
+                                        onClick = { vm.leaveGroupTrip(trip.id) },
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    ) {
+                                        Text(stringResource(R.string.social_leave_trip))
+                                    }
+                                }
+                                if (me.isNotEmpty() && me == trip.organizerId) {
+                                    val removable = trip.participants.filter { it != trip.organizerId }
+                                    removable.forEach { memberId ->
+                                        val label = state.friends.firstOrNull { it.id == memberId }
+                                            ?.displayName()
+                                            ?: stringResource(R.string.feed_user_fallback)
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = IosDesign.Profile.secondaryLabel,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    vm.removeGroupTripMember(trip.id, memberId)
+                                                },
+                                            ) {
+                                                Text(stringResource(R.string.social_remove_member))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Text(
-                            "${trip.participants.size} members",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = IosDesign.Profile.secondaryLabel,
-                        )
                     }
                 }
             }
@@ -639,6 +810,7 @@ internal fun CreateGroupTripSheet(
     onDismiss: () -> Unit,
     onCreated: (GroupTripDto) -> Unit,
 ) {
+    val context = LocalContext.current
     var tripName by remember { mutableStateOf("") }
     var tripDescription by remember { mutableStateOf("") }
     var destination by remember { mutableStateOf("") }
@@ -685,13 +857,10 @@ internal fun CreateGroupTripSheet(
                 label = { Text(stringResource(R.string.social_trip_destination)) },
                 singleLine = true,
             )
-            OutlinedTextField(
+            YmdDateField(
+                label = stringResource(R.string.social_trip_start_date),
                 value = startDate,
-                onValueChange = { startDate = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.social_trip_start_date)) },
-                singleLine = true,
-                placeholder = { Text("YYYY-MM-DD") },
+                onChange = { startDate = it },
             )
             Text(
                 stringResource(R.string.social_friends),
@@ -727,7 +896,7 @@ internal fun CreateGroupTripSheet(
                 onClick = {
                     saveError = null
                     if (tripName.isBlank()) {
-                        saveError = "Name required"
+                        saveError = context.getString(R.string.social_group_trip_name_required)
                     } else {
                         vm.createGroupTrip(
                             name = tripName.trim(),
@@ -736,7 +905,7 @@ internal fun CreateGroupTripSheet(
                             startDate = startDate.trim().ifBlank { null } ?: java.time.LocalDate.now().toString(),
                             memberIds = selectedFriendIds.toList(),
                             onSuccess = onCreated,
-                            onFailure = { saveError = it.message ?: "Error" },
+                            onFailure = { saveError = context.userFacingErrorMessage(it) },
                         )
                     }
                 },
@@ -824,6 +993,7 @@ private fun TrackingTabContent(
         friendPinsForMap(state.friendLocations)
     }
     val tabBarInset = com.divehub.app.ui.main.diveHubIosScrollTabBarBottomInset()
+    val pinCardReserve = if (selectedPin != null) 76.dp else 0.dp
     val hasFix = hasLocationPermission && userLatLng != null
     val anyFriendShares = remember(state.friends) {
         state.friends.any { it.shareLocation == true }
@@ -835,6 +1005,7 @@ private fun TrackingTabContent(
     Box(modifier = Modifier.fillMaxSize()) {
         SocialFriendMapOsm(
             pins = mapPins,
+            imageApiRoot = state.imageApiRoot,
             modifier = Modifier.fillMaxSize(),
             showUserLocation = hasFix,
             userLatLng = userLatLng,
@@ -876,51 +1047,78 @@ private fun TrackingTabContent(
         when {
             selectedPin != null -> {
                 val pin = selectedPin!!
-                Row(
+                IosBlurSurface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = tabBarInset + 12.dp)
-                        .clip(IosDesign.CardCorner)
-                        .background(iosGroupedCardColor().copy(alpha = 0.92f))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 10.dp)
+                        .padding(bottom = tabBarInset + 10.dp),
+                    shape = IosDesign.CardCorner,
+                    strokeAlpha = 0.12f,
+                    variant = IosMaterialVariant.UltraThin,
                 ) {
-                    DiveHubUserAvatar(
-                        avatarUrl = selectedLocation?.avatarUrl,
-                        apiRoot = state.imageApiRoot,
-                        size = 48.dp,
-                    )
-                    Spacer(Modifier.size(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(pin.title, fontWeight = FontWeight.SemiBold)
-                        val subtitle = rememberLocationUpdatedSubtitle(pin.distanceKm, pin.updatedAt)
-                        if (subtitle.isNotBlank()) {
-                            Text(
-                                subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = iosSecondaryMutedTextColor(),
-                            )
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            pin.userId?.let { innerNav.navigate(InnerRoutes.userProfile(it)) }
-                        },
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        DiveHubUserAvatar(
+                            avatarUrl = selectedLocation?.avatarUrl,
+                            apiRoot = state.imageApiRoot,
+                            size = 40.dp,
+                        )
+                        Spacer(Modifier.size(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pin.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val subtitle = rememberLocationUpdatedSubtitle(pin.distanceKm, pin.updatedAt)
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = iosSecondaryMutedTextColor(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         Text(
                             stringResource(R.string.social_view_profile),
+                            modifier = Modifier
+                                .clickable {
+                                    pin.userId?.let { innerNav.navigate(InnerRoutes.userProfile(it)) }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
                             color = iosAccentLinkColor(),
                             fontWeight = FontWeight.SemiBold,
                         )
-                    }
-                    pin.userId?.let { userId ->
-                        IosBorderedButton(onClick = { onOpenChat(userId) }) {
-                            Text(
-                                stringResource(R.string.chat_message_label),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                        pin.userId?.let { userId ->
+                            Spacer(Modifier.size(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        1.dp,
+                                        iosSecondaryMutedTextColor().copy(alpha = 0.35f),
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable { onOpenChat(userId) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    stringResource(R.string.chat_message_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
@@ -982,7 +1180,7 @@ private fun TrackingTabContent(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = tabBarInset + 12.dp),
+                .padding(end = 14.dp, bottom = tabBarInset + 12.dp + pinCardReserve),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.End,
         ) {
@@ -1210,7 +1408,11 @@ private fun SearchUserCard(
 }
 
 @Composable
-private fun SentRequestRow(req: FriendRequestDto, imageApiRoot: String) {
+private fun SentRequestRow(
+    req: FriendRequestDto,
+    imageApiRoot: String,
+    onCancel: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1224,7 +1426,7 @@ private fun SentRequestRow(req: FriendRequestDto, imageApiRoot: String) {
             size = IosDesign.AvatarSizeSmall,
         )
         Spacer(Modifier.size(8.dp))
-        Column(Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(req.user.displayName(), fontWeight = FontWeight.SemiBold)
             Text(req.user.email, style = MaterialTheme.typography.bodySmall)
         }
@@ -1237,6 +1439,13 @@ private fun SentRequestRow(req: FriendRequestDto, imageApiRoot: String) {
                 .background(Color(0xFFFFE9D1))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         )
+        IconButton(onClick = onCancel) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = stringResource(R.string.social_cancel_request),
+                tint = IosDesign.destructiveRed,
+            )
+        }
     }
 }
 
@@ -1246,6 +1455,7 @@ private fun FriendRow(
     imageApiRoot: String,
     onClick: () -> Unit,
     onMessage: () -> Unit,
+    onUnfriend: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1278,6 +1488,14 @@ private fun FriendRow(
         IosBorderedButton(onClick = onMessage) {
             Text(
                 stringResource(R.string.chat_message_label),
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        Spacer(Modifier.size(4.dp))
+        TextButton(onClick = onUnfriend) {
+            Text(
+                stringResource(R.string.social_unfriend),
+                color = IosDesign.destructiveRed,
                 style = MaterialTheme.typography.labelLarge,
             )
         }

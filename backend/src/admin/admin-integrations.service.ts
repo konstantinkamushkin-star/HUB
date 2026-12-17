@@ -5,6 +5,37 @@ import { AdminIntegrationEntity } from './entities/admin-integration.entity';
 import { PatchIntegrationDto, UpsertIntegrationDto } from './dto/integration.dto';
 import { AuditLogService } from './audit-log.service';
 
+const SECRET_KEY_RE =
+  /(secret|password|passwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|webhook[_-]?secret)/i;
+
+function redactConfig(
+  config: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!config || typeof config !== 'object') return config ?? null;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    if (SECRET_KEY_RE.test(key)) {
+      out[key] = value == null || value === '' ? value : '[REDACTED]';
+      continue;
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = redactConfig(value as Record<string, unknown>);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function publicIntegration(row: AdminIntegrationEntity) {
+  return {
+    ...row,
+    config: redactConfig(
+      row.config as Record<string, unknown> | null | undefined,
+    ),
+  };
+}
+
 @Injectable()
 export class AdminIntegrationsService {
   constructor(
@@ -15,13 +46,13 @@ export class AdminIntegrationsService {
 
   async list() {
     const items = await this.repo.find({ order: { key: 'ASC' } });
-    return { items };
+    return { items: items.map(publicIntegration) };
   }
 
   async getOne(id: string) {
     const row = await this.repo.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Integration not found');
-    return row;
+    return publicIntegration(row);
   }
 
   async upsert(
@@ -51,7 +82,7 @@ export class AdminIntegrationsService {
       ip: actor.ip ?? null,
       device: actor.userAgent ?? null,
     });
-    return saved;
+    return publicIntegration(saved);
   }
 
   async patch(
@@ -61,7 +92,12 @@ export class AdminIntegrationsService {
   ) {
     const row = await this.repo.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Integration not found');
-    const before = { ...row };
+    const before = {
+      key: row.key,
+      displayName: row.displayName,
+      enabled: row.enabled,
+      lastCheckStatus: row.lastCheckStatus,
+    };
     if (dto.displayName !== undefined) row.displayName = dto.displayName;
     if (dto.enabled !== undefined) row.enabled = dto.enabled;
     if (dto.config !== undefined) row.config = dto.config;
@@ -72,12 +108,17 @@ export class AdminIntegrationsService {
       action: 'admin.integration.patch',
       targetType: 'integration',
       targetId: id,
-      before: before as unknown as Record<string, unknown>,
-      after: saved as unknown as Record<string, unknown>,
+      before,
+      after: {
+        key: saved.key,
+        displayName: saved.displayName,
+        enabled: saved.enabled,
+        lastCheckStatus: saved.lastCheckStatus,
+      },
       ip: actor.ip ?? null,
       device: actor.userAgent ?? null,
     });
-    return saved;
+    return publicIntegration(saved);
   }
 
   async remove(

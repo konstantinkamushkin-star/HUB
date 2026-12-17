@@ -8,6 +8,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    ffmpeg \
     libglib2.0-0 \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
@@ -30,7 +31,8 @@ RUN rm -rf .venv && \
 ENV PATH="/app/.venv/bin:$PATH"
 
 EXPOSE 8010
-HEALTHCHECK --interval=30s --timeout=8s --start-period=300s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:8010/docs" >/dev/null || exit 1
+# /health is cheap JSON; must stay reachable while a video job runs in a worker thread.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT:-8010}/health" >/dev/null || exit 1
 
 CMD ["sh", "-c", "exec uvicorn uvm.api.app:app --host 0.0.0.0 --port ${PORT:-8010}"]

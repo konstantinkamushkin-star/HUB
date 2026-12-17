@@ -1,6 +1,9 @@
 package com.divehub.app.ui.trips
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,64 +23,144 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
-import com.divehub.app.ui.social.GroupTripsTabContent
-import com.divehub.app.ui.social.SocialViewModel
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.google.gson.GsonBuilder
 import com.divehub.app.AppGraph
+import com.divehub.app.DiveHubApp
 import com.divehub.app.R
+import com.divehub.app.ui.profile.DiveProfileCatalogLabels
+import com.divehub.app.data.ExploreRepository
 import com.divehub.app.data.repository.TripsRepository
 import com.divehub.app.data.remote.dto.TripListItemDto
+import com.divehub.app.util.userFacingErrorMessage
+import com.divehub.app.data.remote.dto.availableSpots
+import com.divehub.app.data.remote.dto.displayLabel
+import com.divehub.app.data.remote.dto.hasLinkedAppProfile
+import com.divehub.app.data.remote.dto.isFullyBooked
 import com.divehub.app.data.remote.dto.listTitle
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.data.remote.dto.canCreateCatalogTrip
-import com.divehub.app.data.remote.dto.participantUserRows
+import com.divehub.app.data.remote.dto.participantRows
+import com.divehub.app.localization.AppLocale
+import com.divehub.app.ui.main.diveHubIosScrollTabBarBottomInset
+import com.divehub.app.ui.components.IosCapsuleChip
+import com.divehub.app.ui.components.IosErrorState
+import com.divehub.app.ui.components.IosFormSheetScaffold
+import com.divehub.app.ui.components.IosFormToggleRow
+import com.divehub.app.ui.components.IosGroupedDivider
+import com.divehub.app.ui.components.IosGroupedSection
+import com.divehub.app.ui.components.IosInlineNavBar
+import com.divehub.app.ui.components.IosLargeTitle
+import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.components.IosSearchField
+import com.divehub.app.ui.components.IosSegmentedControl
+import com.divehub.app.ui.components.IosToolbarAddButton
+import com.divehub.app.ui.components.IosToolbarFilterButton
 import com.divehub.app.ui.navigation.InnerRoutes
+import com.divehub.app.ui.social.GroupTripsTabContent
+import com.divehub.app.ui.social.SocialViewModel
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosAccentLinkColor
+import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.ui.theme.iosGroupedCardColor
+import com.divehub.app.ui.theme.iosHairlineStrokeColor
+import com.divehub.app.ui.theme.iosLabelPrimaryColor
+import com.divehub.app.ui.theme.iosSecondaryMutedTextColor
+import com.divehub.app.util.CountryDisplayNames
 import com.divehub.app.util.absoluteMediaUrl
-import java.util.Locale
+import com.divehub.app.util.formatIsoDate
+import com.divehub.app.util.formatIsoDateTime
+import com.divehub.app.util.parseIsoLocalDate
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Locale
 
 private enum class TripsListFilter { ALL, UPCOMING, FULL, DAILY, SAFARI }
+
+/** Client-side catalog filters — same fields as iOS `TripViewModel.TripFilters`. */
+private data class CatalogTripFilters(
+    val tripType: String? = null,
+    val country: String? = null,
+    val minCertificationLevel: String? = null,
+    val startDate: String? = null,
+    val endDate: String? = null,
+    val nitroxAvailable: Boolean = false,
+    val equipmentRental: Boolean = false,
+    val availableOnly: Boolean = false,
+)
+
+private fun TripListItemDto.isoStartDay(): String? =
+    startDate?.trim()?.take(10)?.takeIf { it.length == 10 }
+
+private fun TripListItemDto.matchesCatalogFilters(filters: CatalogTripFilters): Boolean {
+    val typeOk = filters.tripType.isNullOrBlank() ||
+        tripType.equals(filters.tripType, ignoreCase = true)
+    val countryOk = filters.country.isNullOrBlank() ||
+        country.equals(filters.country, ignoreCase = true)
+    val certOk = filters.minCertificationLevel.isNullOrBlank() ||
+        minimumCertificationLevel.equals(filters.minCertificationLevel, ignoreCase = true)
+    val startDay = isoStartDay()
+    val startOk = filters.startDate.isNullOrBlank() ||
+        (startDay?.let { it >= filters.startDate!! } ?: true)
+    val endOk = filters.endDate.isNullOrBlank() ||
+        (startDay?.let { it <= filters.endDate!! } ?: true)
+    val nitroxOk = !filters.nitroxAvailable || nitroxAvailable == true
+    val gearOk = !filters.equipmentRental || equipmentRentalAvailable == true
+    val spotsOk = !filters.availableOnly || availableSpots() > 0
+    return typeOk && countryOk && certOk && startOk && endOk && nitroxOk && gearOk && spotsOk
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,71 +191,140 @@ private fun TripsHubRoute(
     showBackNavigation: Boolean,
     currentUser: UserDto? = null,
 ) {
-    var hubTab by remember { mutableIntStateOf(0) }
+    var hubTab by rememberSaveable { mutableIntStateOf(0) }
+    var focusGroupTripId by remember { mutableStateOf<String?>(null) }
+    var showFilters by rememberSaveable { mutableStateOf(false) }
+    var filterTripType by rememberSaveable { mutableStateOf<String?>(null) }
+    var filterCountry by rememberSaveable { mutableStateOf<String?>(null) }
+    var filterMinCert by rememberSaveable { mutableStateOf<String?>(null) }
+    var filterStartDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var filterEndDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var filterNitrox by rememberSaveable { mutableStateOf(false) }
+    var filterEquipment by rememberSaveable { mutableStateOf(false) }
+    var filterAvailableOnly by rememberSaveable { mutableStateOf(false) }
+    val catalogFilters = CatalogTripFilters(
+        tripType = filterTripType,
+        country = filterCountry,
+        minCertificationLevel = filterMinCert,
+        startDate = filterStartDate,
+        endDate = filterEndDate,
+        nitroxAvailable = filterNitrox,
+        equipmentRental = filterEquipment,
+        availableOnly = filterAvailableOnly,
+    )
+    var catalogCountries by remember { mutableStateOf(listOf<String>()) }
+    var catalogCountriesError by remember { mutableStateOf<String?>(null) }
     val tripsVm: TripsListViewModel = viewModel(factory = TripsListViewModel.factory(graph))
     val tripsState by tripsVm.state.collectAsState()
     val socialVm: SocialViewModel = viewModel(factory = SocialViewModel.factory(graph))
     val socialState by socialVm.state.collectAsState()
+    val context = LocalContext.current
 
     LaunchedEffect(Unit) {
         socialVm.refresh()
+        val result = runCatching { ExploreRepository(graph).getDiveSiteCountries() }
+        catalogCountries = result.getOrElse { emptyList() }
+        catalogCountriesError = result.exceptionOrNull()?.let { context.userFacingErrorMessage(it) }
+    }
+
+    // `divehub://social?groupTripId=` / `divehub://trips?groupTripId=` → Group Trips segment.
+    val app = LocalContext.current.applicationContext as? DiveHubApp
+    LaunchedEffect(Unit) {
+        graph.consumePendingDeepLinkGroupTripId()?.let { pending ->
+            hubTab = 1
+            focusGroupTripId = pending
+            socialVm.refresh()
+        }
+        app?.groupTripFocusRequests?.collect { id ->
+            graph.consumePendingDeepLinkGroupTripId()
+            hubTab = 1
+            focusGroupTripId = id
+            socialVm.refresh()
+        }
     }
 
     val showCreateFab = currentUser?.canCreateCatalogTrip() == true
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.nav_trips)) },
-                navigationIcon = {
-                    if (showBackNavigation) {
-                        IconButton(onClick = { innerNav.popBackStack() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                        }
-                    }
-                },
-                actions = {
-                    if (hubTab == 0) {
-                        IconButton(
-                            onClick = { tripsVm.refresh() },
-                            enabled = !tripsState.loading,
-                        ) {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = stringResource(R.string.common_refresh_list),
-                            )
-                        }
-                    }
-                },
-            )
-        },
-        floatingActionButton = {
-            if (showCreateFab && hubTab == 0) {
-                FloatingActionButton(onClick = { innerNav.navigate(InnerRoutes.TripCreate) }) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(R.string.trip_create_cd_fab),
-                    )
-                }
-            }
-        },
+    if (showFilters) {
+        TripCatalogFiltersSheet(
+            draft = catalogFilters,
+            trips = tripsState.trips,
+            catalogCountries = catalogCountries,
+            catalogCountriesError = catalogCountriesError,
+            onDismiss = { showFilters = false },
+            onApply = { next ->
+                filterTripType = next.tripType
+                filterCountry = next.country
+                filterMinCert = next.minCertificationLevel
+                filterStartDate = next.startDate
+                filterEndDate = next.endDate
+                filterNitrox = next.nitroxAvailable
+                filterEquipment = next.equipmentRental
+                filterAvailableOnly = next.availableOnly
+            },
+        )
+    }
+
+    Scaffold(containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            TabRow(selectedTabIndex = hubTab) {
-                Tab(
-                    selected = hubTab == 0,
-                    onClick = { hubTab = 0 },
-                    text = { Text(stringResource(R.string.trips_catalog)) },
+            if (showBackNavigation) {
+                IosPushRouteHeader(
+                    title = stringResource(R.string.nav_trips),
+                    onBack = { innerNav.popBackStack() },
+                    backContentDescription = stringResource(R.string.common_back),
+                    titleTrailing = {
+                        if (hubTab == 0) {
+                            IosToolbarFilterButton(
+                                onClick = { showFilters = true },
+                                contentDescription = stringResource(R.string.trip_filters_cd),
+                            )
+                        }
+                        if (showCreateFab && hubTab == 0) {
+                            IosToolbarAddButton(
+                                onClick = { innerNav.navigate(InnerRoutes.TripCreate) },
+                                contentDescription = stringResource(R.string.trip_create_cd_fab),
+                            )
+                        }
+                    },
                 )
-                Tab(
-                    selected = hubTab == 1,
-                    onClick = { hubTab = 1 },
-                    text = { Text(stringResource(R.string.social_tab_group_trips)) },
+            } else {
+                IosInlineNavBar(
+                    title = stringResource(R.string.nav_trips),
+                    leading = {
+                        if (hubTab == 0) {
+                            IosToolbarFilterButton(
+                                onClick = { showFilters = true },
+                                contentDescription = stringResource(R.string.trip_filters_cd),
+                            )
+                        }
+                    },
+                    trailing = {
+                        if (showCreateFab && hubTab == 0) {
+                            IosToolbarAddButton(
+                                onClick = { innerNav.navigate(InnerRoutes.TripCreate) },
+                                contentDescription = stringResource(R.string.trip_create_cd_fab),
+                            )
+                        }
+                    },
                 )
             }
+            IosSegmentedControl(
+                segments = listOf(
+                    stringResource(R.string.trips_catalog),
+                    stringResource(R.string.social_tab_group_trips),
+                ),
+                selectedIndex = hubTab,
+                onSelect = { hubTab = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = IosDesign.ScreenPadding, vertical = 8.dp),
+            )
             when (hubTab) {
                 0 -> TripsCatalogContent(
                     state = tripsState,
+                    filters = catalogFilters,
                     onRefresh = { tripsVm.refresh() },
                     onTripClick = { tripId -> innerNav.navigate(InnerRoutes.tripDetail(tripId)) },
                 )
@@ -180,6 +333,7 @@ private fun TripsHubRoute(
                     vm = socialVm,
                     innerNav = innerNav,
                     onOpenChat = {},
+                    focusGroupTripId = focusGroupTripId,
                 )
             }
         }
@@ -190,9 +344,13 @@ private fun TripsHubRoute(
 @Composable
 private fun TripsCatalogContent(
     state: TripsListUiState,
+    filters: CatalogTripFilters,
     onRefresh: () -> Unit,
     onTripClick: (String) -> Unit,
 ) {
+    val filteredTrips = remember(state.trips, filters) {
+        state.trips.filter { it.matchesCatalogFilters(filters) }
+    }
     when {
         state.loading && state.trips.isEmpty() -> Box(
             Modifier.fillMaxSize(),
@@ -200,31 +358,320 @@ private fun TripsCatalogContent(
         ) {
             CircularProgressIndicator()
         }
-        state.error != null && state.trips.isEmpty() -> Column(
-            Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(state.error ?: stringResource(R.string.common_error))
-            Spacer(Modifier.height(12.dp))
-            TextButton(onClick = onRefresh) {
-                Text(stringResource(R.string.common_retry))
-            }
-        }
+        state.error != null && state.trips.isEmpty() -> IosErrorState(
+            error = state.error,
+            onRetry = onRefresh,
+        )
         else -> PullToRefreshBox(
             isRefreshing = state.loading && state.trips.isNotEmpty(),
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize(),
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.trips, key = { it.id }) { trip ->
-                    TripListCard(trip = trip, onClick = { onTripClick(trip.id) })
+            if (filteredTrips.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        stringResource(R.string.trip_list_empty_state_title),
+                        color = iosSecondaryMutedTextColor(),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = IosDesign.ScreenPadding,
+                        end = IosDesign.ScreenPadding,
+                        top = 4.dp,
+                        bottom = diveHubIosScrollTabBarBottomInset() + 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(filteredTrips, key = { it.id }) { trip ->
+                        TripListCard(trip = trip, onClick = { onTripClick(trip.id) })
+                    }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TripCatalogFiltersSheet(
+    draft: CatalogTripFilters,
+    trips: List<TripListItemDto>,
+    catalogCountries: List<String>,
+    catalogCountriesError: String? = null,
+    onDismiss: () -> Unit,
+    onApply: (CatalogTripFilters) -> Unit,
+) {
+    var tripType by remember(draft) { mutableStateOf(draft.tripType) }
+    var country by remember(draft) { mutableStateOf(draft.country) }
+    var minCert by remember(draft) { mutableStateOf(draft.minCertificationLevel) }
+    var startDate by remember(draft) { mutableStateOf(draft.startDate) }
+    var endDate by remember(draft) { mutableStateOf(draft.endDate) }
+    var nitrox by remember(draft) { mutableStateOf(draft.nitroxAvailable) }
+    var equipment by remember(draft) { mutableStateOf(draft.equipmentRental) }
+    var availableOnly by remember(draft) { mutableStateOf(draft.availableOnly) }
+    val locale = AppLocale.locale()
+    val countries = remember(catalogCountries, trips) {
+        catalogCountries.ifEmpty {
+            trips.mapNotNull { it.country?.trim()?.takeIf { c -> c.isNotEmpty() } }.distinct().sorted()
+        }
+    }
+    val certifications = remember(trips) {
+        trips.mapNotNull { it.minimumCertificationLevel?.trim()?.takeIf { c -> c.isNotEmpty() } }
+            .distinct()
+            .sorted()
+    }
+    val showNitrox = trips.any { it.nitroxAvailable == true }
+    val showEquipment = trips.any { it.equipmentRentalAvailable == true }
+    val showAvailable = trips.any { it.availableSpots() > 0 }
+    val allLabel = stringResource(R.string.explore_filter_all)
+    fun currentFilters() = CatalogTripFilters(
+        tripType = tripType,
+        country = country,
+        minCertificationLevel = minCert,
+        startDate = startDate,
+        endDate = endDate,
+        nitroxAvailable = nitrox,
+        equipmentRental = equipment,
+        availableOnly = availableOnly,
+    )
+    IosFormSheetScaffold(
+        title = stringResource(R.string.trip_filters_title),
+        onDismiss = onDismiss,
+        cancelLabel = stringResource(R.string.map_filter_reset),
+        onCancel = {
+            tripType = null
+            country = null
+            minCert = null
+            startDate = null
+            endDate = null
+            nitrox = false
+            equipment = false
+            availableOnly = false
+            onApply(CatalogTripFilters())
+        },
+        doneLabel = stringResource(R.string.trip_filters_apply),
+        onDone = {
+            onApply(currentFilters())
+            onDismiss()
+        },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            TripFilterDropdown(
+                title = stringResource(R.string.trip_filters_type),
+                selectedValue = tripType,
+                options = listOf(
+                    null to allLabel,
+                    "daily" to stringResource(R.string.trip_create_type_daily),
+                    "safari" to stringResource(R.string.trip_create_type_safari),
+                ),
+                onSelect = { tripType = it },
+            )
+            TripFilterDropdown(
+                title = stringResource(R.string.trip_create_country),
+                selectedValue = country,
+                options = listOf(null to allLabel) + countries.map {
+                    it to CountryDisplayNames.localized(it, locale)
+                },
+                onSelect = { country = it },
+                emptyHint = stringResource(R.string.explore_filter_no_options),
+            )
+            catalogCountriesError?.takeIf { it.isNotBlank() }?.let { err ->
+                Text(
+                    err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            TripFilterDropdown(
+                title = stringResource(R.string.trip_filters_min_cert),
+                selectedValue = minCert,
+                options = listOf(null to allLabel) + certifications.map {
+                    it to DiveProfileCatalogLabels.tripCertificationLabel(LocalContext.current, it)
+                },
+                onSelect = { minCert = it },
+                emptyHint = stringResource(R.string.explore_filter_no_options),
+            )
+            Text(
+                stringResource(R.string.trip_filters_dates),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = iosLabelPrimaryColor(),
+            )
+            TripFilterDayField(
+                label = stringResource(R.string.trip_buddy_date_from),
+                value = startDate,
+                onValue = { startDate = it },
+            )
+            TripFilterDayField(
+                label = stringResource(R.string.trip_buddy_date_to),
+                value = endDate,
+                onValue = { endDate = it },
+            )
+            if (showNitrox || showEquipment || showAvailable) {
+                Text(
+                    stringResource(R.string.trip_filters_options),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = iosLabelPrimaryColor(),
+                )
+                if (showNitrox) {
+                    IosFormToggleRow(
+                        label = stringResource(R.string.trip_create_nitrox_available),
+                        checked = nitrox,
+                        onCheckedChange = { nitrox = it },
+                    )
+                }
+                if (showEquipment) {
+                    IosFormToggleRow(
+                        label = stringResource(R.string.trip_create_equipment_available),
+                        checked = equipment,
+                        onCheckedChange = { equipment = it },
+                    )
+                }
+                if (showAvailable) {
+                    IosFormToggleRow(
+                        label = stringResource(R.string.trip_filters_available_only),
+                        checked = availableOnly,
+                        onCheckedChange = { availableOnly = it },
+                        showDivider = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TripFilterDropdown(
+    title: String,
+    selectedValue: String?,
+    options: List<Pair<String?, String>>,
+    onSelect: (String?) -> Unit,
+    emptyHint: String? = null,
+) {
+    val selectable = options.drop(1)
+    if (selectable.isEmpty() && emptyHint != null) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = iosLabelPrimaryColor())
+        Spacer(Modifier.height(8.dp))
+        Text(emptyHint, style = MaterialTheme.typography.bodyMedium, color = iosSecondaryMutedTextColor())
+        return
+    }
+    val selectedLabel = options.firstOrNull { (value, _) ->
+        value?.equals(selectedValue, ignoreCase = true) == true || (value == null && selectedValue == null)
+    }?.second ?: options.firstOrNull()?.second.orEmpty()
+    var expanded by remember { mutableStateOf(false) }
+    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = iosLabelPrimaryColor())
+    Spacer(Modifier.height(8.dp))
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, iosHairlineStrokeColor(0.35f), RoundedCornerShape(10.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                selectedLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                color = iosLabelPrimaryColor(),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (value, label) ->
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label)
+                            val selected = value?.equals(selectedValue, ignoreCase = true) == true ||
+                                (value == null && selectedValue == null)
+                            if (selected) {
+                                Icon(Icons.Default.Check, contentDescription = null)
+                            }
+                        }
+                    },
+                    onClick = {
+                        onSelect(value)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TripFilterDayField(
+    label: String,
+    value: String?,
+    onValue: (String?) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    val display = formatIsoDate(value).ifBlank { stringResource(R.string.trip_buddy_anytime) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showPicker = true }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), color = iosLabelPrimaryColor())
+        Text(display, style = MaterialTheme.typography.bodyMedium, color = iosSecondaryMutedTextColor())
+    }
+    if (value != null) {
+        TextButton(onClick = { onValue(null) }) {
+            Text(stringResource(R.string.trip_buddy_anytime))
+        }
+    }
+    if (showPicker) {
+        val initial = parseIsoLocalDate(value) ?: LocalDate.now()
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        )
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val millis = pickerState.selectedDateMillis
+                        if (millis != null) {
+                            onValue(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString())
+                        }
+                        showPicker = false
+                    },
+                ) {
+                    Text(stringResource(R.string.common_done))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }
@@ -237,6 +684,7 @@ fun CenterManagedTripsRoute(
     centerId: String,
     innerNav: NavController,
 ) {
+    val context = LocalContext.current
     var centerName by remember { mutableStateOf<String?>(null) }
     var tripPendingDelete by remember { mutableStateOf<TripListItemDto?>(null) }
     var deleteInProgress by remember { mutableStateOf(false) }
@@ -279,7 +727,7 @@ fun CenterManagedTripsRoute(
                             if (err == null) {
                                 tripPendingDelete = null
                             } else {
-                                deleteError = err.message?.takeIf { it.isNotBlank() } ?: "Error"
+                                deleteError = context.userFacingErrorMessage(err)
                             }
                         }
                     },
@@ -299,27 +747,15 @@ fun CenterManagedTripsRoute(
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(stringResource(R.string.admin_center_trips_title))
-                        centerName?.let { n ->
-                            Text(
-                                n,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.admin_center_trips_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(
                         onClick = { vm.refresh() },
                         enabled = !state.loading,
@@ -331,30 +767,29 @@ fun CenterManagedTripsRoute(
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
+            centerName?.let { n ->
+                Text(
+                    n,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding, vertical = 4.dp),
+                )
+            }
+            when {
             state.loading && state.trips.isEmpty() -> Box(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator()
             }
-            state.error != null && state.trips.isEmpty() -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.error ?: stringResource(R.string.common_error))
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { vm.refresh() }) {
-                    Text(stringResource(R.string.common_retry))
-                }
-            }
+            state.error != null && state.trips.isEmpty() -> IosErrorState(
+                error = state.error,
+                onRetry = { vm.refresh() },
+            )
             else -> PullToRefreshBox(
                 isRefreshing = state.loading && state.trips.isNotEmpty(),
                 onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -383,6 +818,7 @@ fun CenterManagedTripsRoute(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -419,7 +855,7 @@ fun TripsListTabContent(
 
             val total = t.totalSpots ?: 0
             val booked = t.bookedSpots ?: 0
-            val tripDate = t.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            val tripDate = parseIsoLocalDate(t.startDate)
             val passFilter = when (filter) {
                 TripsListFilter.ALL -> true
                 TripsListFilter.UPCOMING -> today == null || tripDate == null || !tripDate.isBefore(today)
@@ -434,11 +870,13 @@ fun TripsListTabContent(
     val fullTrips = filteredTrips.count { (it.totalSpots ?: 0) > 0 && (it.bookedSpots ?: 0) >= (it.totalSpots ?: 0) }
     val openTrips = totalTrips - fullTrips
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.nav_trips)) },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosLargeTitle(
+                title = stringResource(R.string.nav_trips),
+                trailing = {
                     IconButton(
                         onClick = { vm.refresh() },
                         enabled = !state.loading,
@@ -448,101 +886,99 @@ fun TripsListTabContent(
                             contentDescription = stringResource(R.string.common_refresh_list),
                         )
                     }
+                    if (showCreateFab) {
+                        IosToolbarAddButton(
+                            onClick = onCreateTrip,
+                            contentDescription = stringResource(R.string.trip_create_cd_fab),
+                        )
+                    }
                 },
             )
-        },
-        floatingActionButton = {
-            if (showCreateFab) {
-                FloatingActionButton(onClick = onCreateTrip) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(R.string.trip_create_cd_fab),
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        when {
-            state.loading && state.trips.isEmpty() -> Box(
-                Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-            state.error != null && state.trips.isEmpty() -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.error ?: stringResource(R.string.common_error))
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { vm.refresh() }) {
-                    Text(stringResource(R.string.common_retry))
-                }
-            }
-            else -> PullToRefreshBox(
-                isRefreshing = state.loading && state.trips.isNotEmpty(),
-                onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
-            ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            when {
+                state.loading && state.trips.isEmpty() -> Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    item("search_filters") {
-                        OutlinedTextField(
-                            value = q,
-                            onValueChange = { q = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text(stringResource(R.string.trip_list_search_label)) },
-                            singleLine = true,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = filter == TripsListFilter.ALL,
-                                onClick = { filter = TripsListFilter.ALL },
-                                label = { Text(stringResource(R.string.trip_list_filter_all)) },
+                    CircularProgressIndicator()
+                }
+                state.error != null && state.trips.isEmpty() -> IosErrorState(
+                    error = state.error,
+                    onRetry = { vm.refresh() },
+                )
+                else -> PullToRefreshBox(
+                    isRefreshing = state.loading && state.trips.isNotEmpty(),
+                    onRefresh = { vm.refresh() },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = IosDesign.ScreenPadding,
+                            end = IosDesign.ScreenPadding,
+                            top = 8.dp,
+                            bottom = diveHubIosScrollTabBarBottomInset() + 8.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item("search_filters") {
+                            IosSearchField(
+                                query = q,
+                                onQueryChange = { q = it },
+                                placeholder = stringResource(R.string.trip_list_search_label),
                             )
-                            FilterChip(
-                                selected = filter == TripsListFilter.UPCOMING,
-                                onClick = { filter = TripsListFilter.UPCOMING },
-                                label = { Text(stringResource(R.string.trip_list_filter_upcoming)) },
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                IosCapsuleChip(
+                                    text = stringResource(R.string.trip_list_filter_all),
+                                    selected = filter == TripsListFilter.ALL,
+                                    onClick = { filter = TripsListFilter.ALL },
+                                )
+                                IosCapsuleChip(
+                                    text = stringResource(R.string.trip_list_filter_upcoming),
+                                    selected = filter == TripsListFilter.UPCOMING,
+                                    onClick = { filter = TripsListFilter.UPCOMING },
+                                )
+                                IosCapsuleChip(
+                                    text = stringResource(R.string.trip_list_filter_full),
+                                    selected = filter == TripsListFilter.FULL,
+                                    onClick = { filter = TripsListFilter.FULL },
+                                )
+                                IosCapsuleChip(
+                                    text = stringResource(R.string.trip_create_type_daily),
+                                    selected = filter == TripsListFilter.DAILY,
+                                    onClick = { filter = TripsListFilter.DAILY },
+                                )
+                                IosCapsuleChip(
+                                    text = stringResource(R.string.trip_create_type_safari),
+                                    selected = filter == TripsListFilter.SAFARI,
+                                    onClick = { filter = TripsListFilter.SAFARI },
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                stringResource(R.string.trip_list_kpi_line, totalTrips, openTrips, fullTrips),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            FilterChip(
-                                selected = filter == TripsListFilter.FULL,
-                                onClick = { filter = TripsListFilter.FULL },
-                                label = { Text(stringResource(R.string.trip_list_filter_full)) },
-                            )
-                            FilterChip(
-                                selected = filter == TripsListFilter.DAILY,
-                                onClick = { filter = TripsListFilter.DAILY },
-                                label = { Text(stringResource(R.string.trip_create_type_daily)) },
-                            )
-                            FilterChip(
-                                selected = filter == TripsListFilter.SAFARI,
-                                onClick = { filter = TripsListFilter.SAFARI },
-                                label = { Text(stringResource(R.string.trip_create_type_safari)) },
-                            )
+                            Spacer(Modifier.height(4.dp))
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            stringResource(R.string.trip_list_kpi_line, totalTrips, openTrips, fullTrips),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    items(filteredTrips, key = { it.id }) { trip ->
-                        TripListCard(trip = trip, onClick = {
-                            innerNav.navigate(InnerRoutes.tripDetail(trip.id))
-                        })
+                        item("trip_list") {
+                            if (filteredTrips.isNotEmpty()) {
+                                IosGroupedSection {
+                                    filteredTrips.forEachIndexed { index, trip ->
+                                        if (index > 0) IosGroupedDivider()
+                                        TripListCard(trip = trip, onClick = {
+                                            innerNav.navigate(InnerRoutes.tripDetail(trip.id))
+                                        })
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -552,21 +988,136 @@ fun TripsListTabContent(
 
 @Composable
 fun TripListCard(trip: TripListItemDto, onClick: () -> Unit) {
+    val accent = iosAccentLinkColor()
+    val secondary = iosSecondaryMutedTextColor()
+    val countryLocale = AppLocale.locale()
+    val title = trip.listTitle()
+    val countryLabel = trip.country?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        CountryDisplayNames.localized(it, countryLocale)
+    }
+    val regionLabel = trip.region?.trim()?.takeIf { it.isNotEmpty() }
+    val typeBadge = trip.tripType?.trim()?.takeIf { it.isNotEmpty() }?.replaceFirstChar {
+        if (it.isLowerCase()) it.titlecase(Locale.ENGLISH) else it.toString()
+    }
+    val dateLine = when {
+        !trip.startDate.isNullOrBlank() && !trip.endDate.isNullOrBlank() &&
+            trip.startDate != trip.endDate ->
+            stringResource(
+                R.string.trip_dates,
+                formatIsoDate(trip.startDate),
+                formatIsoDate(trip.endDate),
+            )
+        !trip.startDate.isNullOrBlank() -> formatIsoDate(trip.startDate)
+        else -> null
+    }
+    val available = trip.availableSpots()
+    val fullyBooked = trip.isFullyBooked()
+    val spotsColor = if (fullyBooked) Color(0xFFFF3B30) else Color(0xFF34C759)
+
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = iosGroupedCardColor()),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
-            val title = trip.listTitle()
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            trip.startDate?.let {
-                Spacer(Modifier.height(4.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = iosLabelPrimaryColor(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (typeBadge != null) {
+                    Text(
+                        typeBadge,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .background(accent.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        color = accent,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
-            trip.description?.take(120)?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(it, style = MaterialTheme.typography.bodyMedium)
+
+            countryLabel?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = secondary)
+            }
+            regionLabel?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = secondary)
+            }
+            trip.description?.trim()?.takeIf { it.isNotEmpty() }?.let { desc ->
+                Text(
+                    desc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (dateLine != null || (trip.totalSpots ?: 0) > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dateLine != null) {
+                        Icon(
+                            Icons.Default.DateRange,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            dateLine,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        Icons.Default.People,
+                        contentDescription = null,
+                        tint = spotsColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        stringResource(R.string.trip_available_spots, available),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = spotsColor,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            if (trip.nitroxAvailable == true) {
+                Text(
+                    stringResource(R.string.trip_create_nitrox_available),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                )
             }
         }
     }
@@ -574,41 +1125,24 @@ fun TripListCard(trip: TripListItemDto, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TripDetailRoute(graph: AppGraph, tripId: String, innerNav: NavController) {
+fun TripDetailRoute(
+    graph: AppGraph,
+    tripId: String,
+    innerNav: NavController,
+    onSignIn: () -> Unit,
+) {
     val vm: TripDetailViewModel = viewModel(key = tripId, factory = TripDetailViewModel.factory(graph, tripId))
     val state by vm.state.collectAsState()
     var showJoinConfirm by remember { mutableStateOf(false) }
-    val prettyGson = remember { GsonBuilder().setPrettyPrinting().create() }
-
-    state.joinSuccessMessage?.let { ratio ->
-        AlertDialog(
-            onDismissRequest = { vm.clearJoinFeedback() },
-            title = { Text(stringResource(R.string.trip_join_success_title)) },
-            text = { Text(stringResource(R.string.trip_join_success_body, ratio)) },
-            confirmButton = {
-                TextButton(onClick = { vm.clearJoinFeedback() }) {
-                    Text(stringResource(R.string.common_ok))
-                }
-            },
-        )
-    }
-
-    state.joinError?.let { err ->
-        val msg = when (err) {
-            "login_required" -> stringResource(R.string.trip_join_need_login)
-            "no_spots" -> stringResource(R.string.trip_join_no_spots)
-            else -> err
+    val bookingDone = innerNav.currentBackStackEntry
+        ?.savedStateHandle
+        ?.getStateFlow("trip_booking_done", false)
+        ?.collectAsState()
+    LaunchedEffect(bookingDone?.value) {
+        if (bookingDone?.value == true) {
+            innerNav.currentBackStackEntry?.savedStateHandle?.set("trip_booking_done", false)
+            vm.load()
         }
-        AlertDialog(
-            onDismissRequest = { vm.clearJoinFeedback() },
-            title = { Text(stringResource(R.string.trip_join_error_title)) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { vm.clearJoinFeedback() }) {
-                    Text(stringResource(R.string.common_ok))
-                }
-            },
-        )
     }
 
     if (showJoinConfirm) {
@@ -622,7 +1156,6 @@ fun TripDetailRoute(graph: AppGraph, tripId: String, innerNav: NavController) {
                         showJoinConfirm = false
                         vm.joinTrip()
                     },
-                    enabled = !state.joinInProgress,
                 ) {
                     Text(stringResource(R.string.trip_join_confirm))
                 }
@@ -635,457 +1168,162 @@ fun TripDetailRoute(graph: AppGraph, tripId: String, innerNav: NavController) {
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.trip_detail_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
-                    if (state.canManageTrip) {
-                        TextButton(
-                            onClick = { innerNav.navigate(InnerRoutes.tripEdit(tripId)) },
+    state.joinSuccessMessage?.let { ratio ->
+        val chatWarn = state.joinChatWarning
+        AlertDialog(
+            onDismissRequest = { vm.clearJoinFeedback() },
+            title = { Text(stringResource(R.string.trip_join_success_title)) },
+            text = {
+                Text(
+                    buildString {
+                        append(stringResource(R.string.trip_join_success_body, ratio))
+                        if (!chatWarn.isNullOrBlank()) {
+                            append("\n\n")
+                            append(chatWarn)
+                        }
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.clearJoinFeedback() }) {
+                    Text(stringResource(R.string.common_ok))
+                }
+            },
+        )
+    }
+
+    state.joinError?.let { err ->
+        val msg = when (err) {
+            "login_required" -> stringResource(R.string.trip_join_need_login)
+            "no_spots" -> stringResource(R.string.trip_join_no_spots)
+            "own_trip" -> stringResource(R.string.trip_cannot_book_own)
+            else -> err
+        }
+        AlertDialog(
+            onDismissRequest = { vm.clearJoinFeedback() },
+            title = { Text(stringResource(R.string.trip_join_error_title)) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.clearJoinFeedback()
+                        if (err == "login_required") onSignIn()
+                    },
+                ) {
+                    Text(
+                        stringResource(
+                            if (err == "login_required") R.string.auth_sign_in else R.string.common_ok,
+                        ),
+                    )
+                }
+            },
+        )
+    }
+
+    state.tripChatError?.let { err ->
+        AlertDialog(
+            onDismissRequest = { vm.clearTripChatError() },
+            title = { Text(stringResource(R.string.trip_join_error_title)) },
+            text = { Text(err) },
+            confirmButton = {
+                TextButton(onClick = { vm.clearTripChatError() }) {
+                    Text(stringResource(R.string.common_ok))
+                }
+            },
+        )
+    }
+
+    Scaffold(containerColor = iosChromePageBackground(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.trip_detail_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.canManageTrip || state.isTripParticipant) {
+                            TextButton(
+                                onClick = {
+                                    vm.openTripGroupChat { conversationId ->
+                                        innerNav.navigate(InnerRoutes.tripGroupChatOpen(conversationId))
+                                    }
+                                },
+                                enabled = !state.openingTripChat,
+                            ) {
+                                if (state.openingTripChat) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text(stringResource(R.string.trip_group_chat))
+                                }
+                            }
+                        }
+                        if (state.canManageTrip) {
+                            TextButton(
+                                onClick = { innerNav.navigate(InnerRoutes.tripEdit(tripId)) },
+                            ) {
+                                Text(stringResource(R.string.trip_manage_edit))
+                            }
+                        } else if (
+                            state.loggedIn &&
+                            !state.canManageTrip &&
+                            !state.isTripParticipant &&
+                            state.manageResolveError.isNullOrBlank()
                         ) {
-                            Text(stringResource(R.string.trip_manage_edit))
+                            val t = state.trip
+                            val spotsOpen = t != null &&
+                                (t.totalSpots ?: 0) > 0 &&
+                                (t.bookedSpots ?: 0) < (t.totalSpots ?: 0)
+                            val freeJoin = t != null &&
+                                !tripRequiresPayment(t.priceDetails, t.additionalExpenses)
+                            if (freeJoin) {
+                                TextButton(
+                                    onClick = { showJoinConfirm = true },
+                                    enabled = spotsOpen && !state.joinInProgress,
+                                ) {
+                                    if (state.joinInProgress) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Text(stringResource(R.string.trip_join_confirm))
+                                    }
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = { innerNav.navigate(InnerRoutes.tripBook(tripId)) },
+                                    enabled = spotsOpen && !state.joinInProgress,
+                                ) {
+                                    Text(stringResource(R.string.explore_book))
+                                }
+                            }
                         }
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
-            state.loading -> Box(
-                Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-            state.error != null -> Column(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.error ?: stringResource(R.string.common_error))
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { vm.load() }) {
-                    Text(stringResource(R.string.common_retry))
-                }
-            }
-            state.trip != null -> {
-                val t = state.trip!!
-                val participantRows = t.participantUserRows()
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
+            when {
+                state.loading -> Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        t.listTitle(),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    listOfNotNull(t.region, t.country).joinToString(", ").takeIf { it.isNotBlank() }?.let { location ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            location,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    t.hotelLabel?.takeIf { it.isNotBlank() }?.let { h ->
-                        Text(
-                            stringResource(R.string.trip_detail_hotel, h),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    t.yachtLabel?.takeIf { it.isNotBlank() }?.let { y ->
-                        Text(
-                            stringResource(R.string.trip_detail_yacht, y),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    t.startDate?.let { Text(stringResource(R.string.trip_dates, it, t.endDate ?: "—")) }
-                    val orgId = t.organizerId?.trim().orEmpty()
-                    if (t.organizerType?.equals("dive_center", ignoreCase = true) == true && orgId.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        TextButton(onClick = { innerNav.navigate(InnerRoutes.diveCenterPublic(orgId)) }) {
-                            Text(stringResource(R.string.trip_detail_open_organizer_center))
-                        }
-                    }
-                    if (t.organizerType?.equals("user", ignoreCase = true) == true && orgId.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        TextButton(onClick = { innerNav.navigate(InnerRoutes.userProfile(orgId)) }) {
-                            Text(stringResource(R.string.trip_detail_open_organizer_profile))
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    t.description?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                    Spacer(Modifier.height(16.dp))
-                    val spots = t.totalSpots ?: 0
-                    val booked = t.bookedSpots ?: 0
-                    if (spots > 0) {
-                        Text(
-                            stringResource(R.string.trip_spots_format, booked, spots),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    t.minimumCertificationLevel?.let {
-                        Spacer(Modifier.height(8.dp))
-                        Text(stringResource(R.string.trip_min_cert, it), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    t.minimumDives?.takeIf { it > 0 }?.let { md ->
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            stringResource(R.string.trip_detail_min_dives, md),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val yesStr = stringResource(R.string.trip_detail_yes)
-                    val noStr = stringResource(R.string.trip_detail_no)
-                    Text(
-                        stringResource(
-                            R.string.trip_detail_nitrox_line,
-                            if (t.nitroxAvailable == true) yesStr else noStr,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        stringResource(
-                            R.string.trip_detail_equipment_line,
-                            if (t.equipmentRentalAvailable == true) yesStr else noStr,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    val isDaily = t.tripType?.equals("daily", ignoreCase = true) == true
-                    val pd = t.priceDetails
-                    val roomRows = parseRoomPrices(pd)
-                    val cabinRows = parseCabinPrices(pd)
-                    val rootDiv = pd.rootDivingPrice()
-                    val rootNon = pd.rootNonDivingPrice()
-                    val hasStructuredPrices =
-                        (isDaily && roomRows.isNotEmpty()) || (!isDaily && cabinRows.isNotEmpty())
-                    val hasRootPrices = rootDiv != null || rootNon != null
-                    if (hasStructuredPrices || hasRootPrices) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            stringResource(R.string.trip_detail_section_prices),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            stringResource(R.string.trip_detail_prices_currency, priceDetailsCurrency(pd)),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        when {
-                            isDaily && roomRows.isNotEmpty() ->
-                                roomRows.forEach { r ->
-                                    Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                        ),
-                                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                                    ) {
-                                        Column(Modifier.padding(12.dp)) {
-                                            Text(r.roomType, style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                stringResource(
-                                                    R.string.trip_create_room_line,
-                                                    r.roomCount,
-                                                    formatTripMoney(r.divingPrice),
-                                                    formatTripMoney(r.nonDivingPrice),
-                                                ),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            !isDaily && cabinRows.isNotEmpty() ->
-                                cabinRows.forEach { c ->
-                                    Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                        ),
-                                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                                    ) {
-                                        Column(Modifier.padding(12.dp)) {
-                                            Text(c.cabinType, style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                stringResource(
-                                                    R.string.trip_create_cabin_line,
-                                                    c.cabinCount,
-                                                    formatTripMoney(c.divingPrice),
-                                                    formatTripMoney(c.nonDivingPrice),
-                                                ),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            hasRootPrices -> {
-                                val dStr = rootDiv?.let { formatTripMoney(it) } ?: "—"
-                                val nStr = rootNon?.let { formatTripMoney(it) } ?: "—"
-                                Text(
-                                    stringResource(R.string.trip_detail_simple_prices, dStr, nStr),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                    }
-                    val courseIds = t.availableCourses.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
-                    if (courseIds.isNotEmpty() || state.loadingCourseNames) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            stringResource(R.string.trip_detail_section_courses),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        if (state.loadingCourseNames) {
-                            Spacer(Modifier.height(6.dp))
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Spacer(Modifier.height(6.dp))
-                            courseIds.forEach { cid ->
-                                val label = state.courseLabels[cid] ?: cid
-                                Text(
-                                    "· $label",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                    t.programDays?.takeIf { it.size() > 0 }?.let { arr ->
-                        val programParsed = parseProgramDaysFromJson(arr)
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            stringResource(R.string.trip_detail_section_program),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        if (programParsed.isNotEmpty()) {
-                            programParsed.forEach { day ->
-                                Card(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                                    ),
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                                ) {
-                                    Column(Modifier.padding(12.dp)) {
-                                        Text(day.dateYmd, style = MaterialTheme.typography.titleSmall)
-                                        if (day.description.isNotBlank()) {
-                                            Text(
-                                                day.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Spacer(Modifier.height(6.dp))
-                                        }
-                                        day.activities.forEach { act ->
-                                            Text(
-                                                stringResource(
-                                                    R.string.trip_detail_program_activity_line,
-                                                    act.time.ifBlank { "—" },
-                                                    act.activity.ifBlank { "—" },
-                                                ),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            act.notes?.takeIf { it.isNotBlank() }?.let { n ->
-                                                Text(
-                                                    n,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(start = 8.dp, top = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                                ),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                            ) {
-                                Text(
-                                    prettyGson.toJson(arr),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    modifier = Modifier.padding(12.dp),
-                                )
-                            }
-                        }
-                    }
-                    val expenseRows = parseTripAdditionalExpenseRows(t.additionalExpenses)
-                    if (expenseRows.isNotEmpty()) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            stringResource(R.string.trip_detail_section_expenses),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        expenseRows.forEach { row ->
-                            val money = buildString {
-                                row.cost?.let { append(formatTripMoney(it)) }
-                                if (row.currency.isNotBlank()) {
-                                    if (isNotEmpty()) append(' ')
-                                    append(row.currency)
-                                }
-                            }.ifBlank { "—" }
-                            Text(
-                                stringResource(
-                                    R.string.trip_detail_expense_row,
-                                    row.expenseType.ifBlank { "—" },
-                                    row.description.ifBlank { "—" },
-                                    money,
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(vertical = 4.dp),
-                            )
-                        }
-                    }
-                    val photoUrls = t.photos.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
-                    if (photoUrls.isNotEmpty()) {
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            stringResource(R.string.trip_detail_section_photos),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(photoUrls) { raw ->
-                                val url = absoluteMediaUrl(state.imageApiRoot, raw)
-                                AsyncImage(
-                                    model = url,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .width(168.dp)
-                                        .height(112.dp),
-                                    contentScale = ContentScale.Crop,
-                                )
-                            }
-                        }
-                    }
-                    if (participantRows.isNotEmpty()) {
-                        Spacer(Modifier.height(20.dp))
-                        Text(
-                            stringResource(R.string.trip_participants_title),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            stringResource(R.string.trip_participants_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (state.participantsNamesLoading) {
-                            Spacer(Modifier.height(8.dp))
-                            CircularProgressIndicator(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .padding(vertical = 4.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        participantRows.forEach { (userId, joinedAt) ->
-                            val display = state.participantDisplayNames[userId] ?: userId
-                            val showIdUnderName = display != userId
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .clickable { innerNav.navigate(InnerRoutes.userProfile(userId)) },
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                            ) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(
-                                        display,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    if (showIdUnderName) {
-                                        Text(
-                                            userId,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    Text(
-                                        stringResource(R.string.trip_participant_profile_cta),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    joinedAt?.takeIf { it.isNotBlank() }?.let { ja ->
-                                        Text(
-                                            stringResource(R.string.trip_participant_joined_at, ja),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val canJoin = state.loggedIn && spots > 0 && booked < spots
-                    if (canJoin || state.loggedIn) {
-                        Spacer(Modifier.height(24.dp))
-                        if (state.joinInProgress) {
-                            CircularProgressIndicator(Modifier.padding(vertical = 8.dp))
-                        } else if (canJoin) {
-                            Button(
-                                onClick = { showJoinConfirm = true },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(stringResource(R.string.trip_join_reserve_button))
-                            }
-                        } else if (state.loggedIn && spots > 0 && booked >= spots) {
-                            Text(
-                                stringResource(R.string.trip_join_full),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            stringResource(R.string.trip_join_login_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator()
                 }
+                state.error != null -> IosErrorState(
+                    error = state.error,
+                    onRetry = { vm.load() },
+                )
+                state.trip != null -> TripDetailContent(
+                    trip = state.trip!!,
+                    state = state,
+                    innerNav = innerNav,
+                    onSignIn = onSignIn,
+                )
             }
         }
     }
 }
-
-private fun formatTripMoney(v: Double): String =
-    if (kotlin.math.abs(v - v.toLong().toDouble()) < 1e-9) {
-        v.toLong().toString()
-    } else {
-        String.format(Locale.US, "%.2f", v)
-    }

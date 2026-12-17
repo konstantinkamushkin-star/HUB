@@ -3,6 +3,7 @@ package com.divehub.app.ui.main
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,11 +20,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.divehub.app.ui.components.IosLargeTitle
 import com.divehub.app.ui.theme.IosDesign
 
 /**
- * Inline title row + divider for main diver tabs. Top safe area is applied by
- * [DiverAppShell] (Scaffold content insets) — do not add [statusBarsPadding] here.
+ * iOS-style large navigation title for diver tab screens (34pt bold, leading).
+ * Prefer this over [DiverTabScreenHeader] for main tab roots (Feed, Logbook, Profile, etc.).
+ */
+@Composable
+fun DiverTabLargeTitleHeader(
+    title: String,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    IosLargeTitle(title = title, trailing = trailing)
+}
+
+/**
+ * Inline centered title row + divider (legacy Material-style chrome).
+ * Use [DiverTabLargeTitleHeader] for iOS large-title parity on main tabs.
  */
 @Composable
 fun DiverTabScreenHeader(

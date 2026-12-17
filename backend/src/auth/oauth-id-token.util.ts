@@ -34,6 +34,8 @@ function appleSigningKey(
 export type AppleIdTokenPayload = jwt.JwtPayload & {
   sub: string;
   email?: string;
+  /** Apple may send boolean or string; Work & School accounts can be false. */
+  email_verified?: boolean | string;
 };
 
 export async function verifyAppleIdentityToken(

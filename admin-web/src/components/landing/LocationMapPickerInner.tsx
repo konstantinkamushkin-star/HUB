@@ -11,6 +11,8 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
+import { partnerCopy } from "@/lib/partner-copy";
 
 /** Как в iOS DiveCenterRegistrationView: MKCoordinateRegion center ~25, -40, span 45. */
 const DEFAULT_CENTER: [number, number] = [25.0, -40.0];
@@ -76,6 +78,8 @@ export function LocationMapPickerInner({
   hasFullAddress,
   appearance,
 }: LocationMapPickerInnerProps) {
+  const { lang } = usePublicLocale();
+  const t = partnerCopy(lang);
   const [mounted, setMounted] = useState(false);
   const [geocodeLoading, setGeocodeLoading] = useState(false);
   const [geocodeError, setGeocodeError] = useState<string | null>(null);
@@ -106,14 +110,14 @@ export function LocationMapPickerInner({
     setGeocodeError(null);
     if (!hasFullAddress()) {
       setGeocodeError(
-        "Для поиска укажите страну, город и адрес (улицу).",
+        t.mapNeedAddress,
       );
       return;
     }
     const query = buildAddressLine().trim();
     if (!query) {
       setGeocodeError(
-        "Для поиска укажите страну, город и адрес (улицу).",
+        t.mapNeedAddress,
       );
       return;
     }
@@ -123,14 +127,14 @@ export function LocationMapPickerInner({
         `/api/geocode?q=${encodeURIComponent(query)}`,
       );
       if (!res.ok) {
-        setGeocodeError("Не удалось найти адрес. Повторите попытку или укажите точку на карте.");
+        setGeocodeError(t.mapSearchFailed);
         return;
       }
       const raw: unknown = await res.json();
       const list = Array.isArray(raw) ? raw : [];
       if (list.length === 0) {
         setGeocodeError(
-          "Адрес не найден. Уточните адрес или укажите точку на карте.",
+          t.mapNotFound,
         );
         return;
       }
@@ -138,13 +142,13 @@ export function LocationMapPickerInner({
       const la = first.lat != null ? Number(first.lat) : NaN;
       const lo = first.lon != null ? Number(first.lon) : NaN;
       if (Number.isNaN(la) || Number.isNaN(lo)) {
-        setGeocodeError("Некорректный ответ поиска");
+        setGeocodeError(t.mapBadResponse);
         return;
       }
       onChange(la, lo);
     } catch {
       setGeocodeError(
-        "Не удалось найти адрес. Повторите попытку или укажите точку на карте.",
+        t.mapSearchFailed,
       );
     } finally {
       setGeocodeLoading(false);
@@ -167,7 +171,7 @@ export function LocationMapPickerInner({
       <div
         className={`flex h-[240px] items-center justify-center rounded-xl border ${boxBorder} text-sm ${labelMuted}`}
       >
-        Загрузка карты…
+        {t.mapLoading}
       </div>
     );
   }
@@ -178,12 +182,9 @@ export function LocationMapPickerInner({
         <p
           className={`text-sm font-medium ${appearance === "light" ? "text-slate-800" : "text-zinc-100"}`}
         >
-          Точка на карте
+          {t.mapSection}
         </p>
-        <p className={`mt-1 text-xs ${labelMuted}`}>
-          Нажмите на карту, чтобы поставить метку, или укажите страну, город и
-          адрес выше и нажмите «Найти на карте по адресу».
-        </p>
+        <p className={`mt-1 text-xs ${labelMuted}`}>{t.mapHint}</p>
       </div>
 
       <div
@@ -215,7 +216,7 @@ export function LocationMapPickerInner({
         disabled={geocodeLoading}
         onClick={() => void geocodeFromAddressFields()}
       >
-        {geocodeLoading ? "Поиск…" : "Найти на карте по адресу"}
+        {geocodeLoading ? t.mapSearching : t.mapFind}
       </button>
 
       {geocodeError ? (
@@ -225,11 +226,9 @@ export function LocationMapPickerInner({
       ) : null}
 
       {position ? (
-        <p className={`text-xs ${labelMuted}`}>Место выбрано.</p>
+        <p className={`text-xs ${labelMuted}`}>{t.mapSelected}</p>
       ) : (
-        <p className={`text-xs ${labelMuted}`}>
-          Выберите точку на карте или сначала найдите адрес.
-        </p>
+        <p className={`text-xs ${labelMuted}`}>{t.mapPick}</p>
       )}
     </div>
   );

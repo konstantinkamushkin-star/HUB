@@ -1,0 +1,273 @@
+{
+  "source": "https://diventuresmag.com/dive-guide/",
+  "sitemap": "https://diventuresmag.com/dive_site-sitemap1.xml",
+  "permission_note": "Project owner affirmed written permission from Diventures Magazine for reuse in DiveHub.",
+  "attribution": "Diventures Magazine — used with permission",
+  "sites": [
+    {
+      "name": "Dive Sites",
+      "source_page": "https://diventuresmag.com/ar/dive-sites/",
+      "country_hint": null,
+      "map_images": [],
+      "best_map": null
+    },
+    {
+      "name": "Dive Sites",
+      "source_page": "https://diventuresmag.com/es/dive-sites/",
+      "country_hint": null,
+      "map_images": [],
+      "best_map": null
+    },
+    {
+      "name": "Dive Sites",
+      "source_page": "https://diventuresmag.com/dive-sites/",
+      "country_hint": null,
+      "map_images": [],
+      "best_map": null
+    },
+    {
+      "name": "Sha’ab Abu Nuhas",
+      "source_page": "https://diventuresmag.com/dive-sites/shaab-abu-nuhas-dive-guide/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image abunuhas wrecks map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/abunuhas-wrecks-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/09/abunuhas-wrecks-map.jpg"
+    },
+    {
+      "name": "Blue Hole — Dahab",
+      "source_page": "https://diventuresmag.com/dive-sites/blue-hole-dahab-dive-guide/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image blue hole dahab dive map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/blue-hole-dahab-dive-map.jpg"
+        },
+        {
+          "label": "Surface Map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/blue-hole.jpg"
+        },
+        {
+          "label": "Underwater Map the bells blue hole dahab dive map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/the-bells-blue-hole-dahab-dive-map.jpg"
+        },
+        {
+          "label": "Site Diagram",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/the-saddle-blue-hole-dahab-dive-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/09/the-bells-blue-hole-dahab-dive-map.jpg"
+    },
+    {
+      "name": "Elphinstone Reef",
+      "source_page": "https://diventuresmag.com/dive-sites/elphinstone-reef-dive-guide/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Surface Map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/Elphinstone_001.jpg"
+        },
+        {
+          "label": "Underwater Map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/Elphinstone_reef01.jpg"
+        },
+        {
+          "label": "Site Diagram",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/09/Elphinstone_reef.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/09/Elphinstone_reef.jpg"
+    },
+    {
+      "name": "Four Kings Raja Ampat",
+      "source_page": "https://diventuresmag.com/dive-sites/four-kings-raja-ampat-dive-guide/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/Four-Kings-Raja-Ampat-dive-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/Four-Kings-Raja-Ampat-dive-map.jpg"
+    },
+    {
+      "name": "Jackson Reef",
+      "source_page": "https://diventuresmag.com/dive-sites/jackson-reef-dive-guide/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image jackson reef sive map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/jackson-reef-sive-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/jackson-reef-sive-map.jpg"
+    },
+    {
+      "name": "Yonaguni Monument (Underwater Ruins)",
+      "source_page": "https://diventuresmag.com/dive-sites/yonaguni-monument-underwater-ruins-dive-site/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image Yonaguni Monument (Underwater Ruins) dive map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/Yonaguni-Monument-Underwater-Ruins-dive-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/Yonaguni-Monument-Underwater-Ruins-dive-map.jpg"
+    },
+    {
+      "name": "Cabo Pearce",
+      "source_page": "https://diventuresmag.com/dive-sites/cabo-pearce-dive-site/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/Cabo-Pearce-Dive-Map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/Cabo-Pearce-Dive-Map.jpg"
+    },
+    {
+      "name": "Shark & Yolanda Reef",
+      "source_page": "https://diventuresmag.com/dive-sites/shark-yolanda-reef/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image shark and yolanda reef dive map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/shark-and-yolanda-reef-dive-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/shark-and-yolanda-reef-dive-map.jpg"
+    },
+    {
+      "name": "Roca Partida",
+      "source_page": "https://diventuresmag.com/dive-sites/roca-partida/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Surface Map Roca Partida plan",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/Roca-Partida-plan.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/Roca-Partida-plan.jpg"
+    },
+    {
+      "name": "The Brothers Islands",
+      "source_page": "https://diventuresmag.com/dive-sites/the-brothers-islands/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image Big Brother Island Dive map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/Big-Brother-Island-Dive-map.jpg"
+        },
+        {
+          "label": "Site Diagram",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/08/Small-Brother-Island-Dive-Map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/08/Big-Brother-Island-Dive-map.jpg"
+    },
+    {
+      "name": "Darwin’s Arch (Pillars of Evolution)",
+      "source_page": "https://diventuresmag.com/dive-sites/darwins-arch-pillars-of-evolution/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Darwins-Arch-Pillars-of-Evolution-site-map.jpg"
+        },
+        {
+          "label": "Underwater Map Darwin’s Arch (Pillars of Evolution) surface map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Darwins-Arch-Pillars-of-Evolution-surface-map.jpg"
+        },
+        {
+          "label": "Site Diagram Darwin’s Arch (Pillars of Evolution) underwater map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Darwins-Arch-Pillars-of-Evolution-underwater-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Darwins-Arch-Pillars-of-Evolution-underwater-map.jpg"
+    },
+    {
+      "name": "Daedalus (Abo Kizan) Reef",
+      "source_page": "https://diventuresmag.com/dive-sites/daedalus-abo-kizan-reef/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Daedalus-Reef-Site-map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Daedalus-Reef-Site-map.jpg"
+    },
+    {
+      "name": "Rocky Island",
+      "source_page": "https://diventuresmag.com/dive-sites/rocky-island/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image Rocky Island Dive Map Top View",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Rocky-Island-Dive-Map-Top-View.jpg"
+        },
+        {
+          "label": "Underwater Map Rocky Island Dive Map North.east Point",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Rocky-Island-Dive-Map-North.east-Point.jpg"
+        },
+        {
+          "label": "Site Diagram Rocky Island Dive Map South.West Point",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Rocky-Island-Dive-Map-South.West-Point.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Rocky-Island-Dive-Map-North.east-Point.jpg"
+    },
+    {
+      "name": "Rasdhoo Beyru",
+      "source_page": "https://diventuresmag.com/dive-sites/rasdhoo-beyru-dive-site/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image Rasdhoo Beyru Site Map",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Rasdhoo-Beyru-Site-Map.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Rasdhoo-Beyru-Site-Map.jpg"
+    },
+    {
+      "name": "Careless Reef",
+      "source_page": "https://diventuresmag.com/dive-sites/careless-reef-dive-site/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Site Diagram",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Careless-Reef-Dive-Site-Diventures-Dive-Guide.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Careless-Reef-Dive-Site-Diventures-Dive-Guide.jpg"
+    },
+    {
+      "name": "Umm Gammar",
+      "source_page": "https://diventuresmag.com/dive-sites/umm-gammar-dive-site/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Site Diagram",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Umm-Gammar-Dive-Site-Diventures-Dive-Guide.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Umm-Gammar-Dive-Site-Diventures-Dive-Guide.jpg"
+    },
+    {
+      "name": "Shabrour Umm Gammar",
+      "source_page": "https://diventuresmag.com/dive-sites/shabrour-umm-gammar/",
+      "country_hint": null,
+      "map_images": [
+        {
+          "label": "Featured Image a map for Shabrour Umm Gammar Dive Site in Hurghada Red Sea",
+          "url": "https://diventuresmag.com/wp-content/uploads/2026/07/Shabrour-Umm-Gammar-Dive-Site-Map-.-Diventures-Magazine.jpg"
+        }
+      ],
+      "best_map": "https://diventuresmag.com/wp-content/uploads/2026/07/Shabrour-Umm-Gammar-Dive-Site-Map-.-Diventures-Magazine.jpg"
+    }
+  ]
+}

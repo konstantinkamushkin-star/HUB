@@ -1,13 +1,21 @@
 "use client";
 
+import { PanelBusy, PanelText } from "@/components/panel/PanelBusy";
+import { usePublicLocale } from "@/components/landing/PublicLocale";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiRequest, type ApiResult } from "@/lib/api";
 import { getStoredUser } from "@/lib/auth";
+import {
+  contributionStatusLabel,
+  contributionTypeLabel,
+  contributionsCopy,
+} from "@/lib/contributions-copy";
 
 type ContributionRow = {
   id: string;
   contribution_type: string;
   dive_site_id: string | null;
+  diveSiteName?: string | null;
   submitter_user_id: string;
   proposed_data: Record<string, unknown>;
   message: string | null;
@@ -35,19 +43,6 @@ type ThreadMsg = {
   createdAt: string;
 };
 
-function typeLabel(t: string): string {
-  if (t === "correction") return "Исправление";
-  if (t === "new_site") return "Новый сайт";
-  return t;
-}
-
-function statusLabel(s: string): string {
-  if (s === "pending") return "Ожидает";
-  if (s === "approved") return "Принято";
-  if (s === "rejected") return "Отклонено";
-  return s;
-}
-
 function pickString(data: Record<string, unknown>, key: string): string | null {
   const v = data[key];
   if (typeof v === "string" && v.trim()) return v.trim();
@@ -72,6 +67,8 @@ function formatList(v: unknown): string[] {
 }
 
 function ProposedDataView({ data }: { data: Record<string, unknown> }) {
+  const { lang } = usePublicLocale();
+  const t = contributionsCopy(lang);
   const name =
     pickString(data, "name") ?? pickString(data, "localized_name") ?? "—";
   const country = pickString(data, "country");
@@ -109,7 +106,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
         {address ? (
           <div className="sm:col-span-2">
             <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-              Адрес
+              {t.address}
             </dt>
             <dd className="mt-0.5 text-sm text-zinc-200">{address}</dd>
           </div>
@@ -118,7 +115,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
         {description ? (
           <div className="sm:col-span-2">
             <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-              Описание
+              {t.description}
             </dt>
             <dd className="mt-0.5 whitespace-pre-wrap text-sm leading-relaxed text-zinc-300">
               {description}
@@ -129,7 +126,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
         {lat != null && lng != null ? (
           <div>
             <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-              Координаты
+              {t.coordinates}
             </dt>
             <dd className="mt-0.5 font-mono text-sm text-emerald-300/95">
               {lat.toFixed(6)}, {lng.toFixed(6)}
@@ -140,7 +137,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
                   rel="noopener noreferrer"
                   className="ml-2 inline-block text-xs font-sans text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:text-sky-300"
                 >
-                  Карта ↗
+                  {t.map}
                 </a>
               ) : null}
             </dd>
@@ -150,7 +147,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
         {(depthMin != null || depthMax != null) && (
           <div>
             <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-              Глубина, м
+              {t.depth}
             </dt>
             <dd className="mt-0.5 text-sm text-zinc-200">
               {depthMin != null ? depthMin : "—"} — {depthMax != null ? depthMax : "—"}
@@ -161,7 +158,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
         {diff !== undefined && diff !== null ? (
           <div>
             <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-              Сложность
+              {t.difficulty}
             </dt>
             <dd className="mt-0.5 text-sm text-zinc-200">{String(diff)}</dd>
           </div>
@@ -171,7 +168,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
       {siteTypes.length > 0 ? (
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-            Типы сайта
+            {t.siteTypes}
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {siteTypes.map((t) => (
@@ -189,7 +186,7 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
       {accessTypes.length > 0 ? (
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-            Доступ
+            {t.access}
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {accessTypes.map((t) => (
@@ -207,25 +204,76 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
       {marine.length > 0 ? (
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-            Обитатели / интерес
+            {t.marine}
           </p>
           <p className="mt-1 text-sm text-zinc-400">{marine.join(" · ")}</p>
         </div>
       ) : null}
 
       {(photos.length > 0 || videos.length > 0) && (
-        <p className="text-xs text-zinc-500">
-          Вложения:{" "}
-          {photos.length > 0 ? `${photos.length} фото` : null}
-          {photos.length > 0 && videos.length > 0 ? ", " : null}
-          {videos.length > 0 ? `${videos.length} видео` : null}
-        </p>
+        <div className="space-y-2">
+          <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+            {t.attachments}
+            {photos.length > 0 ? t.photos(photos.length) : ""}
+            {videos.length > 0 ? t.videos(videos.length) : ""}
+          </p>
+          {photos.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {photos.map((url) => {
+                const src = url.startsWith("http")
+                  ? url
+                  : url.startsWith("/")
+                    ? `/api-proxy${url.replace(/^\/api/, "")}`
+                    : url;
+                const label = url.split("/").pop()?.split("?")[0] || url;
+                return (
+                  <a
+                    key={url}
+                    href={src}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
+                    title={label}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={src}
+                      alt={label}
+                      className="h-20 w-28 object-cover"
+                      onError={(e) => {
+                        const el = e.currentTarget;
+                        el.style.display = "none";
+                        const sib = el.nextElementSibling as HTMLElement | null;
+                        if (sib) sib.hidden = false;
+                      }}
+                    />
+                    <span
+                      hidden
+                      className="block max-w-[7rem] truncate px-2 py-3 font-mono text-[10px] text-zinc-500"
+                    >
+                      {label}
+                    </span>
+                  </a>
+                );
+              })}
+            </div>
+          ) : null}
+          {videos.length > 0 ? (
+            <ul className="space-y-1 font-mono text-[11px] text-zinc-500">
+              {videos.map((url) => (
+                <li key={url} className="truncate">
+                  {url.split("/").pop()?.split("?")[0] || url}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       )}
 
       <details className="group rounded-lg border border-zinc-800 bg-black/25">
         <summary className="cursor-pointer list-none px-3 py-2 text-xs text-zinc-500 transition hover:text-zinc-400">
-          <span className="group-open:hidden">Все поля (JSON) ▾</span>
-          <span className="hidden group-open:inline">Все поля (JSON) ▴</span>
+          <span className="group-open:hidden">{t.allFields} ▾</span>
+          <span className="hidden group-open:inline">{t.allFields} ▴</span>
         </summary>
         <pre className="max-h-56 overflow-auto border-t border-zinc-800/80 p-3 font-mono text-[11px] leading-relaxed text-zinc-400">
           {JSON.stringify(data, null, 2)}
@@ -236,6 +284,8 @@ function ProposedDataView({ data }: { data: Record<string, unknown> }) {
 }
 
 export function DiveSiteContributionsClient() {
+  const { lang } = usePublicLocale();
+  const t = contributionsCopy(lang);
   const [statusFilter, setStatusFilter] = useState<string>("pending");
   const [rows, setRows] = useState<ContributionRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -265,7 +315,7 @@ export function DiveSiteContributionsClient() {
     );
     setThreadMsgLoading(false);
     if (!res.ok) {
-      setThreadMsgError(res.errorMessage ?? "Не удалось загрузить сообщения");
+      setThreadMsgError(res.errorMessage ?? t.messagesError);
       setThreadMessages([]);
       return;
     }
@@ -275,7 +325,7 @@ export function DiveSiteContributionsClient() {
         ? raw.messages
         : [];
     setThreadMessages(list);
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!threadMessages.length) return;
@@ -293,7 +343,7 @@ export function DiveSiteContributionsClient() {
       `/admin/dive-site-contributions${q}`,
     );
     if (!res.ok) {
-      setListError(res.errorMessage || "Не удалось загрузить заявки");
+      setListError(res.errorMessage || t.loadError);
       setRows([]);
     } else {
       const body = res.data;
@@ -304,7 +354,7 @@ export function DiveSiteContributionsClient() {
       setRows(list);
     }
     setLoading(false);
-  }, [statusFilter]);
+  }, [statusFilter, t]);
 
   useEffect(() => {
     void load();
@@ -344,7 +394,7 @@ export function DiveSiteContributionsClient() {
 
     setChatLoading(false);
     if (!res?.ok) {
-      setChatError(lastMessage || "Не удалось получить чат");
+      setChatError(lastMessage || t.chatError);
       return;
     }
     const body = res.data;
@@ -353,7 +403,7 @@ export function DiveSiteContributionsClient() {
         ? body.data
         : null;
     if (!payload) {
-      setChatError("Пустой ответ сервера");
+      setChatError(t.emptyServer);
       return;
     }
     setChatInfo(payload);
@@ -379,7 +429,7 @@ export function DiveSiteContributionsClient() {
     });
     setSendBusy(false);
     if (!res.ok) {
-      setThreadMsgError(res.errorMessage ?? "Не удалось отправить");
+      setThreadMsgError(res.errorMessage ?? t.sendError);
       return;
     }
     setDraft("");
@@ -396,7 +446,7 @@ export function DiveSiteContributionsClient() {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setChatError("Не удалось скопировать — выделите ссылку вручную");
+      setChatError(t.copyFailed);
     }
   };
 
@@ -410,7 +460,7 @@ export function DiveSiteContributionsClient() {
     });
     setBusyId(null);
     if (!res.ok) {
-      setActionError(res.errorMessage || "Не удалось применить");
+      setActionError(res.errorMessage || t.applyError);
       return;
     }
     await load();
@@ -430,7 +480,7 @@ export function DiveSiteContributionsClient() {
     );
     setBusyId(null);
     if (!res.ok) {
-      setActionError(res.errorMessage || "Не удалось отклонить");
+      setActionError(res.errorMessage || t.rejectError);
       return;
     }
     setRejectFor(null);
@@ -443,48 +493,36 @@ export function DiveSiteContributionsClient() {
       <header className="space-y-2 border-b border-zinc-800/80 pb-6">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight text-white">
-            Заявки на дайв-сайты
+            {t.title}
           </h1>
           <span
             className="rounded-md border border-emerald-700/50 bg-emerald-950/50 px-2 py-0.5 font-mono text-[11px] text-emerald-200/90"
-            title="Если этой метки нет — открыта старая сборка: пересоберите admin-web на сервере и обновите страницу (в приложении — кнопка ⟳)."
+            title={t.buildHint}
           >
             UI {process.env.NEXT_PUBLIC_GIT_SHA ?? "—"}
           </span>
         </div>
-        <p className="max-w-3xl text-sm leading-relaxed text-zinc-400">
-          Новые точки и правки карточек из приложения. Модераторы:{" "}
-          <strong className="text-zinc-300">ADMIN</strong> и{" "}
-          <strong className="text-zinc-300">SUPER_ADMIN</strong>. Чат с автором
-          ведётся в приложении DiveHub — нажмите «Чат с автором», скопируйте
-          ссылку и откройте на телефоне с установленным приложением.
-        </p>
-        <p className="text-xs text-amber-200/80">
-          Не видите кнопку «Чат с автором» и зелёную метку сборки? Выполните{" "}
-          <code className="rounded bg-zinc-800 px-1">npm run build</code> в{" "}
-          <code className="rounded bg-zinc-800 px-1">admin-web</code>, задеплойте
-          артефакты и в iOS нажмите ⟳ в админ-панели.
-        </p>
+        <p className="max-w-3xl text-sm leading-relaxed text-zinc-400">{t.intro}</p>
       </header>
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm text-zinc-400">Статус</label>
+        <label className="text-sm text-zinc-400">{t.status}</label>
         <select
           className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
         >
-          <option value="pending">Ожидают</option>
-          <option value="approved">Принятые</option>
-          <option value="rejected">Отклонённые</option>
-          <option value="all">Все</option>
+          <option value="pending">{t.filterPending}</option>
+          <option value="approved">{t.filterApproved}</option>
+          <option value="rejected">{t.filterRejected}</option>
+          <option value="all">{t.filterAll}</option>
         </select>
         <button
           type="button"
           className="rounded-lg border border-zinc-600 px-3 py-2 text-sm hover:bg-zinc-800"
           onClick={() => void load()}
         >
-          Обновить
+          <PanelText name="refresh" />
         </button>
       </div>
 
@@ -496,9 +534,9 @@ export function DiveSiteContributionsClient() {
       ) : null}
 
       {loading ? (
-        <p className="text-sm text-zinc-500">Загрузка…</p>
+        <PanelBusy />
       ) : rows.length === 0 ? (
-        <p className="text-sm text-zinc-500">Нет записей.</p>
+        <p className="text-sm text-zinc-500">{t.empty}</p>
       ) : (
         <ul className="space-y-6">
           {rows.map((row) => (
@@ -508,7 +546,7 @@ export function DiveSiteContributionsClient() {
                   <div className="min-w-0 flex-1 space-y-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-lg bg-teal-950/90 px-2.5 py-1 text-xs font-medium text-teal-200 ring-1 ring-teal-700/40">
-                        {typeLabel(row.contribution_type)}
+                        {contributionTypeLabel(t, row.contribution_type)}
                       </span>
                       <span
                         className={`rounded-lg px-2.5 py-1 text-xs font-medium ring-1 ${
@@ -519,31 +557,29 @@ export function DiveSiteContributionsClient() {
                               : "bg-red-950/70 text-red-200 ring-red-800/40"
                         }`}
                       >
-                        {statusLabel(row.status)}
+                        {contributionStatusLabel(t, row.status)}
                       </span>
                     </div>
                     <p className="text-xs text-zinc-500">
-                      {new Date(row.created_at).toLocaleString("ru-RU")} ·{" "}
+                      {new Date(row.created_at).toLocaleString(lang)} ·{" "}
                       <span className="text-zinc-400">
                         {row.submitterEmail ?? row.submitter_user_id}
                       </span>
                     </p>
-                    {row.dive_site_id ? (
-                      <p className="font-mono text-xs text-zinc-500">
-                        ID сайта: {row.dive_site_id}
-                      </p>
+                    {row.diveSiteName ? (
+                      <p className="text-sm text-zinc-200">{t.siteName(row.diveSiteName)}</p>
                     ) : null}
                     {row.message ? (
                       <div className="rounded-xl border border-zinc-700/50 bg-zinc-900/40 px-4 py-3">
                         <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-                          Комментарий автора
+                          {t.authorComment}
                         </p>
                         <p className="mt-1 text-sm text-zinc-200">{row.message}</p>
                       </div>
                     ) : null}
                     {row.status !== "pending" && row.rejection_reason ? (
                       <p className="text-sm text-red-300/90">
-                        Причина отклонения: {row.rejection_reason}
+                        {t.rejection(row.rejection_reason)}
                       </p>
                     ) : null}
                     <div className="rounded-xl border border-zinc-800/80 bg-black/20 p-4">
@@ -558,7 +594,7 @@ export function DiveSiteContributionsClient() {
                       className="rounded-xl border border-sky-600/50 bg-sky-950/40 px-3 py-2.5 text-sm font-medium text-sky-100 transition hover:bg-sky-900/50 disabled:opacity-50"
                       onClick={() => void openSupportChat(row)}
                     >
-                      💬 Чат с автором
+                      {t.chatAuthor}
                     </button>
                     {row.status === "pending" ? (
                       <>
@@ -568,7 +604,7 @@ export function DiveSiteContributionsClient() {
                           className="rounded-xl bg-emerald-600 px-3 py-2.5 text-sm font-medium text-white shadow-lg shadow-emerald-900/20 hover:bg-emerald-500 disabled:opacity-50"
                           onClick={() => void approve(row.id)}
                         >
-                          {busyId === row.id ? "…" : "Одобрить"}
+                          {busyId === row.id ? "…" : t.approve}
                         </button>
                         <button
                           type="button"
@@ -580,7 +616,7 @@ export function DiveSiteContributionsClient() {
                             setActionError(null);
                           }}
                         >
-                          Отклонить
+                          {t.reject}
                         </button>
                       </>
                     ) : null}
@@ -595,10 +631,8 @@ export function DiveSiteContributionsClient() {
       {rejectFor ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-950 p-4 shadow-xl">
-            <h2 className="text-lg font-medium text-white">Отклонить заявку</h2>
-            <p className="mt-2 text-sm text-zinc-400">
-              Укажите причину (необязательно).
-            </p>
+            <h2 className="text-lg font-medium text-white">{t.rejectTitle}</h2>
+            <p className="mt-2 text-sm text-zinc-400">{t.rejectHint}</p>
             <textarea
               className="mt-3 w-full rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-sm text-zinc-100"
               rows={4}
@@ -611,7 +645,7 @@ export function DiveSiteContributionsClient() {
                 className="rounded-lg px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800"
                 onClick={() => setRejectFor(null)}
               >
-                Отмена
+                <PanelText name="cancel" />
               </button>
               <button
                 type="button"
@@ -619,7 +653,7 @@ export function DiveSiteContributionsClient() {
                 className="rounded-lg bg-red-600 px-3 py-2 text-sm text-white hover:bg-red-500 disabled:opacity-50"
                 onClick={() => void reject()}
               >
-                Отклонить
+                {t.reject}
               </button>
             </div>
           </div>
@@ -630,15 +664,12 @@ export function DiveSiteContributionsClient() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-600/50 bg-zinc-950 shadow-2xl">
             <div className="shrink-0 border-b border-zinc-800 p-5 pb-3">
-              <h2 className="text-lg font-semibold text-white">Чат по заявке</h2>
-              <p className="mt-1 text-sm text-zinc-400">
-                Тот же тред, что в приложении: автор заявки и поддержка. Ниже можно
-                писать из браузера.
-              </p>
+              <h2 className="text-lg font-semibold text-white">{t.chatTitle}</h2>
+              <p className="mt-1 text-sm text-zinc-400">{t.chatIntro}</p>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
               {chatLoading ? (
-                <p className="text-sm text-zinc-500">Подготовка чата…</p>
+                <p className="text-sm text-zinc-500">{t.preparing}</p>
               ) : null}
               {chatError ? (
                 <p className="text-sm text-red-400">{chatError}</p>
@@ -647,7 +678,7 @@ export function DiveSiteContributionsClient() {
                 <div className="space-y-4">
                   {chatInfo.submitterEmail ? (
                     <p className="text-sm">
-                      <span className="text-zinc-500">Email автора: </span>
+                      <span className="text-zinc-500">{t.authorEmail} </span>
                       <a
                         href={`mailto:${encodeURIComponent(chatInfo.submitterEmail)}`}
                         className="text-sky-400 underline decoration-sky-500/30 underline-offset-2 hover:text-sky-300"
@@ -659,7 +690,7 @@ export function DiveSiteContributionsClient() {
                   {chatInfo.conversationId && chatInfo.deepLink ? (
                     <details className="rounded-lg border border-zinc-800 bg-zinc-900/40 text-sm">
                       <summary className="cursor-pointer px-3 py-2 text-zinc-400">
-                        Ссылка в приложение
+                        {t.appLink}
                       </summary>
                       <div className="border-t border-zinc-800 px-3 py-2">
                         <div className="flex gap-2">
@@ -673,11 +704,11 @@ export function DiveSiteContributionsClient() {
                             className="shrink-0 rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
                             onClick={() => void copyDeepLink(chatInfo.deepLink!)}
                           >
-                            {copied ? "✓" : "Копировать"}
+                            {copied ? "✓" : t.copy}
                           </button>
                         </div>
                         <p className="mt-2 text-xs text-zinc-500">
-                          ID беседы:{" "}
+                          {t.conversationId}{" "}
                           <code className="text-zinc-400">{chatInfo.conversationId}</code>
                         </p>
                       </div>
@@ -685,17 +716,12 @@ export function DiveSiteContributionsClient() {
                   ) : null}
                   {!chatInfo.conversationId ? (
                     <p className="rounded-lg border border-amber-800/50 bg-amber-950/30 px-3 py-2 text-sm text-amber-200/90">
-                      Чат ещё не создан. На сервере задайте пользователя поддержки:
-                      переменная окружения{" "}
-                      <code className="rounded bg-black/40 px-1 text-xs">
-                        DIVE_SITE_SUPPORT_ADMIN_USER_ID
-                      </code>{" "}
-                      (UUID) или убедитесь, что в базе есть ADMIN / SUPER_ADMIN.
+                      {t.chatMissing}
                     </p>
                   ) : (
                     <>
                       {threadMsgLoading ? (
-                        <p className="text-sm text-zinc-500">Загрузка сообщений…</p>
+                        <p className="text-sm text-zinc-500">{t.loadingMessages}</p>
                       ) : null}
                       {threadMsgError ? (
                         <p className="text-sm text-red-400">{threadMsgError}</p>
@@ -703,7 +729,7 @@ export function DiveSiteContributionsClient() {
                       <div className="max-h-72 space-y-2 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
                         {threadMessages.length === 0 && !threadMsgLoading ? (
                           <p className="text-center text-sm text-zinc-500">
-                            Пока нет сообщений — напишите первым.
+                            {t.noMessages}
                           </p>
                         ) : null}
                         {threadMessages.map((m) => {
@@ -719,10 +745,10 @@ export function DiveSiteContributionsClient() {
                             >
                               <div className="flex items-baseline justify-between gap-2">
                                 <span className="font-medium text-zinc-300">
-                                  {m.senderName ?? "Участник"}
+                                  {m.senderName ?? t.participant}
                                 </span>
                                 <span className="shrink-0 text-[10px] text-zinc-500">
-                                  {new Date(m.createdAt).toLocaleString("ru-RU", {
+                                  {new Date(m.createdAt).toLocaleString(lang, {
                                     day: "2-digit",
                                     month: "2-digit",
                                     hour: "2-digit",
@@ -741,7 +767,7 @@ export function DiveSiteContributionsClient() {
                       <div className="flex gap-2">
                         <textarea
                           className="min-h-[44px] flex-1 resize-none rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600"
-                          placeholder="Сообщение автору…"
+                          placeholder={t.messagePlaceholder}
                           rows={2}
                           value={draft}
                           onChange={(e) => setDraft(e.target.value)}
@@ -758,7 +784,7 @@ export function DiveSiteContributionsClient() {
                           className="shrink-0 self-end rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                           onClick={() => void sendThreadMessage()}
                         >
-                          {sendBusy ? "…" : "Отправить"}
+                          {sendBusy ? "…" : t.send}
                         </button>
                       </div>
                     </>
@@ -780,7 +806,7 @@ export function DiveSiteContributionsClient() {
                     setDraft("");
                   }}
                 >
-                  Закрыть
+                  {t.close}
                 </button>
               </div>
             </div>

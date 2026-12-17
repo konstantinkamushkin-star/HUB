@@ -89,8 +89,88 @@ struct DiverProfilePayload: Codable, Hashable {
     var lookingForBuddy: Bool?
     var privacy: DiverPrivacyPayload?
     var emergency: DiverEmergencyPayload?
+    /// Server-owned optimistic concurrency for `emergency` (do not PATCH as author).
+    var emergencyRev: Int?
+    var emergencyUpdatedAt: String?
+    /// Required when writing `emergency`: last known `emergencyRev` (409 if stale).
+    var expectedEmergencyRev: Int?
     var onboardingCompleted: Bool?
     var adminDashboardLayout: AdminDashboardLayoutPayload?
+    /// Server-owned optimistic concurrency for `adminDashboardLayout` (do not PATCH as author).
+    var adminDashboardLayoutRev: Int?
+    var adminDashboardLayoutUpdatedAt: String?
+    /// Required when writing `adminDashboardLayout`: last known `adminDashboardLayoutRev` (409 if stale).
+    var expectedAdminDashboardLayoutRev: Int?
+    /// Cross-device gear size kits (Android uses the same key + epoch ms fields).
+    var savedGearProfiles: [SavedGearProfilePayload]?
+    /// Server-owned optimistic concurrency for `savedGearProfiles` (do not PATCH as author).
+    var savedGearProfilesRev: Int?
+    var savedGearProfilesUpdatedAt: String?
+    /// Required when writing `savedGearProfiles`: last known `savedGearProfilesRev` (409 if stale).
+    var expectedSavedGearProfilesRev: Int?
+    /// Server-owned notification prefs (PATCH `/users/me/settings/notifications` only).
+    var notificationSettings: NotificationSettingsPayload?
+    var notificationSettingsRev: Int?
+    var notificationSettingsUpdatedAt: String?
+}
+
+struct NotificationSettingsPayload: Codable, Hashable {
+    var pushNotifications: Bool?
+    var bookingReminders: Bool?
+    var friendActivity: Bool?
+    var newMessages: Bool?
+}
+
+/// Wire format shared with Android `GearProfileStored` under `diverProfile.savedGearProfiles`.
+struct SavedGearProfilePayload: Codable, Hashable, Identifiable {
+    let id: String
+    var name: String
+    var items: [SavedGearProfileItemPayload]
+    var createdAtMs: Int64
+    var updatedAtMs: Int64
+}
+
+struct SavedGearProfileItemPayload: Codable, Hashable, Identifiable {
+    let id: String
+    var category: String
+    var size: String
+    var notes: String?
+}
+
+extension GearProfile {
+    func toSavedPayload() -> SavedGearProfilePayload {
+        SavedGearProfilePayload(
+            id: id,
+            name: name,
+            items: items.map {
+                SavedGearProfileItemPayload(
+                    id: $0.id,
+                    category: $0.category.rawValue,
+                    size: $0.size,
+                    notes: $0.notes
+                )
+            },
+            createdAtMs: Int64((createdAt.timeIntervalSince1970 * 1000.0).rounded()),
+            updatedAtMs: Int64((updatedAt.timeIntervalSince1970 * 1000.0).rounded())
+        )
+    }
+
+    static func fromSavedPayload(_ payload: SavedGearProfilePayload) -> GearProfile {
+        GearProfile(
+            id: payload.id,
+            name: payload.name,
+            items: payload.items.map {
+                GearProfileItem(
+                    id: $0.id,
+                    category: GearItem.GearCategory(rawValue: $0.category) ?? .other,
+                    size: $0.size,
+                    notes: $0.notes
+                )
+            },
+            createdAt: Date(timeIntervalSince1970: TimeInterval(payload.createdAtMs) / 1000.0),
+            updatedAt: Date(timeIntervalSince1970: TimeInterval(payload.updatedAtMs) / 1000.0)
+        )
+    }
 }
 
 enum DiverProfileCatalog {
@@ -101,7 +181,13 @@ enum DiverProfileCatalog {
         "RESCUE",
         "DIVEMASTER",
         "INSTRUCTOR",
-        "TECHNICAL",
+        "NITROX",
+        "ADVANCED_NITROX",
+        "DECO_PROCEDURES",
+        "EXTENDED_RANGE",
+        "TRIMIX",
+        "ADVANCED_TRIMIX",
+        "DEEP_TRIMIX",
         "FREEDIVER",
         "OTHER",
     ]
@@ -144,12 +230,5 @@ extension User {
         ]
         score = parts.reduce(0) { $0 + ($1 ? 1 : 0) }
         return score / Double(parts.count)
-    }
-
-    var needsDiverProfileOnboarding: Bool {
-        if role == .diveCenterAdmin || role == .instructor || role == .shopAdmin || role == .superAdmin {
-            return false
-        }
-        return diverProfile?.onboardingCompleted != true
     }
 }

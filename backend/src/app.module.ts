@@ -4,6 +4,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CacheModule } from '@nestjs/cache-manager';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { LegalPagesController } from './legal-pages/legal-pages.controller';
@@ -11,6 +12,7 @@ import { LocalizationController } from './localization/localization.controller';
 import { DiveSitesModule } from './dive-sites/dive-sites.module';
 import { DiveCentersModule } from './dive-centers/dive-centers.module';
 import { AuthModule } from './auth/auth.module';
+import { RuAccountsModule } from './ru-accounts/ru-accounts.module';
 import { CoursesModule } from './courses/courses.module';
 import { TripsModule } from './trips/trips.module';
 import { ShopsModule } from './shops/shops.module';
@@ -62,7 +64,8 @@ import { ProcessedMediaModule } from './processed-media/processed-media.module';
       }),
     }),
     EventEmitterModule.forRoot(),
-    
+    ScheduleModule.forRoot(),
+
     // Database
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
@@ -86,15 +89,29 @@ import { ProcessedMediaModule } from './processed-media/processed-media.module';
       inject: [ConfigService],
     }),
     
-    // Redis Cache (with fallback to in-memory)
+    // Redis Cache — required in production (access denylist must not be pod-local).
     CacheModule.registerAsync({
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => {
         const redisHost = configService.get('REDIS_HOST', 'localhost');
         const redisPort = configService.get('REDIS_PORT', 6379);
         const redisPassword = configService.get('REDIS_PASSWORD');
-        
-        // Try to use Redis, fallback to in-memory if not available
+        const nodeEnv = String(
+          configService.get('NODE_ENV') ?? '',
+        )
+          .trim()
+          .toLowerCase();
+        const flag = String(
+          configService.get('REDIS_REQUIRED') ?? '',
+        )
+          .trim()
+          .toLowerCase();
+        const redisRequired =
+          flag === '1' ||
+          flag === 'true' ||
+          flag === 'yes' ||
+          nodeEnv === 'production';
+
         try {
           const { redisStore } = await import('cache-manager-redis-yet');
           return {
@@ -108,8 +125,16 @@ import { ProcessedMediaModule } from './processed-media/processed-media.module';
             ttl: 300, // 5 minutes default
           };
         } catch (error) {
-          console.warn(`⚠️ Redis not available at ${redisHost}:${redisPort}, using in-memory cache`);
-          // Fallback to in-memory cache
+          if (redisRequired) {
+            throw new Error(
+              `Redis required (NODE_ENV=production or REDIS_REQUIRED) but unavailable at ${redisHost}:${redisPort}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+          console.warn(
+            `⚠️ Redis not available at ${redisHost}:${redisPort}, using in-memory cache (dev only)`,
+          );
           return {
             ttl: 300,
           };
@@ -120,6 +145,7 @@ import { ProcessedMediaModule } from './processed-media/processed-media.module';
     }),
     
     // Feature modules
+    RuAccountsModule,
     AuthModule,
     UsersModule,
     CertificationsModule,

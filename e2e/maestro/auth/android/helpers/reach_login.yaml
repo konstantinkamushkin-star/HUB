@@ -1,0 +1,21 @@
+# Android: language → skip onboarding → Login
+appId: com.divehub.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      text: ".*Продолжить.*|.*Continue.*|.*Выберите язык.*"
+    timeout: 25000
+- tapOn:
+    text: ".*Продолжить.*|.*Continue.*"
+- extendedWaitUntil:
+    visible:
+      text: ".*Пропустить.*|.*Skip.*"
+    timeout: 15000
+- tapOn:
+    text: ".*Пропустить.*|.*Skip.*"
+- extendedWaitUntil:
+    visible:
+      text: ".*Войти.*|.*Sign In.*"
+    timeout: 15000

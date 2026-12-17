@@ -1,0 +1,9 @@
+# Maestro: Login screen after onboarding.
+appId: Dive-Hub.ru
+---
+- runFlow: helpers/reach_login.yaml
+- assertVisible:
+    text: ".*Войти.*|.*Sign In.*"
+- assertVisible:
+    text: ".*Забыли пароль.*|.*Forgot Password.*"
+- takeScreenshot: auth_login_screen

@@ -55,10 +55,9 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import com.divehub.app.ui.admin.AdminWebPanelRoute
-import androidx.compose.material3.OutlinedButton
+import com.divehub.app.ui.components.IosBorderedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +67,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,14 +86,28 @@ import com.divehub.app.data.AdminBookingsRepository
 import com.divehub.app.data.AuthRepository
 import com.divehub.app.data.InventoryRepository
 import com.divehub.app.data.local.AdminDashboardLayout
+import com.divehub.app.data.remote.dto.AdminBookingLocal
 import com.divehub.app.data.remote.dto.DiveCenterBriefDto
 import com.divehub.app.data.remote.dto.UserDto
+import com.divehub.app.data.remote.dto.scheduleCenterLabel
 import com.divehub.app.data.remote.dto.ShopV1DetailDto
 import com.divehub.app.data.repository.ShopRepository
 import com.divehub.app.data.repository.TripsRepository
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import com.divehub.app.ui.components.IosGroupedDivider
+import com.divehub.app.ui.components.IosGroupedSection
+import com.divehub.app.ui.components.IosLargeTitle
+import com.divehub.app.ui.components.IosSectionHeader
+import com.divehub.app.ui.components.IosSettingsRow
+import com.divehub.app.ui.components.IosStatGrid2x2
+import com.divehub.app.ui.theme.IosDesign
+import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.util.userFacingErrorMessage
+import com.divehub.app.ui.admin.AdminHomeDashboardIos
+import com.divehub.app.ui.admin.AdminPanelConfigureBottomSheet
+import com.divehub.app.ui.admin.parseAdminIosHomeConfig
 import com.divehub.app.ui.admin.CenterServicesTabRoute
 import com.divehub.app.ui.explore.ExploreRoute
 import com.divehub.app.ui.feed.FeedRoute
@@ -109,10 +123,9 @@ import com.divehub.app.ui.partner.ShopSellTab
 import com.divehub.app.ui.profile.ProfileScreen
 import com.divehub.app.ui.trips.TripsListTabContent
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.util.Locale
-
-private val IosScreenBg = Color(0xFFF2F2F7)
 
 @Composable
 fun PartnerAppShell(
@@ -124,7 +137,7 @@ fun PartnerAppShell(
     onLoggedOut: () -> Unit,
 ) {
     val user by sessionVm.user.collectAsState()
-    var tab by remember(kind) { mutableIntStateOf(0) }
+    var tab by rememberSaveable(kind) { mutableIntStateOf(0) }
 
     val title = when (kind) {
         AppShellKind.ADMIN -> stringResource(R.string.partner_portal_admin_title)
@@ -141,8 +154,9 @@ fun PartnerAppShell(
             ?.mapNotNull { (k, v) -> (k as? String)?.let { it to v } }
             ?.toMap()
 
-    val diveCenterTabKeys = remember(adminLayoutMap) {
-        PartnerShellTab.visibleKeys(adminLayoutMap)
+    var revealedTabs by remember { mutableStateOf(setOf<String>()) }
+    val diveCenterTabKeys = remember(adminLayoutMap, revealedTabs) {
+        PartnerShellTab.visibleKeys(adminLayoutMap, revealedTabs)
     }
 
     LaunchedEffect(isSuperAdmin, diveCenterTabKeys.size) {
@@ -158,8 +172,28 @@ fun PartnerAppShell(
 
     fun navigateAdminTabKey(key: String) {
         if (kind != AppShellKind.ADMIN || isSuperAdmin) return
-        val idx = diveCenterTabKeys.indexOf(key.lowercase(Locale.ROOT))
+        val k = key.lowercase(Locale.ROOT)
+        if (k == "instructors") {
+            val centerId = user?.diveCenterId?.trim().orEmpty()
+            if (centerId.isNotBlank()) {
+                innerNav.navigate(InnerRoutes.centerInstructors(centerId))
+            } else {
+                innerNav.navigate(InnerRoutes.DiveCenterAdminProfile)
+            }
+            return
+        }
+        if (k !in PartnerShellTab.orderedKeys) return
+        val nextRevealed = if (k in diveCenterTabKeys) revealedTabs else revealedTabs + k
+        if (nextRevealed != revealedTabs) revealedTabs = nextRevealed
+        val idx = PartnerShellTab.visibleKeys(adminLayoutMap, nextRevealed).indexOf(k)
         if (idx >= 0) tab = idx
+    }
+
+    LaunchedEffect(kind, isSuperAdmin, diveCenterTabKeys) {
+        sessionVm.partnerTabRequests.collect { key ->
+            if (kind != AppShellKind.ADMIN || isSuperAdmin) return@collect
+            navigateAdminTabKey(key)
+        }
     }
 
     val bottomInset = diveHubIosScrollTabBarBottomInset()
@@ -172,11 +206,23 @@ fun PartnerAppShell(
             }
         }
     }
+    LaunchedEffect(Unit) {
+        app.businessChatOpenRequests.collect { (peerType, peerId) ->
+            innerNav.navigate(InnerRoutes.businessChatOpen(peerType, peerId)) {
+                launchSingleTop = true
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        app.partnerShellTabRequests.collect { key ->
+            navigateAdminTabKey(key)
+        }
+    }
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(IosScreenBg),
+            .background(iosChromePageBackground()),
     ) {
         Box(
             Modifier
@@ -192,6 +238,7 @@ fun PartnerAppShell(
                                 innerNav = innerNav,
                                 user = user,
                                 embeddedInTab = true,
+                                onSignIn = onLoggedOut,
                             )
                             SuperAdminShellTab.PROFILE -> ProfileScreen(
                                 graph = graph,
@@ -210,7 +257,6 @@ fun PartnerAppShell(
                             sessionVm = sessionVm,
                             innerNav = innerNav,
                             rootNav = rootNav,
-                            portalTitle = title,
                             user = user,
                             showCreateTripFab = showCreateTripFab,
                             onLoggedOut = onLoggedOut,
@@ -297,7 +343,6 @@ private fun AdminDiveCenterTabPage(
     sessionVm: SessionViewModel,
     innerNav: NavController,
     rootNav: NavController,
-    portalTitle: String,
     user: UserDto?,
     showCreateTripFab: Boolean,
     onLoggedOut: () -> Unit,
@@ -307,21 +352,16 @@ private fun AdminDiveCenterTabPage(
         PartnerShellTab.DASHBOARD -> AdminHomeTab(
             graph = graph,
             sessionVm = sessionVm,
-            portalTitle = portalTitle,
             user = user,
+            onNavigateToTabKey = onNavigateToTabKey,
+            onOpenTripDetail = { tripId -> innerNav.navigate(InnerRoutes.tripDetail(tripId)) },
             onOpenTrips = { onNavigateToTabKey(PartnerShellTab.TRIPS) },
-            onCreateTrip = { innerNav.navigate(InnerRoutes.TripCreate) },
-            onOpenBookings = { innerNav.navigate(InnerRoutes.AdminBookingManagement) },
-            onOpenCalendar = { innerNav.navigate(InnerRoutes.AdminBookingCalendar) },
-            onOpenInventory = { innerNav.navigate(InnerRoutes.Inventory) },
-            onOpenCenterInstructors = { c ->
-                innerNav.navigate(InnerRoutes.centerInstructors(c.id))
-            },
-            onOpenCenterTrips = { c ->
-                innerNav.navigate(InnerRoutes.centerTrips(c.id))
-            },
         )
-        PartnerShellTab.EXPLORE -> ExploreRoute(graph = graph, innerNav = innerNav)
+        PartnerShellTab.EXPLORE -> ExploreRoute(
+            graph = graph,
+            innerNav = innerNav,
+            onSignIn = onLoggedOut,
+        )
         PartnerShellTab.FEED -> FeedRoute(graph = graph)
         PartnerShellTab.COURSES -> PartnerCoursesTab(graph = graph, innerNav = innerNav)
         PartnerShellTab.TRIPS -> TripsListTabContent(
@@ -332,7 +372,7 @@ private fun AdminDiveCenterTabPage(
         )
         PartnerShellTab.PHOTO -> InstructorPhotoTab(innerNav = innerNav)
         PartnerShellTab.SERVICES -> CenterServicesTabRoute(graph = graph, sessionVm = sessionVm)
-        PartnerShellTab.CHATS -> ChatRoute(graph = graph)
+        PartnerShellTab.CHATS -> ChatRoute(graph = graph, innerNav = innerNav)
         PartnerShellTab.PROFILE -> ProfileScreen(
             graph = graph,
             sessionVm = sessionVm,
@@ -344,19 +384,10 @@ private fun AdminDiveCenterTabPage(
         else -> AdminHomeTab(
             graph = graph,
             sessionVm = sessionVm,
-            portalTitle = portalTitle,
             user = user,
+            onNavigateToTabKey = onNavigateToTabKey,
+            onOpenTripDetail = { tripId -> innerNav.navigate(InnerRoutes.tripDetail(tripId)) },
             onOpenTrips = { onNavigateToTabKey(PartnerShellTab.TRIPS) },
-            onCreateTrip = { innerNav.navigate(InnerRoutes.TripCreate) },
-            onOpenBookings = { innerNav.navigate(InnerRoutes.AdminBookingManagement) },
-            onOpenCalendar = { innerNav.navigate(InnerRoutes.AdminBookingCalendar) },
-            onOpenInventory = { innerNav.navigate(InnerRoutes.Inventory) },
-            onOpenCenterInstructors = { c ->
-                innerNav.navigate(InnerRoutes.centerInstructors(c.id))
-            },
-            onOpenCenterTrips = { c ->
-                innerNav.navigate(InnerRoutes.centerTrips(c.id))
-            },
         )
     }
 }
@@ -371,102 +402,158 @@ private fun InstructorHomeTab(
     onOpenPhoto: () -> Unit,
 ) {
     var loadGen by remember { mutableIntStateOf(0) }
-    var bookingsTotal by remember { mutableIntStateOf(0) }
-    var bookingsPending by remember { mutableIntStateOf(0) }
-    var bookingsUpcoming by remember { mutableIntStateOf(0) }
-    var bookingsRevenue by remember { mutableStateOf(0.0) }
+    var scheduleRows by remember { mutableStateOf<List<AdminBookingLocal>>(emptyList()) }
 
     LaunchedEffect(loadGen, user?.id) {
         runCatching { AdminBookingsRepository(graph).loadInstructorSchedule() }
             .onSuccess { rows ->
-                bookingsTotal = rows.size
-                bookingsPending = rows.count { it.status.equals("pending", ignoreCase = true) }
-                val today = runCatching { LocalDate.now() }.getOrNull()
-                bookingsUpcoming = if (today == null) {
-                    0
-                } else {
-                    rows.count { b ->
-                        val d = runCatching { LocalDate.parse(b.date) }.getOrNull() ?: return@count false
-                        !d.isBefore(today) && !b.status.equals("cancelled", ignoreCase = true)
-                    }
-                }
-                bookingsRevenue = rows.filter { it.status.equals("completed", ignoreCase = true) }.sumOf { it.amount }
+                scheduleRows = rows.sortedWith(compareBy({ it.date }, { it.startTime }))
             }
+    }
+
+    val today = remember { LocalDate.now() }
+    val todayCount = remember(scheduleRows, today) {
+        scheduleRows.count { runCatching { LocalDate.parse(it.date) }.getOrNull() == today }
+    }
+    val weekCount = remember(scheduleRows, today) {
+        val weekStart = today.with(DayOfWeek.MONDAY)
+        val weekEnd = weekStart.plusWeeks(1)
+        scheduleRows.count { b ->
+            val d = runCatching { LocalDate.parse(b.date) }.getOrNull() ?: return@count false
+            !d.isBefore(weekStart) && d.isBefore(weekEnd)
+        }
+    }
+    val upcomingCount = remember(scheduleRows, today) {
+        scheduleRows.count { b ->
+            val d = runCatching { LocalDate.parse(b.date) }.getOrNull() ?: return@count false
+            d.isAfter(today) && !b.status.equals("cancelled", ignoreCase = true)
+        }
+    }
+    val completedCount = remember(scheduleRows) {
+        scheduleRows.count { it.status.equals("completed", ignoreCase = true) }
+    }
+    val upcomingPreview = remember(scheduleRows, today) {
+        scheduleRows
+            .filter { b ->
+                val d = runCatching { LocalDate.parse(b.date) }.getOrNull() ?: return@filter false
+                !d.isBefore(today) && !b.status.equals("cancelled", ignoreCase = true)
+            }
+            .take(3)
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(iosChromePageBackground())
+            .verticalScroll(rememberScrollState()),
     ) {
-        Text(portalTitle, style = MaterialTheme.typography.headlineSmall)
-        Text(
-            stringResource(R.string.partner_portal_subtitle),
-            style = MaterialTheme.typography.bodyLarge,
+        IosLargeTitle(
+            title = portalTitle,
+            trailing = {
+                IconButton(onClick = { loadGen++ }) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.common_refresh),
+                    )
+                }
+            },
         )
         user?.let { u ->
-            Spacer(Modifier.height(8.dp))
-            Text(u.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(u.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            u.role?.let {
-                Text(
-                    stringResource(R.string.profile_role, it),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = IosDesign.ScreenPadding, vertical = 4.dp),
+            ) {
+                Text(u.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(u.email, style = MaterialTheme.typography.bodySmall, color = IosDesign.Profile.secondaryLabel)
+                u.role?.let {
+                    Text(
+                        stringResource(R.string.profile_role, it),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = IosDesign.Profile.secondaryLabel,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(
-            stringResource(R.string.instructor_dashboard_kpi_title),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            stringResource(
-                R.string.instructor_dashboard_kpi_bookings,
-                bookingsTotal,
-                bookingsPending,
-                bookingsUpcoming,
-                "$" + String.format(Locale.US, "%.2f", bookingsRevenue),
+        IosStatGrid2x2(
+            cells = listOf(
+                stringResource(R.string.instructor_stat_today) to todayCount.toString(),
+                stringResource(R.string.instructor_stat_this_week) to weekCount.toString(),
+                stringResource(R.string.instructor_stat_upcoming) to upcomingCount.toString(),
+                stringResource(R.string.instructor_stat_completed) to completedCount.toString(),
             ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        OutlinedButton(onClick = { loadGen++ }, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.common_refresh))
+        IosSectionHeader(stringResource(R.string.instructor_today_schedule))
+        IosGroupedSection {
+            if (upcomingPreview.isEmpty()) {
+                Text(
+                    stringResource(R.string.instructor_schedule_empty_today),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = IosDesign.Profile.secondaryLabel,
+                    modifier = Modifier.padding(16.dp),
+                )
+            } else {
+                upcomingPreview.forEachIndexed { index, booking ->
+                    if (index > 0) IosGroupedDivider()
+                    InstructorSchedulePreviewRow(booking)
+                }
+            }
         }
-        Spacer(Modifier.height(8.dp))
+        IosSectionHeader(stringResource(R.string.admin_home_quick_actions))
+        IosGroupedSection {
+            IosSettingsRow(
+                title = stringResource(R.string.instructor_open_schedule),
+                onClick = onOpenSchedule,
+            )
+            IosGroupedDivider()
+            IosSettingsRow(
+                title = stringResource(R.string.instructor_open_photo_tab),
+                onClick = onOpenPhoto,
+            )
+            IosGroupedDivider()
+            IosSettingsRow(
+                title = stringResource(R.string.instructor_open_dive_editor),
+                onClick = { innerNav.navigate(InnerRoutes.DiveEditor) },
+            )
+            IosGroupedDivider()
+            IosSettingsRow(
+                title = stringResource(R.string.instructor_open_notifications),
+                onClick = { innerNav.navigate(InnerRoutes.Notifications) },
+            )
+        }
         Text(
             stringResource(R.string.instructor_dashboard_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            color = IosDesign.Profile.secondaryLabel,
+            modifier = Modifier.padding(IosDesign.ScreenPadding),
         )
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = onOpenSchedule,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.instructor_open_schedule))
-        }
-        OutlinedButton(
-            onClick = onOpenPhoto,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.instructor_open_photo_tab))
-        }
-        OutlinedButton(
-            onClick = { innerNav.navigate(InnerRoutes.DiveEditor) },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.instructor_open_dive_editor))
-        }
-        OutlinedButton(
-            onClick = { innerNav.navigate(InnerRoutes.Notifications) },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.instructor_open_notifications))
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun InstructorSchedulePreviewRow(booking: AdminBookingLocal) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "${booking.date} · ${booking.startTime}",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                stringResource(
+                    R.string.instructor_schedule_center,
+                    booking.scheduleCenterLabel(),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = IosDesign.Profile.secondaryLabel,
+            )
         }
     }
 }
@@ -475,507 +562,40 @@ private fun InstructorHomeTab(
 private fun AdminHomeTab(
     graph: AppGraph,
     sessionVm: SessionViewModel,
-    portalTitle: String,
     user: UserDto?,
+    onNavigateToTabKey: (String) -> Unit,
+    onOpenTripDetail: (String) -> Unit,
     onOpenTrips: () -> Unit,
-    onCreateTrip: () -> Unit,
-    onOpenBookings: () -> Unit,
-    onOpenCalendar: () -> Unit,
-    onOpenInventory: () -> Unit,
-    onOpenCenterInstructors: (DiveCenterBriefDto) -> Unit,
-    onOpenCenterTrips: (DiveCenterBriefDto) -> Unit,
 ) {
-    var loadGen by remember { mutableIntStateOf(0) }
-    var managed by remember { mutableStateOf<List<DiveCenterBriefDto>?>(null) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var bookingsCount by remember { mutableIntStateOf(0) }
-    var bookingsPending by remember { mutableIntStateOf(0) }
-    var bookingsRevenue by remember { mutableStateOf(0.0) }
-    var inventoryCount by remember { mutableIntStateOf(0) }
-    var inventoryMaintenance by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-    val authRepo = remember { AuthRepository(graph) }
     var showCustomize by remember { mutableStateOf(false) }
-
-    val layout = AdminDashboardLayout.fromDiverProfile(user?.diverProfile)
-
-    LaunchedEffect(loadGen) {
-        managed = null
-        loadError = null
-        runCatching { TripsRepository(graph).listManagedDiveCenters() }
-            .onSuccess { managed = it }
-            .onFailure { e ->
-                loadError = e.message
-                managed = emptyList()
-            }
-        runCatching {
-            val (rows, _) = AdminBookingsRepository(graph).syncFromRemoteWithFallback(null)
-            bookingsCount = rows.size
-            bookingsPending = rows.count { it.status.equals("pending", ignoreCase = true) }
-            bookingsRevenue = rows.filter { it.status.equals("completed", ignoreCase = true) }.sumOf { it.amount }
-        }
-        runCatching { InventoryRepository(graph).loadItems() }
-            .onSuccess { items ->
-                inventoryCount = items.size
-                inventoryMaintenance = items.count { it.status.equals("maintenance", ignoreCase = true) }
-            }
-    }
+    val iosConfig = parseAdminIosHomeConfig(user?.diverProfile)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = IosDesign.ScreenPadding)
+            .padding(top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(portalTitle, style = MaterialTheme.typography.headlineSmall)
-        Text(
-            stringResource(R.string.partner_portal_subtitle),
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        user?.let { u ->
-            Spacer(Modifier.height(8.dp))
-            Text(u.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(u.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            u.role?.let {
-                Text(
-                    stringResource(R.string.profile_role, it),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { loadGen++ }) {
-                Icon(
-                    Icons.Default.Refresh,
-                    contentDescription = stringResource(R.string.admin_dashboard_refresh_cd),
-                )
-            }
-            TextButton(onClick = { showCustomize = true }) {
-                Text(stringResource(R.string.admin_dashboard_customize))
-            }
-        }
-        var firstHomeSection = true
-        for (sid in layout.normalizedSectionOrder()) {
-            if (!layout.showsSection(sid)) continue
-            if (!firstHomeSection) {
-                Spacer(Modifier.height(8.dp))
-            }
-            firstHomeSection = false
-            when (sid) {
-                AdminDashboardLayout.KEY_MANAGED -> {
-                    Text(
-                        stringResource(R.string.admin_your_centers),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        stringResource(R.string.admin_centers_actions_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    when {
-                        managed == null -> Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(28.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.size(12.dp))
-                            Text(
-                                stringResource(R.string.admin_centers_loading),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        loadError != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                loadError ?: stringResource(R.string.common_error),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            TextButton(onClick = { loadGen++ }) {
-                                Text(stringResource(R.string.common_retry))
-                            }
-                        }
-                        managed!!.isEmpty() -> Text(
-                            stringResource(R.string.admin_centers_none),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val list = managed!!
-                            val show = list.take(8)
-                            show.forEach { c ->
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    ),
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                                ) {
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp),
-                                    ) {
-                                        Text(
-                                            c.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(onClick = { onOpenCenterInstructors(c) }) {
-                                                Text(stringResource(R.string.admin_center_instructors_link))
-                                            }
-                                            TextButton(onClick = { onOpenCenterTrips(c) }) {
-                                                Text(stringResource(R.string.admin_center_trips_link))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (list.size > show.size) {
-                                Text(
-                                    stringResource(R.string.admin_centers_and_more, list.size - show.size),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-                AdminDashboardLayout.KEY_KPI -> {
-                    Text(
-                        stringResource(R.string.admin_dashboard_kpi_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    AdminKpiGrid(
-                        bookingsCount = bookingsCount,
-                        bookingsPending = bookingsPending,
-                        bookingsRevenue = "$" + String.format(java.util.Locale.US, "%.2f", bookingsRevenue),
-                        inventoryCount = inventoryCount,
-                        inventoryMaintenance = inventoryMaintenance,
-                    )
-                }
-                AdminDashboardLayout.KEY_BOOKINGS -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onOpenBookings,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Assignment,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                stringResource(R.string.admin_bookings_title),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = onOpenCalendar,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                Icons.Default.Event,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                stringResource(R.string.admin_booking_calendar_title),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 2,
-                            )
-                        }
-                    }
-                }
-                AdminDashboardLayout.KEY_INVENTORY -> {
-                    FilledTonalButton(
-                        onClick = onOpenInventory,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            Icons.Default.Inventory2,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.inventory_title))
-                    }
-                }
-                AdminDashboardLayout.KEY_TRIPS -> {
-                    Text(
-                        stringResource(R.string.admin_dashboard_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = onOpenTrips,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            Icons.Default.DateRange,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.admin_open_trips))
-                    }
-                    OutlinedButton(
-                        onClick = onCreateTrip,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.trip_create_title))
-                    }
-                }
-            }
-        }
-    }
-
-    if (showCustomize) {
-        AlertDialog(
-            onDismissRequest = { showCustomize = false },
-            title = { Text(stringResource(R.string.admin_dashboard_customize)) },
-            text = {
-                val orderScroll = rememberScrollState()
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 520.dp)
-                        .verticalScroll(orderScroll),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.admin_dashboard_customize_intro),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.admin_dashboard_section_order_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val ord = layout.normalizedSectionOrder()
-                    ord.forEachIndexed { index, sid ->
-                        val label = when (sid) {
-                            AdminDashboardLayout.KEY_MANAGED -> stringResource(R.string.admin_dashboard_opt_managed)
-                            AdminDashboardLayout.KEY_KPI -> stringResource(R.string.admin_dashboard_opt_kpi)
-                            AdminDashboardLayout.KEY_BOOKINGS -> stringResource(R.string.admin_dashboard_opt_bookings)
-                            AdminDashboardLayout.KEY_INVENTORY -> stringResource(R.string.admin_dashboard_opt_inventory)
-                            AdminDashboardLayout.KEY_TRIPS -> stringResource(R.string.admin_dashboard_opt_trips)
-                            else -> sid
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f).padding(end = 4.dp),
-                            )
-                            Row {
-                                TextButton(
-                                    enabled = index > 0,
-                                    onClick = {
-                                        val list = layout.normalizedSectionOrder().toMutableList()
-                                        val t = list[index]
-                                        list[index] = list[index - 1]
-                                        list[index - 1] = t
-                                        scope.launch {
-                                            runCatching {
-                                                authRepo.patchAdminDashboardLayout(layout.copy(sectionOrder = list))
-                                            }.onSuccess { sessionVm.onUserUpdated(it) }
-                                        }
-                                    },
-                                ) {
-                                    Text(stringResource(R.string.admin_dashboard_move_up))
-                                }
-                                TextButton(
-                                    enabled = index < ord.lastIndex,
-                                    onClick = {
-                                        val list = layout.normalizedSectionOrder().toMutableList()
-                                        val t = list[index]
-                                        list[index] = list[index + 1]
-                                        list[index + 1] = t
-                                        scope.launch {
-                                            runCatching {
-                                                authRepo.patchAdminDashboardLayout(layout.copy(sectionOrder = list))
-                                            }.onSuccess { sessionVm.onUserUpdated(it) }
-                                        }
-                                    },
-                                ) {
-                                    Text(stringResource(R.string.admin_dashboard_move_down))
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_centers_intro),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_center_instructors),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_center_trips),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_bookings_btn),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_calendar_btn),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_inventory_btn),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        stringResource(R.string.admin_dashboard_help_trips_btns),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.partner_quick_links),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    AdminDashboardToggleRow(
-                        label = stringResource(R.string.admin_dashboard_opt_managed),
-                        checked = layout.showManagedCenters,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                runCatching {
-                                    authRepo.patchAdminDashboardLayout(layout.copy(showManagedCenters = v))
-                                }.onSuccess { sessionVm.onUserUpdated(it) }
-                            }
-                        },
-                    )
-                    AdminDashboardToggleRow(
-                        label = stringResource(R.string.admin_dashboard_opt_kpi),
-                        checked = layout.showKpis,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                runCatching {
-                                    authRepo.patchAdminDashboardLayout(layout.copy(showKpis = v))
-                                }.onSuccess { sessionVm.onUserUpdated(it) }
-                            }
-                        },
-                    )
-                    AdminDashboardToggleRow(
-                        label = stringResource(R.string.admin_dashboard_opt_bookings),
-                        checked = layout.showBookingShortcuts,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                runCatching {
-                                    authRepo.patchAdminDashboardLayout(layout.copy(showBookingShortcuts = v))
-                                }.onSuccess { sessionVm.onUserUpdated(it) }
-                            }
-                        },
-                    )
-                    AdminDashboardToggleRow(
-                        label = stringResource(R.string.admin_dashboard_opt_inventory),
-                        checked = layout.showInventoryButton,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                runCatching {
-                                    authRepo.patchAdminDashboardLayout(layout.copy(showInventoryButton = v))
-                                }.onSuccess { sessionVm.onUserUpdated(it) }
-                            }
-                        },
-                    )
-                    AdminDashboardToggleRow(
-                        label = stringResource(R.string.admin_dashboard_opt_trips),
-                        checked = layout.showTripsSection,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                runCatching {
-                                    authRepo.patchAdminDashboardLayout(layout.copy(showTripsSection = v))
-                                }.onSuccess { sessionVm.onUserUpdated(it) }
-                            }
-                        },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showCustomize = false }) {
-                    Text(stringResource(R.string.common_done))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            runCatching { authRepo.resetAdminDashboardLayout() }
-                                .onSuccess { sessionVm.onUserUpdated(it) }
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.admin_dashboard_reset))
-                }
-            },
+        AdminHomeDashboardIos(
+            config = iosConfig,
+            graph = graph,
+            loadGen = 0,
+            onOpenCustomize = { showCustomize = true },
+            onNavigateToShellTab = onNavigateToTabKey,
+            onOpenTripDetail = onOpenTripDetail,
+            onOpenTrips = onOpenTrips,
         )
     }
-}
 
-@Composable
-private fun AdminDashboardToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
+    if (showCustomize && user != null) {
+        AdminPanelConfigureBottomSheet(
+            graph = graph,
+            user = user,
+            sessionVm = sessionVm,
+            onDismiss = { showCustomize = false },
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -1010,7 +630,7 @@ private fun ShopHomeTab(
                         loading = false
                     }
                     .onFailure { e ->
-                        loadError = e.message
+                        loadError = ctx.userFacingErrorMessage(e)
                         loading = false
                     }
             }
@@ -1098,7 +718,7 @@ private fun ShopHomeTab(
                 }
                 s.website?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
+                    IosBorderedButton(
                         onClick = {
                             val href = if (raw.startsWith("http", ignoreCase = true)) raw else "https://$raw"
                             runCatching {

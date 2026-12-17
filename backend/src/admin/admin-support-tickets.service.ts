@@ -1,9 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AdminSupportTicketEntity } from './entities/admin-support-ticket.entity';
 import { CreateSupportTicketDto, UpdateSupportTicketDto } from './dto/support-ticket.dto';
 import { AuditLogService } from './audit-log.service';
+import { ChatService } from '../chat/chat.service';
 
 @Injectable()
 export class AdminSupportTicketsService {
@@ -11,6 +17,7 @@ export class AdminSupportTicketsService {
     @InjectRepository(AdminSupportTicketEntity)
     private readonly repo: Repository<AdminSupportTicketEntity>,
     private readonly audit: AuditLogService,
+    private readonly chatService: ChatService,
   ) {}
 
   async list(params: {
@@ -97,6 +104,76 @@ export class AdminSupportTicketsService {
   }
 
   /**
+   * Для админ-панели: открыть/создать тред чата по тикету и добавить текущего админа.
+   * Пользователь увидит ответ в приложении как DiveHub Support.
+   */
+  async getSupportChatForAdmin(
+    ticketId: string,
+    panelAdminUserId: string,
+  ): Promise<{
+    conversationId: string | null;
+    deepLink: string | null;
+    reporterEmail: string | null;
+    canChat: boolean;
+    reason?: string;
+  }> {
+    const ticket = await this.repo.findOne({ where: { id: ticketId } });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+
+    let conversationId = ticket.conversationId;
+
+    if (!conversationId && ticket.reporterUserId) {
+      const topicId = ticket.id;
+      const title = ticket.subject?.trim() || 'Обращение в поддержку';
+      const created = await this.chatService.ensureAppSupportTopicThread(
+        ticket.reporterUserId,
+        topicId,
+        title,
+      );
+      if (!created) {
+        throw new ServiceUnavailableException(
+          'Не удалось создать чат. Задайте DIVE_SITE_SUPPORT_ADMIN_USER_ID или убедитесь, что есть ADMIN/SUPER_ADMIN.',
+        );
+      }
+      conversationId = created;
+      ticket.conversationId = created;
+      await this.repo.save(ticket);
+      await this.audit.write({
+        adminId: panelAdminUserId,
+        action: 'admin.support_ticket.link_chat',
+        targetType: 'support_ticket',
+        targetId: ticket.id,
+        after: { conversationId: created },
+        ip: null,
+        device: null,
+      });
+    }
+
+    if (conversationId) {
+      await this.chatService.ensureContributionSupportPanelAdmin(
+        conversationId,
+        panelAdminUserId,
+      );
+      return {
+        conversationId,
+        deepLink: `divehub://chat?conversationId=${conversationId}`,
+        reporterEmail: ticket.reporterEmail,
+        canChat: true,
+      };
+    }
+
+    return {
+      conversationId: null,
+      deepLink: null,
+      reporterEmail: ticket.reporterEmail,
+      canChat: false,
+      reason: ticket.reporterEmail
+        ? 'У тикета нет пользователя в приложении — ответьте по email.'
+        : 'Нет ни conversationId, ни пользователя, ни email — ответить некуда.',
+    };
+  }
+
+  /**
    * Ticket from mobile/web app (authenticated user).
    */
   async createFromAppUser(
@@ -110,13 +187,28 @@ export class AdminSupportTicketsService {
       metadata?: Record<string, unknown> | null;
     },
   ) {
+    let conversationId: string | null = null;
+    if (dto.conversationId) {
+      // Refuse binding arbitrary threads (admin panel would join staff into them).
+      const ok = await this.chatService.assertUserOwnsSupportConversation(
+        userId,
+        dto.conversationId,
+      );
+      if (!ok) {
+        throw new ForbiddenException(
+          'conversationId is not your support conversation',
+        );
+      }
+      conversationId = dto.conversationId;
+    }
+
     const row = this.repo.create({
       reporterUserId: userId,
       reporterEmail: email ?? null,
       subject: dto.subject.trim(),
       body: dto.body.trim(),
       category: dto.category ?? 'other',
-      conversationId: dto.conversationId ?? null,
+      conversationId,
       metadata: dto.metadata ?? null,
       priority: 'normal',
       status: 'open',

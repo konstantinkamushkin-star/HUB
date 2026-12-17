@@ -1,0 +1,8 @@
+appId: com.divehub.app
+---
+- runFlow: helpers/reach_login.yaml
+- assertVisible:
+    text: ".*Войти.*|.*Sign In.*"
+- assertVisible:
+    text: ".*Забыли пароль.*|.*Forgot.*"
+- takeScreenshot: android_auth_login_screen

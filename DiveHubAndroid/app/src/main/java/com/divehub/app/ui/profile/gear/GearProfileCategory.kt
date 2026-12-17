@@ -28,10 +28,14 @@ enum class GearProfileCategory(val raw: String, @StringRes val labelRes: Int) {
     companion object {
         val allEntries: List<GearProfileCategory> = entries
 
-        fun fromRaw(raw: String): GearProfileCategory {
+        fun fromRaw(raw: String): GearProfileCategory = matchStored(raw) ?: OTHER
+
+        /** Known catalog code, or null when the saved text is a custom label. */
+        fun matchStored(raw: String): GearProfileCategory? {
             val t = raw.trim().lowercase()
+            if (t.isEmpty()) return null
             if (t == "compass") return COMPASS
-            return entries.firstOrNull { it.raw == t } ?: OTHER
+            return entries.firstOrNull { it.raw == t }
         }
 
         /**

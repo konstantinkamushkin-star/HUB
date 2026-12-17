@@ -1,6 +1,7 @@
 package com.divehub.app
 
 import android.app.Application
+import com.divehub.app.data.LocationSharingSync
 import com.divehub.app.data.local.TokenStore
 import com.divehub.app.data.remote.ApiClientFactory
 import com.divehub.app.data.remote.AdminDashboardApi
@@ -15,6 +16,7 @@ import com.divehub.app.data.remote.FeedApi
 import com.divehub.app.data.remote.NotificationsApi
 import com.divehub.app.data.remote.PartnerAdminApi
 import com.divehub.app.data.remote.PartnerRegistrationApi
+import com.divehub.app.data.remote.ProcessedMediaApi
 import com.divehub.app.data.remote.LocalizationApi
 import com.divehub.app.data.remote.ReviewsApi
 import com.divehub.app.data.remote.ShopsApi
@@ -24,7 +26,11 @@ import com.divehub.app.data.remote.SocialApi
 import com.divehub.app.data.remote.SupportApi
 import com.divehub.app.data.remote.TripsApi
 import com.divehub.app.data.remote.UsersApi
+import com.divehub.app.data.remote.dto.ExploreDiveSite
 import com.google.gson.Gson
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -36,10 +42,24 @@ class AppGraph(application: Application) {
     val localizationRepository = com.divehub.app.data.LocalizationRepository(this)
     val diveEditorRecentStore = com.divehub.app.data.local.DiveEditorRecentStore(application, gson)
     val photoEnhancementJobStore = com.divehub.app.data.local.PhotoEnhancementJobStore(application, gson)
+    val offlineDiveLogQueue = com.divehub.app.data.local.OfflineDiveLogQueueStore(application, gson)
+    val locationSharingSync = LocationSharingSync(this)
+    val offlineDiveLogConnectivityFlusher by lazy {
+        val app = application as? DiveHubApp
+        com.divehub.app.services.OfflineDiveLogConnectivityFlusher(
+            application,
+            this,
+            app?.applicationWorkScope
+                ?: kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+                ),
+        )
+    }
 
     private val factory = ApiClientFactory(tokenStore, gson)
-    /** Same OkHttp as Retrofit (auth + refresh); use for Coil so media loads like API calls. */
+    /** Same OkHttp as Retrofit (auth + refresh). */
     val httpClient: OkHttpClient get() = factory.sharedOkHttpClient
+    val imageHttpClient: OkHttpClient get() = factory.imageOkHttpClient
     private val mutex = Mutex()
     private var cachedRoot: String? = null
     private var retrofit: retrofit2.Retrofit? = null
@@ -128,14 +148,22 @@ class AppGraph(application: Application) {
         return api(LocalizationApi::class.java)
     }
 
+    suspend fun processedMediaApi(): ProcessedMediaApi {
+        return api(ProcessedMediaApi::class.java)
+    }
+
     private suspend fun <T> api(clazz: Class<T>): T {
         val root = tokenStore.getRootBaseUrl()
         return mutex.withLock {
-            if (retrofit == null || cachedRoot != root) {
-                retrofit = factory.buildRetrofit(root)
-                cachedRoot = root
+            val client = if (retrofit == null || cachedRoot != root) {
+                factory.buildRetrofit(root).also {
+                    retrofit = it
+                    cachedRoot = root
+                }
+            } else {
+                checkNotNull(retrofit)
             }
-            retrofit!!.create(clazz)
+            client.create(clazz)
         }
     }
 
@@ -154,6 +182,9 @@ class AppGraph(application: Application) {
         synchronized(pendingChatLock) {
             pendingChatConversationJson = json
         }
+        if (!json.isNullOrBlank()) {
+            _pendingChatReady.tryEmit(Unit)
+        }
     }
 
     fun consumePendingChatConversationJson(): String? {
@@ -163,6 +194,12 @@ class AppGraph(application: Application) {
             return v
         }
     }
+
+    private val _pendingChatReady = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val pendingChatReady = _pendingChatReady.asSharedFlow()
 
     /** `divehub://search?q=…` — consumed when [com.divehub.app.ui.search.GlobalSearchRoute] opens. */
     private val pendingSearchLock = Any()
@@ -186,6 +223,8 @@ class AppGraph(application: Application) {
     data class PendingBookingConfirmation(
         val summary: com.divehub.app.ui.booking.BookingConfirmationSummary,
         val chatConversationId: String?,
+        /** True when booking succeeded but auto chat/intro failed — show honest warning. */
+        val chatIntroFailed: Boolean = false,
     )
 
     private val pendingBookingLock = Any()
@@ -194,9 +233,14 @@ class AppGraph(application: Application) {
     fun setPendingBookingConfirmation(
         summary: com.divehub.app.ui.booking.BookingConfirmationSummary,
         chatConversationId: String?,
+        chatIntroFailed: Boolean = false,
     ) {
         synchronized(pendingBookingLock) {
-            pendingBookingConfirmation = PendingBookingConfirmation(summary, chatConversationId)
+            pendingBookingConfirmation = PendingBookingConfirmation(
+                summary,
+                chatConversationId,
+                chatIntroFailed,
+            )
         }
     }
 
@@ -204,6 +248,84 @@ class AppGraph(application: Application) {
         synchronized(pendingBookingLock) {
             val v = pendingBookingConfirmation
             pendingBookingConfirmation = null
+            return v
+        }
+    }
+
+    /** Handoff when opening full-screen dive site detail from Explore / Map. */
+    private val pendingExploreSiteLock = Any()
+    private var pendingExploreDiveSite: ExploreDiveSite? = null
+
+    fun setPendingExploreDiveSite(site: ExploreDiveSite) {
+        synchronized(pendingExploreSiteLock) {
+            pendingExploreDiveSite = site
+        }
+    }
+
+    fun consumePendingExploreDiveSite(): ExploreDiveSite? {
+        synchronized(pendingExploreSiteLock) {
+            val v = pendingExploreDiveSite
+            pendingExploreDiveSite = null
+            return v
+        }
+    }
+
+    /**
+     * `divehub://bookings?bookingId=` / `divehub://admin_bookings?bookingId=` —
+     * consumed when My Bookings / Admin Booking Management opens.
+     */
+    private val pendingDeepLinkBookingLock = Any()
+    private var pendingDeepLinkBookingId: String? = null
+
+    fun setPendingDeepLinkBookingId(bookingId: String?) {
+        synchronized(pendingDeepLinkBookingLock) {
+            pendingDeepLinkBookingId = bookingId?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    fun peekPendingDeepLinkBookingId(): String? {
+        synchronized(pendingDeepLinkBookingLock) {
+            return pendingDeepLinkBookingId
+        }
+    }
+
+    fun clearPendingDeepLinkBookingId() {
+        synchronized(pendingDeepLinkBookingLock) {
+            pendingDeepLinkBookingId = null
+        }
+    }
+
+    fun consumePendingDeepLinkBookingId(): String? {
+        synchronized(pendingDeepLinkBookingLock) {
+            val v = pendingDeepLinkBookingId
+            pendingDeepLinkBookingId = null
+            return v
+        }
+    }
+
+    /**
+     * `divehub://social?groupTripId=` / `divehub://trips?groupTripId=` —
+     * consumed when Trips hub Group Trips segment opens.
+     */
+    private val pendingGroupTripLock = Any()
+    private var pendingDeepLinkGroupTripId: String? = null
+
+    fun setPendingDeepLinkGroupTripId(groupTripId: String?) {
+        synchronized(pendingGroupTripLock) {
+            pendingDeepLinkGroupTripId = groupTripId?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    fun peekPendingDeepLinkGroupTripId(): String? {
+        synchronized(pendingGroupTripLock) {
+            return pendingDeepLinkGroupTripId
+        }
+    }
+
+    fun consumePendingDeepLinkGroupTripId(): String? {
+        synchronized(pendingGroupTripLock) {
+            val v = pendingDeepLinkGroupTripId
+            pendingDeepLinkGroupTripId = null
             return v
         }
     }

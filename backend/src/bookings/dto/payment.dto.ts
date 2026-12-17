@@ -21,8 +21,9 @@ export class PaymentDto {
   @MaxLength(8)
   currency: string;
 
+  /** Clients may only submit pending/failed; server forces pending on create. */
   @IsString()
-  @IsIn(['pending', 'paid', 'refunded', 'failed'])
+  @IsIn(['pending', 'failed'])
   status: string;
 
   @IsOptional()

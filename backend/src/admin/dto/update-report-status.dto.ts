@@ -14,4 +14,10 @@ export class UpdateReportStatusDto {
   @MinLength(3)
   @MaxLength(1000)
   resolution?: string;
+
+  /** Required by DangerousActionGuard (audit reason). */
+  @IsString()
+  @MinLength(3)
+  @MaxLength(1000)
+  reason: string;
 }

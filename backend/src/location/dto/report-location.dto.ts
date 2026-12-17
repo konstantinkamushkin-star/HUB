@@ -25,7 +25,10 @@ export class ReportLocationDto {
   @IsIn(['live', 'last_known'])
   source?: 'live' | 'last_known';
 
-  /** When true, enables share_location on the server before saving coordinates. */
+  /**
+   * Ignored for enabling: share_location must be set via PATCH /users/me/settings/privacy.
+   * Kept for client compatibility; server never auto-enables from this flag.
+   */
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()

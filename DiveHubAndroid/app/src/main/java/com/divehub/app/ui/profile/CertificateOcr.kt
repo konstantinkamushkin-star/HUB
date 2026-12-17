@@ -30,6 +30,32 @@ data class CertificateOcrResult(
     fun isNotEmpty() =
         listOf(organization, level, instructorNumber, instructorName, certificateNumber).any { !it.isNullOrBlank() } ||
         issueDateMillis != null
+
+    val fillScore: Int
+        get() {
+            var score = 0
+            if (!organization.isNullOrBlank()) score++
+            if (!level.isNullOrBlank()) score++
+            if (issueDateMillis != null) score++
+            if (!instructorName.isNullOrBlank()) score++
+            if (!instructorNumber.isNullOrBlank()) score++
+            if (!certificateNumber.isNullOrBlank()) score++
+            return score
+        }
+
+    fun mergeWith(other: CertificateOcrResult): CertificateOcrResult = CertificateOcrResult(
+        organization = organization ?: other.organization,
+        level = when {
+            level.isNullOrBlank() -> other.level
+            other.level.isNullOrBlank() -> level
+            (other.level?.length ?: 0) > (level?.length ?: 0) -> other.level
+            else -> level
+        },
+        issueDateMillis = issueDateMillis ?: other.issueDateMillis,
+        instructorNumber = instructorNumber ?: other.instructorNumber,
+        instructorName = instructorName ?: other.instructorName,
+        certificateNumber = certificateNumber ?: other.certificateNumber,
+    )
 }
 
 object CertificateOcr {
@@ -48,19 +74,53 @@ object CertificateOcr {
     suspend fun extractFromCardUri(context: Context, imageUri: Uri): CertificateOcrResult = withContext(Dispatchers.Default) {
         val bitmap = decodeBitmapForOcr(context, imageUri) ?: return@withContext CertificateOcrResult()
         try {
-            val lines = mutableListOf<String>()
-            for (angle in listOf(0, 90, 180, 270)) {
-                val working = if (angle == 0) bitmap else rotateBitmap(bitmap, angle.toFloat())
-                lines += runTextRecognition(working)
-                if (angle != 0) working.recycle()
-            }
-            CertificateTextParser.parseFromLines(filterNoiseLines(lines.distinct()))
+            extractBestFromOrientations(bitmap)
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 
+    /**
+     * OCR cropped card, then merge missing fields from the original photo (iOS parity).
+     */
+    suspend fun extractAfterCardProcessing(
+        context: Context,
+        croppedUri: Uri,
+        originalUri: Uri?,
+    ): CertificateOcrResult = withContext(Dispatchers.Default) {
+        val cropped = extractFromCardUri(context, croppedUri)
+        if (originalUri == null || originalUri == croppedUri) return@withContext cropped
+        if (cropped.fillScore >= 4 && !cropped.level.isNullOrBlank() && !cropped.organization.isNullOrBlank()) {
+            return@withContext cropped
+        }
+        val supplemental = extractFromCardUri(context, originalUri)
+        cropped.mergeWith(supplemental)
+    }
+
+    private suspend fun extractBestFromOrientations(bitmap: Bitmap): CertificateOcrResult {
+        var best = CertificateOcrResult()
+        for (angle in listOf(0, 90, 180, 270)) {
+            val working = if (angle == 0) bitmap else rotateBitmap(bitmap, angle.toFloat())
+            try {
+                val lines = filterNoiseLines(runTextRecognition(working))
+                if (lines.isEmpty()) continue
+                val parsed = CertificateTextParser.parseFromLines(lines)
+                if (parsed.fillScore > best.fillScore) best = parsed
+                if (best.fillScore >= 5) break
+            } finally {
+                if (angle != 0 && !working.isRecycled) working.recycle()
+            }
+        }
+        return best
+    }
+
     private fun filterNoiseLines(lines: List<String>): List<String> =
+        filterNoise(lines)
+
+    /** Shared with [CertificateCardProcessor]. */
+    fun filterNoiseLinesPublic(lines: List<String>): List<String> = filterNoise(lines)
+
+    private fun filterNoise(lines: List<String>): List<String> =
         lines.filter { line ->
             val upper = line.uppercase(Locale.US)
             if (upper.length <= 2) return@filter false
@@ -71,7 +131,10 @@ object CertificateOcr {
 
     private fun decodeBitmapForOcr(context: Context, uri: Uri): Bitmap? {
         val b1 = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, b1) } ?: return null
+        // inJustDecodeBounds → decodeStream returns null; don't Elvis on that.
+        val boundStream = context.contentResolver.openInputStream(uri) ?: return null
+        boundStream.use { BitmapFactory.decodeStream(it, null, b1) }
+        if (b1.outWidth <= 0 || b1.outHeight <= 0) return null
         var sample = 1
         while (b1.outWidth / sample > maxBitmapSide || b1.outHeight / sample > maxBitmapSide) {
             sample *= 2
@@ -151,18 +214,21 @@ object CertificateTextParser {
     )
 
     private val levelRes: List<Pair<Regex, String>> = listOf(
-        "OPEN\\s*\\.?\\s*WATER".toRegex(RegexOption.IGNORE_CASE) to "Open Water",
-        "PRO(?:FESSIONAL)?\\s*OPEN\\s*WATER".toRegex(RegexOption.IGNORE_CASE) to "Open Water",
-        "ADVANCED\\s+OPEN\\s+WATER".toRegex(RegexOption.IGNORE_CASE) to "Advanced Open Water",
+        "ADVANCED\\s+NITROX\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Advanced Nitrox Diver",
         "ADVANCED\\s+NITROX".toRegex(RegexOption.IGNORE_CASE) to "Advanced Nitrox",
         "NITROX\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Nitrox Diver",
+        "EXTENDED\\s+RANGE".toRegex(RegexOption.IGNORE_CASE) to "Extended Range Diver",
+        "DEEP\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Deep Diver",
+        "ADVANCED\\s+OPEN\\s+WATER".toRegex(RegexOption.IGNORE_CASE) to "Advanced Open Water",
+        "PRO(?:FESSIONAL)?\\s*OPEN\\s*WATER".toRegex(RegexOption.IGNORE_CASE) to "Open Water",
+        "OPEN\\s*\\.?\\s*WATER".toRegex(RegexOption.IGNORE_CASE) to "Open Water",
         "DECO(?:MPRESSION)?\\s+PROCEDURES".toRegex(RegexOption.IGNORE_CASE) to "Decompression Procedures",
         "INTRO(?:DUCTION)?\\s+TO\\s+TECH".toRegex(RegexOption.IGNORE_CASE) to "Intro to Tech",
         "TRIMIX".toRegex(RegexOption.IGNORE_CASE) to "Trimix Diver",
-        "ADVANCED\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Advanced Diver",
         "RESCUE\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Rescue Diver",
         "DIVE\\s*MASTER".toRegex(RegexOption.IGNORE_CASE) to "Divemaster",
         "MASTER\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Master Diver",
+        "ADVANCED\\s+DIVER".toRegex(RegexOption.IGNORE_CASE) to "Advanced Diver",
         "ASSISTANT\\s+INSTRUCTOR".toRegex(RegexOption.IGNORE_CASE) to "Assistant Instructor",
         "MASTER\\s+INSTRUCTOR".toRegex(RegexOption.IGNORE_CASE) to "Master Instructor",
         "COURSE\\s+DIRECTOR".toRegex(RegexOption.IGNORE_CASE) to "Course Director",
@@ -170,6 +236,8 @@ object CertificateTextParser {
     )
 
     private val certNumberPatterns = listOf(
+        """CERT(?:IFICATION)?\.?\s*#?\s*:?\s*#?\s*([0-9]{4,12})""".toRegex(RegexOption.IGNORE_CASE),
+        """CERT\.?\s*#\s*([A-Z0-9][A-Z0-9\-/]{2,32})""".toRegex(RegexOption.IGNORE_CASE),
         """(?:CERTIFICATION|CERT|C)\s*\.?\s*#?\s*NO\.?\s*[:\s]*([A-Z0-9][A-Z0-9\-/]{2,32})""".toRegex(RegexOption.IGNORE_CASE),
         """(?:C[-\s])?NUMBER\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/]{2,32})""".toRegex(RegexOption.IGNORE_CASE),
         """MEMBER\s*(?:ID|#)\s*[:#]?\s*([0-9]{4,20})""".toRegex(RegexOption.IGNORE_CASE),
@@ -235,10 +303,22 @@ object CertificateTextParser {
             level = display
             break
         }
+        if (level == null) {
+            level = extractCertificationLevelFromLines(lines)
+        }
 
-        var inst = extractInstructorNumberFull(u)
-
-        val instName = extractInstructorNameFlexible(lines, u, org, inst)
+        val physicalInst = extractPhysicalCardInstructor(lines)
+        var inst = physicalInst?.second ?: extractInstructorNumberFull(u)
+        var instName = physicalInst?.first ?: extractInstructorNameFlexible(lines, u, org, inst)
+        instName = sanitizeInstructorName(instName)
+        // Prefer dedicated Member # near Inst over agency "Member | EUF #9001".
+        if (inst == null) {
+            """(?<![A-Z])MEMBER\s*[:#№.\s]*(\d{4,8})\b""".toRegex(RegexOption.IGNORE_CASE)
+                .findAll(u)
+                .map { it.groupValues[1] }
+                .firstOrNull { it != "9001" && it.length in 4..8 }
+                ?.let { inst = it }
+        }
 
         var certNo: String? = null
         for (p in certNumberPatterns) {
@@ -251,6 +331,11 @@ object CertificateTextParser {
                 }
             }
         }
+        // Prefer Cert # over Member # when both match MEMBER pattern mistakenly.
+        if (certNo == null) {
+            Regex("""CERT(?:IFICATION)?\.?\s*#\s*([0-9]{4,12})""", RegexOption.IGNORE_CASE)
+                .find(u)?.groupValues?.getOrNull(1)?.let { certNo = it }
+        }
 
         val date = extractIssueDate(u, t)
         return CertificateOcrResult(
@@ -261,6 +346,107 @@ object CertificateTextParser {
             instructorName = instName,
             certificateNumber = certNo,
         )
+    }
+
+    /** iOS extractCertificationLevelFromLines — title line with DIVER between name and Cert #. */
+    private fun extractCertificationLevelFromLines(lines: List<String>): String? {
+        val skip = listOf(
+            "QUALIFIED", "USE OF", "OXYGEN", "MEMBER", "CERT #", "CERT#", "INST:",
+            "DATE", "LOCATION", "CERTIFICATION", "WWW.", "HTTP", "TDISDI",
+        )
+        var best: Pair<String, Int>? = null
+        for (index in lines.indices) {
+            var trimmed = lines[index].trim()
+            if (index + 1 < lines.size) {
+                val next = lines[index + 1].trim()
+                if (next.uppercase(Locale.US) == "DIVER" || next.endsWith(" Diver")) {
+                    trimmed = "$trimmed $next"
+                }
+            }
+            if (trimmed.length !in 6..80) continue
+            val upper = trimmed.uppercase(Locale.US)
+            if (skip.any { upper.contains(it) }) continue
+            if (upper.contains("ADVANCED") && upper.contains("NITROX")) {
+                val title = if (upper.contains("DIVER")) "Advanced Nitrox Diver" else "Advanced Nitrox"
+                val score = 90 + trimmed.length
+                if (best == null || score > best.second) best = title to score
+                continue
+            }
+            if (!(upper.contains("DIVER") || upper.contains("DIVEMASTER") ||
+                    (upper.contains("INSTRUCTOR") && !upper.contains("ASSISTANT")))
+            ) {
+                continue
+            }
+            var score = trimmed.length
+            if (upper.contains("DEEP")) score += 35
+            if (upper.contains("NITROX")) score += 40
+            if (upper.contains("ADVANCED")) score += 25
+            if (upper.contains("OPEN") && upper.contains("WATER")) score += 25
+            if (upper.contains("RESCUE")) score += 15
+            if (Regex("""\bDIVER\b""").containsMatchIn(upper)) score += 10
+            val title = trimmed.split(Regex("""\s+""")).joinToString(" ") { part ->
+                if (part.isEmpty()) return@joinToString part
+                part.first().uppercase(Locale.getDefault()) + part.drop(1).lowercase(Locale.getDefault())
+            }
+            if (best == null || score > best.second) best = title to score
+        }
+        return best?.first
+    }
+
+    /** iOS extractPhysicalCardInstructor / extractSDIInstructor — return partial matches. */
+    private fun extractPhysicalCardInstructor(lines: List<String>): Pair<String?, String?>? {
+        var name: String? = null
+        var number: String? = null
+        // Word-boundary INST so "INTERNATIONAL" does not match; Unicode letters for Cyrillic names.
+        val instPat =
+            """(?<![A-ZА-Я])INST[R]?\.?\s*:?\s*([\p{L}][\p{L}\s.'\-]{2,50})"""
+                .toRegex(RegexOption.IGNORE_CASE)
+        // iOS: Member: 16401 / Member #16401 / Member #:16401
+        val memberPat =
+            """(?<![A-Z])MEMBER\s*[:#№.\s]*(\d{4,8})\b""".toRegex(RegexOption.IGNORE_CASE)
+        val joined = lines.joinToString(" ")
+        val sdiPat =
+            """(?<![A-ZА-Я])INST[R]?\.?\s*:?\s*([\p{L}][\p{L}\s.'\-]{2,50}?)\s+MEMBER\s*[:#№.\s]*(\d{4,8})\b"""
+                .toRegex(RegexOption.IGNORE_CASE)
+        sdiPat.find(joined)?.let { m ->
+            if (m.groupValues.size > 2) {
+                name = sanitizeInstructorName(formatPersonName(m.groupValues[1].trim()))
+                number = m.groupValues[2].trim()
+            }
+        }
+        for (line in lines) {
+            if (name == null) {
+                instPat.find(line)?.groupValues?.getOrNull(1)?.trim()?.let { candidate ->
+                    var cleaned = candidate
+                    Regex("""\s+MEMBER\b.*""", RegexOption.IGNORE_CASE).find(cleaned)?.let {
+                        cleaned = cleaned.substring(0, it.range.first).trim()
+                    }
+                    if (cleaned.split(Regex("""\s+""")).size >= 2) {
+                        name = sanitizeInstructorName(formatPersonName(cleaned))
+                    }
+                }
+            }
+            if (number == null) {
+                // Skip RSTC Member | EUF/ISO #9001 style agency lines.
+                val u = line.uppercase(Locale.US)
+                if (u.contains("RSTC") || u.contains("EUF") || u.contains("ISO")) continue
+                memberPat.find(line)?.groupValues?.getOrNull(1)?.trim()?.let { number = it }
+            }
+        }
+        if (name == null && number == null) return null
+        return name to number
+    }
+
+    /** Drop level titles wrongly captured as instructor names (e.g. "Deep Diver"). */
+    private fun sanitizeInstructorName(name: String?): String? {
+        if (name.isNullOrBlank()) return null
+        val u = name.uppercase(Locale.US)
+        if (u.contains("DIVER") || u.contains("NITROX") || u.contains("WATER") ||
+            u.contains("RESCUE") || u.contains("MASTER") && u.contains("SCUBA")
+        ) {
+            return null
+        }
+        return name
     }
 
     // If OCR shows instructor ID nearby, bare «INSTRUCTOR» is likely a header — not diver level «Instructor».
@@ -377,9 +563,9 @@ object CertificateTextParser {
 
     private fun matchesPersonName(raw: String, upper: String): Boolean {
         val blacklist = listOf(
-            "TDI", "PADI", "SSI", "NAUI", "SDI", "GUE", "CMAS", "BSAC", "ADAS", "DIVING", "INTERNATIONAL",
+            "TDI", "PADI", "SSI", "NAUI", "SDI", "GUE", "CMAS", "BSAC", "ADAS", "DIVING", "DIVER", "INTERNATIONAL",
             "CERTIFICATE", "CERTIFICATION", "ADVANCED", "NITROX", "INSTRUCTOR", "MEMBER", "LICENSE", "OPEN WATER",
-            "TECHNICAL", "STUDENT", "DIVEMASTER", "COURSE", "EXPIR", "VALID", "ISSUED",
+            "TECHNICAL", "STUDENT", "DIVEMASTER", "COURSE", "EXPIR", "VALID", "ISSUED", "DEEP DIVER",
         )
         for (w in blacklist) {
             if (upper == w || upper.startsWith("$w ") || upper.endsWith(" $w") || upper.contains(" $w ")) return false

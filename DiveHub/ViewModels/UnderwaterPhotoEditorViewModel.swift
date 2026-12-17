@@ -10,6 +10,13 @@ import Combine
 enum UnderwaterEditMode: String, CaseIterable {
     case auto = "AUTO"
     case manual = "MANUAL"
+
+    var displayName: String {
+        switch self {
+        case .auto: return LocalizationService.shared.localizedString("editModeAuto", table: "imageEditing")
+        case .manual: return LocalizationService.shared.localizedString("editModeManual", table: "imageEditing")
+        }
+    }
 }
 
 enum DiveEditorCompareMode: String, CaseIterable {
@@ -31,7 +38,7 @@ final class UnderwaterPhotoEditorViewModel: ObservableObject {
     /// Сообщение при недоступности AI (например "AI сервер недоступен").
     @Published var aiStatusMessage: String?
 
-    // MARK: - Dive Editor (слайдеры → params для облака; локальный UnderwaterImageProcessor не используется)
+    // MARK: - Dive Editor (Bech on-device; same algorithm as UVM)
     var isDiveEditorMode = false
     @Published var diveEditorDepth: Double = 30
     @Published var diveEditorColorStrength: Double = 70
@@ -51,7 +58,7 @@ final class UnderwaterPhotoEditorViewModel: ObservableObject {
     private static let diveEditorManualNeutralClarity: Double = 0
     private static let diveEditorManualNeutralTemperature: Double = 0
 
-    /// Слайдеры активны в реальном времени; отключаем только на время **облачной** автоматической обработки.
+    /// Слайдеры активны в реальном времени; отключаем только на время автоматической обработки.
     var diveEditorSlidersEnabled: Bool {
         isDiveEditorMode && !isProcessing
     }
@@ -100,31 +107,19 @@ final class UnderwaterPhotoEditorViewModel: ObservableObject {
         isProcessing = false
     }
 
-    /// Как «Auto» в Lightroom: по кадру выставляем слайдеры (с анимацией), затем облако с этими значениями.
+    /// Одна кнопка «магии»: Bech на устройстве (как на сервере), без слайдеров.
     func runDiveEditorAutomaticProcessing() {
-        guard let img = originalImage else { return }
+        guard originalImage != nil else { return }
         diveEditorCloudTask?.cancel()
         diveEditorAutoDelayTask?.cancel()
         longWaitTask?.cancel()
         previewImage = nil
         isProcessing = true
-        let auto = DiveEditorLightroomAutoEstimator.estimate(from: img)
-        withAnimation(.easeInOut(duration: 0.42)) {
-            diveEditorDepth = auto.depth
-            diveEditorColorStrength = auto.colorStrength
-            params.dehaze = auto.dehaze
-            params.clarity = auto.clarity
-            params.temperature = auto.temperature
-            syncDiveEditorSlidersToParams()
-        }
-        diveEditorAutoDelayTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 440_000_000)
-            guard let self, !Task.isCancelled else { return }
-            self.performDiveEditorCloudProcessing()
-        }
+        applyDiveEditorManualNeutralSliders()
+        performDiveEditorProcessing()
     }
 
-    private func performDiveEditorCloudProcessing() {
+    private func performDiveEditorProcessing() {
         diveEditorLongWaitMessage = nil
         syncDiveEditorSlidersToParams()
         previewImage = nil
@@ -145,19 +140,14 @@ final class UnderwaterPhotoEditorViewModel: ObservableObject {
                 self.aiStatusMessage = nil
             }
             let jpeg = await Task.detached(priority: .userInitiated) {
-                Self.jpegDataForCloud(from: img, maxSide: 2048)
+                PhotoEnhancementProcessor.jpegData(from: img, maxSide: 2048)
             }.value
             guard let jpeg, !Task.isCancelled else {
                 await MainActor.run { [weak self] in self?.isProcessing = false }
                 return
             }
-            let profile = await MainActor.run { NetworkService.cardLookProfile }
             do {
-                let out = try await NetworkService.shared.processPhotoUnderwaterVisionModule(
-                    imageJPEG: jpeg,
-                    engine: profile.engine,
-                    mode: profile.mode
-                )
+                let out = try await PhotoEnhancementProcessor.process(jpeg: jpeg)
                 guard !Task.isCancelled else { return }
                 guard let ui = UIImage(data: out) else { throw NetworkError.decodingError }
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
@@ -169,115 +159,34 @@ final class UnderwaterPhotoEditorViewModel: ObservableObject {
                     self.longWaitTask?.cancel()
                     DiveEditorAnalyticsService.shared.track(
                         .autoAiCompleted,
-                        processingMode: "cloud_uvm_bech_automatic",
+                        processingMode: "on_device_bech",
                         success: true,
                         durationMs: ms
                     )
                 }
             } catch {
-                do {
-                    let imageId = try await NetworkService.shared.uploadImageForProcessing(jpegData: jpeg)
-                    let payload = await MainActor.run { [weak self] () -> NetworkService.ImageProcessParamsPayload in
-                        guard let self else {
-                            return NetworkService.ImageProcessParamsPayload(
-                                depth: 30, strength: 70, dehaze: 50, clarity: 40, temperature: 10,
-                                auto_ai: false, pipeline: "default"
-                            )
-                        }
-                        return NetworkService.ImageProcessParamsPayload(
-                            depth: self.diveEditorDepth,
-                            strength: self.diveEditorColorStrength,
-                            dehaze: self.params.dehaze,
-                            clarity: self.params.clarity,
-                            temperature: self.params.temperature,
-                            auto_ai: false,
-                            pipeline: "default"
-                        )
-                    }
-                    let job = try await NetworkService.shared.createImageProcessJob(imageId: imageId, params: payload)
-                    let out = try await NetworkService.shared.waitForImageProcessJob(
-                        jobId: job.job_id,
-                        maxWaitSeconds: 120
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isProcessing = false
+                    self.diveEditorLongWaitMessage = nil
+                    self.longWaitTask?.cancel()
+                    self.aiStatusMessage = String(describing: error)
+                    DiveEditorAnalyticsService.shared.track(
+                        .processingFailed,
+                        processingMode: "dive_editor_automatic",
+                        success: false,
+                        durationMs: ms,
+                        extra: ["error": error.localizedDescription]
                     )
-                    guard !Task.isCancelled else { return }
-                    guard let ui = UIImage(data: out) else { throw NetworkError.decodingError }
-                    let ms = Int(Date().timeIntervalSince(t0) * 1000)
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        self.previewImage = ui
-                        self.isProcessing = false
-                        self.diveEditorLongWaitMessage = nil
-                        self.longWaitTask?.cancel()
-                        DiveEditorAnalyticsService.shared.track(
-                            .autoAiCompleted,
-                            processingMode: "cloud_job_automatic",
-                            success: true,
-                            durationMs: ms
-                        )
-                    }
-                } catch {
-                    await runDiveEditorArticleFallback(jpeg: jpeg, startedAt: t0)
+                    DiveEditorAnalyticsService.shared.track(
+                        .autoAiCompleted,
+                        processingMode: "on_device_bech",
+                        success: false,
+                        durationMs: ms
+                    )
+                    self.syncDiveEditorSlidersToParams()
                 }
-            }
-        }
-    }
-
-    private func runDiveEditorArticleFallback(jpeg: Data, startedAt: Date) async {
-        guard !Task.isCancelled else { return }
-        do {
-            let depthM = await MainActor.run { [weak self] in
-                (self?.diveEditorDepth ?? 30) * 40 / 100
-            }
-            let strength = await MainActor.run { [weak self] in
-                guard let self else { return 0.7 }
-                return max(0.3, min(1, (self.params.dehaze + self.diveEditorColorStrength) / 130))
-            }
-            let out = try await NetworkService.shared.processUnderwaterPhotoWithAI(
-                imageData: jpeg,
-                depthMeters: depthM,
-                strength: strength,
-                useAi: false,
-                pipeline: "default"
-            )
-            guard !Task.isCancelled else { return }
-            guard let ui = UIImage(data: out) else { throw NetworkError.decodingError }
-            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.previewImage = ui
-                self.isProcessing = false
-                self.diveEditorLongWaitMessage = nil
-                self.longWaitTask?.cancel()
-                self.aiStatusMessage = nil
-                DiveEditorAnalyticsService.shared.track(
-                    .autoAiCompleted,
-                    processingMode: "article_sync_automatic",
-                    success: true,
-                    durationMs: ms
-                )
-            }
-        } catch {
-            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isProcessing = false
-                self.diveEditorLongWaitMessage = nil
-                self.longWaitTask?.cancel()
-                self.aiStatusMessage = String(describing: error)
-                DiveEditorAnalyticsService.shared.track(
-                    .processingFailed,
-                    processingMode: "dive_editor_automatic",
-                    success: false,
-                    durationMs: ms,
-                    extra: ["error": error.localizedDescription]
-                )
-                DiveEditorAnalyticsService.shared.track(
-                    .autoAiCompleted,
-                    processingMode: "local_only",
-                    success: false,
-                    durationMs: ms
-                )
-                self.syncDiveEditorSlidersToParams()
             }
         }
     }
@@ -294,22 +203,6 @@ final class UnderwaterPhotoEditorViewModel: ObservableObject {
                 }
             }
         }
-    }
-
-    nonisolated private static func jpegDataForCloud(from image: UIImage, maxSide: CGFloat) -> Data? {
-        let m = max(image.size.width, image.size.height)
-        let toDraw: UIImage
-        if m > maxSide {
-            let scale = maxSide / m
-            let sz = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let renderer = UIGraphicsImageRenderer(size: sz)
-            toDraw = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: sz))
-            }
-        } else {
-            toDraw = image
-        }
-        return toDraw.jpegData(compressionQuality: 0.9)
     }
 
     func updateParams(_ block: (inout UnderwaterProcessingParams) -> Void) {

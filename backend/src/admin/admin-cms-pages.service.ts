@@ -66,8 +66,8 @@ export class AdminCmsPagesService {
 
   async update(
     id: string,
-    dto: UpdateCmsPageDto,
-    actor: { adminId?: string; ip?: string; userAgent?: string },
+    dto: Omit<UpdateCmsPageDto, 'reason'>,
+    actor: { adminId?: string; ip?: string; userAgent?: string; reason?: string },
   ) {
     const row = await this.repo.findOne({ where: { id } });
     if (!row) throw new NotFoundException('Page not found');
@@ -95,6 +95,7 @@ export class AdminCmsPagesService {
       targetId: id,
       before: before as unknown as Record<string, unknown>,
       after: saved as unknown as Record<string, unknown>,
+      reason: actor.reason ?? null,
       ip: actor.ip ?? null,
       device: actor.userAgent ?? null,
     });

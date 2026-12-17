@@ -10,6 +10,7 @@ import Combine
 
 @MainActor
 class DiveCenterPublicViewModel: ObservableObject {
+    @Published var displayCenter: DiveCenter?
     @Published var courses: [Course] = []
     @Published var instructors: [Instructor] = []
     @Published var upcomingTrips: [Trip] = []
@@ -28,6 +29,21 @@ class DiveCenterPublicViewModel: ObservableObject {
         error = nil
         
         do {
+            // Always load full dive-center profile (contacts) — separate from shops API.
+            // Do not swallow failures with try? (empty/stale shell looks like a successful load).
+            do {
+                displayCenter = try await NetworkService.shared.getDiveCenter(id: centerId)
+            } catch {
+                self.error = error
+                isLoading = false
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["USE_TEST_DATA"] == "true" ||
+                    centerId == TestData.testDiveCenterId {
+                    self.applyDebugFallbackCatalog()
+                }
+                #endif
+                return
+            }
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await self.loadCourses() }
                 group.addTask { try await self.loadInstructors() }
@@ -46,37 +62,7 @@ class DiveCenterPublicViewModel: ObservableObject {
             // Не подставляем чужие поездки/курсы для реальных UUID центров.
             if ProcessInfo.processInfo.environment["USE_TEST_DATA"] == "true" ||
                 centerId == TestData.testDiveCenterId {
-                courses = TestData.testCourses.filter { $0.diveCenterId == centerId }
-                // Convert User instructors to Instructor format
-                let instructorUsers = TestData.instructors.filter { $0.diveCenterId == centerId }
-                instructors = instructorUsers.map { user in
-                    Instructor(
-                        id: user.id,
-                        userId: user.id,
-                        name: user.displayName,
-                        avatarURL: user.avatarURL,
-                        photoURL: user.avatarURL,
-                        certifications: [],
-                        languages: [],
-                        bio: nil,
-                        localizedBio: nil,
-                        description: nil,
-                        localizedDescription: nil,
-                        trainingSystems: [],
-                        credentials: [],
-                        averageRating: 0,
-                        reviewCount: 0,
-                        aiSummary: nil,
-                        schedule: nil,
-                        diveCenterId: centerId
-                    )
-                }
-                let now = Date()
-                let allTestTrips = TestData.testTrips.filter {
-                    $0.organizerId == centerId && $0.organizerType == .diveCenter
-                }
-                upcomingTrips = allTestTrips.filter { $0.startDate >= now }.sorted { $0.startDate < $1.startDate }
-                archivedTrips = allTestTrips.filter { $0.endDate < now }.sorted { $0.startDate > $1.startDate }
+                applyDebugFallbackCatalog()
             }
             #endif
         }
@@ -209,6 +195,41 @@ class DiveCenterPublicViewModel: ObservableObject {
         }.sorted { $0.startDate > $1.startDate }
     }
     
+    #if DEBUG
+    private func applyDebugFallbackCatalog() {
+        courses = TestData.testCourses.filter { $0.diveCenterId == centerId }
+        let instructorUsers = TestData.instructors.filter { $0.diveCenterId == centerId }
+        instructors = instructorUsers.map { user in
+            Instructor(
+                id: user.id,
+                userId: user.id,
+                name: user.displayName,
+                avatarURL: user.avatarURL,
+                photoURL: user.avatarURL,
+                certifications: [],
+                languages: [],
+                bio: nil,
+                localizedBio: nil,
+                description: nil,
+                localizedDescription: nil,
+                trainingSystems: [],
+                credentials: [],
+                averageRating: 0,
+                reviewCount: 0,
+                aiSummary: nil,
+                schedule: nil,
+                diveCenterId: centerId
+            )
+        }
+        let now = Date()
+        let allTestTrips = TestData.testTrips.filter {
+            $0.organizerId == centerId && $0.organizerType == .diveCenter
+        }
+        upcomingTrips = allTestTrips.filter { $0.startDate >= now }.sorted { $0.startDate < $1.startDate }
+        archivedTrips = allTestTrips.filter { $0.endDate < now }.sorted { $0.startDate > $1.startDate }
+    }
+    #endif
+
     func getCoursesForInstructor(instructorId: String) -> [Course] {
         courses.filter { course in
             let ids = course.assignedInstructorUserIds
@@ -216,9 +237,4 @@ class DiveCenterPublicViewModel: ObservableObject {
         }
     }
     
-    func enrollInCourse(courseId: String) async throws {
-        // TODO: Implement course enrollment
-        // This will need a backend endpoint like POST /api/courses/{courseId}/enroll
-        throw NetworkError.unknown(NSError(domain: "DiveCenterPublicViewModel", code: -1, userInfo: [NSLocalizedDescriptionKey: "Course enrollment not yet implemented"]))
-    }
 }

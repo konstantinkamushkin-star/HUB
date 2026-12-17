@@ -16,12 +16,14 @@ enum ExploreSortOption: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     
     var displayName: String {
+        let key: String
         switch self {
-        case .distance: return "Distance"
-        case .rating: return "Rating"
-        case .name: return "Name"
-        case .reviewCount: return "Reviews"
+        case .distance: key = "sortDistance"
+        case .rating: key = "sortRating"
+        case .name: key = "sortName"
+        case .reviewCount: key = "sortReviews"
         }
+        return LocalizationService.shared.localizedString(key, table: "explore")
     }
     
     var iconName: String {

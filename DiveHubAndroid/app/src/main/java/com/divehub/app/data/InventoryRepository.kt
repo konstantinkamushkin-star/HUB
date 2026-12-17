@@ -3,6 +3,7 @@ package com.divehub.app.data
 import com.divehub.app.AppGraph
 import com.divehub.app.data.remote.dto.InventoryItemLocal
 import com.divehub.app.data.remote.dto.MaintenanceTicketLocal
+import com.divehub.app.util.userFacingErrorMessage
 import com.google.gson.reflect.TypeToken
 
 class InventoryRepository(private val graph: AppGraph) {
@@ -47,8 +48,26 @@ class InventoryRepository(private val graph: AppGraph) {
         return items to tickets
     }
 
-    suspend fun syncFromRemoteOrCache(centerId: String): Pair<List<InventoryItemLocal>, List<MaintenanceTicketLocal>> =
-        runCatching { syncFromRemote(centerId) }.getOrElse { loadItems() to loadTickets() }
+    /**
+     * Tries server sync; on failure returns last local cache and a user-facing message
+     * so empty/stale lists are not shown as a successful load.
+     */
+    suspend fun syncFromRemoteWithFallback(
+        centerId: String,
+    ): Triple<List<InventoryItemLocal>, List<MaintenanceTicketLocal>, String?> {
+        return try {
+            val (items, tickets) = syncFromRemote(centerId)
+            Triple(items, tickets, null)
+        } catch (e: Exception) {
+            Triple(loadItems(), loadTickets(), graph.application.userFacingErrorMessage(e))
+        }
+    }
+
+    @Deprecated("Use syncFromRemoteWithFallback so callers can surface sync errors")
+    suspend fun syncFromRemoteOrCache(centerId: String): Pair<List<InventoryItemLocal>, List<MaintenanceTicketLocal>> {
+        val (items, tickets, _) = syncFromRemoteWithFallback(centerId)
+        return items to tickets
+    }
 
     suspend fun upsertItemRemote(centerId: String, item: InventoryItemLocal): InventoryItemLocal {
         val api = graph.partnerAdminApi()
@@ -70,7 +89,8 @@ class InventoryRepository(private val graph: AppGraph) {
 
     suspend fun checkInItemRemote(centerId: String, itemId: String) {
         val items = loadItems()
-        val cur = items.firstOrNull { it.id == itemId } ?: return
+        val cur = items.firstOrNull { it.id == itemId }
+            ?: error("Inventory item not found")
         val cleared = cur.copy(
             status = "available",
             issuedToName = null,

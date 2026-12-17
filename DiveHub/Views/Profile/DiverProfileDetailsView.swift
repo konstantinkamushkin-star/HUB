@@ -146,11 +146,7 @@ struct DiverProfileDetailsView: View {
                 Text(loc.localizedString("profileOnboardingBasics", table: "onboarding"))
             }
             if let errorMessage {
-                Section {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+                signInErrorSection(errorMessage)
             }
         }
     }
@@ -160,8 +156,8 @@ struct DiverProfileDetailsView: View {
             Section(loc.localizedString("profileOnboardingDiving", table: "onboarding")) {
                 Picker(loc.localizedString("profileOnboardingCertLevel", table: "onboarding"), selection: $certLevel) {
                     Text("ui_auth_a".localized).tag("")
-                    ForEach(DiverProfileCatalog.certificationLevels, id: \.self) { code in
-                        Text(catalogLabel(prefix: "diverCert", code: code)).tag(code)
+                    ForEach(DiverProfileCatalogLabels.certificationLevelsForPicker(currentSelection: certLevel), id: \.self) { code in
+                        Text(DiverProfileCatalogLabels.certificationLevelLabel(for: code)).tag(code)
                     }
                 }
                 Picker(loc.localizedString("profileOnboardingDiveCount", table: "onboarding"), selection: $divesRange) {
@@ -200,11 +196,7 @@ struct DiverProfileDetailsView: View {
                 }
             }
             if let errorMessage {
-                Section {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+                signInErrorSection(errorMessage)
             }
         }
     }
@@ -225,11 +217,7 @@ struct DiverProfileDetailsView: View {
                 Text(loc.localizedString("profileOnboardingPrivacy", table: "onboarding"))
             }
             if let errorMessage {
-                Section {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+                signInErrorSection(errorMessage)
             }
         }
     }
@@ -238,6 +226,20 @@ struct DiverProfileDetailsView: View {
         guard !countryCode.isEmpty else { return "—" }
         let name = regionDisplayLocale.localizedString(forRegionCode: countryCode) ?? countryCode
         return "\(name) (\(countryCode))"
+    }
+
+    @ViewBuilder
+    private func signInErrorSection(_ message: String) -> some View {
+        Section {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.red)
+            if message == loc.localizedString("pleaseSignIn", table: "errors") {
+                Button(loc.localizedString("signIn", table: "auth")) {
+                    authService.signOut()
+                }
+            }
+        }
     }
 
     private func prefill() {
@@ -277,7 +279,7 @@ struct DiverProfileDetailsView: View {
         let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
             .map(String.init)
-        let first = parts.first ?? "Diver"
+        let first = parts.first ?? loc.localizedString("diverFallback", table: "social")
         let last = parts.count > 1 ? parts[1] : first
         return (first, last)
     }
@@ -355,7 +357,8 @@ struct DiverProfileDetailsView: View {
         merged.totalDivesRange = divesRange.isEmpty ? nil : divesRange
         merged.diveInterests = selectedInterests.isEmpty ? nil : Array(selectedInterests).sorted()
         merged.ownEquipment = selectedEquipment.isEmpty ? nil : Array(selectedEquipment).sorted()
-        merged.privacy = privacy
+        // Nested privacy stripped on /auth/me — dedicated privacy endpoint owns it.
+        merged.privacy = nil
         merged.onboardingCompleted = true
 
         do {
@@ -372,13 +375,21 @@ struct DiverProfileDetailsView: View {
                     email: nil
                 )
             )
+            let privacyOk = await SettingsService.shared.syncProfilePrivacyFlags(privacy)
+            guard privacyOk else {
+                errorMessage =
+                    SettingsService.shared.settingsSyncError
+                    ?? loc.localizedString("privacySyncFailed", table: "errors")
+                return
+            }
+            merged.privacy = privacy
             user.diverProfile = merged
             authService.updateUser(user)
             dismiss()
         } catch let authError as AuthError {
             errorMessage = authError.errorDescription
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = NetworkError.userFacingMessage(error)
         }
     }
 }

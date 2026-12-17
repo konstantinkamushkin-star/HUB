@@ -23,7 +23,7 @@ class SupportTicketsRepository(
             os = "Android ${Build.VERSION.SDK_INT}",
             locale = localeTag,
         )
-        graph.supportApi().createTicket(
+        val res = graph.supportApi().createTicket(
             SupportTicketCreateRequest(
                 subject = subject.trim(),
                 body = body.trim(),
@@ -32,5 +32,9 @@ class SupportTicketsRepository(
                 metadata = meta,
             ),
         )
+        // Backend returns `{ success: true, data }` — treat explicit failure as an error, not a sent ticket.
+        if (res.success == false) {
+            error("Support ticket was not accepted")
+        }
     }
 }

@@ -1,30 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
-
-type Lang = "ru" | "en";
-
-const COPY: Record<Lang, { title: string; subtitle: string; labels: Record<string, string> }> = {
-  ru: {
-    title: "DiveHub Presentation",
-    subtitle: "Актуальные сценарии приложения",
-    labels: {
-      search: "Поиск",
-      booking: "Бронирование",
-      logbook: "Логбук",
-      support: "Поддержка",
-    },
-  },
-  en: {
-    title: "DiveHub Presentation",
-    subtitle: "Live app scenarios",
-    labels: {
-      search: "Search",
-      booking: "Booking",
-      logbook: "Logbook",
-      support: "Support",
-    },
-  },
-};
+import { isPublicLang, type PublicLang } from "@/lib/public-copy";
+import { siteChromeCopy } from "@/lib/site-chrome-copy";
 
 const SCENARIOS = [
   { key: "search", fileBase: "scenario-search" },
@@ -38,8 +15,8 @@ export const metadata: Metadata = {
   description: "DiveHub app presentation scenarios",
 };
 
-function pickLang(raw: string | undefined): Lang {
-  return raw === "en" ? "en" : "ru";
+function pickLang(raw: string | undefined): PublicLang {
+  return isPublicLang(raw) ? raw : "ru";
 }
 
 export default async function PresentationPage({
@@ -49,7 +26,17 @@ export default async function PresentationPage({
 }) {
   const params = await searchParams;
   const lang = pickLang(typeof params.lang === "string" ? params.lang : undefined);
-  const copy = COPY[lang];
+  const chrome = siteChromeCopy(lang);
+  const copy = {
+    title: "DiveHub Presentation",
+    subtitle: chrome.presentationSubtitle,
+    labels: {
+      search: chrome.scenarioSearch,
+      booking: chrome.scenarioBooking,
+      logbook: chrome.scenarioLogbook,
+      support: chrome.scenarioSupport,
+    } as Record<string, string>,
+  };
 
   return (
     <main

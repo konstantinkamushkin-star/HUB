@@ -15,6 +15,35 @@ export class CreateDiveLogDto {
   @IsUUID()
   diveSiteId?: string;
 
+  @IsOptional()
+  @IsUUID()
+  diveCenterId?: string;
+
+  @IsOptional()
+  @IsString()
+  buddy?: string;
+
+  @IsOptional()
+  @IsString()
+  country?: string;
+
+  @IsOptional()
+  @IsString()
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  locationName?: string;
+
+  /** Optional map-picked coordinates (Android/iOS add-dive map picker). */
+  @IsOptional()
+  @IsNumber()
+  latitude?: number;
+
+  @IsOptional()
+  @IsNumber()
+  longitude?: number;
+
   @IsDateString()
   date: string;
 
@@ -27,11 +56,11 @@ export class CreateDiveLogDto {
   endTime?: string;
 
   @IsInt()
-  @Min(1)
+  @Min(1, { message: 'bottomTimeMin' })
   duration: number;
 
   @IsNumber()
-  @Min(0.01)
+  @Min(0.01, { message: 'maxDepthMin' })
   maxDepth: number;
 
   @IsOptional()
@@ -76,4 +105,12 @@ export class CreateDiveLogDto {
   @IsOptional()
   @IsBoolean()
   isPublished?: boolean;
+
+  /**
+   * Client-generated UUID for idempotent create. Retries with the same key
+   * return the existing dive log instead of inserting a duplicate.
+   */
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
 }

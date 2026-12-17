@@ -27,10 +27,9 @@ import com.divehub.app.AppGraph
 import com.divehub.app.R
 import com.divehub.app.data.ChatRepository
 import com.divehub.app.data.remote.dto.ChatConversationDto
-import com.divehub.app.diveHubApp
-import com.divehub.app.ui.main.DiverTabIndices
+import com.divehub.app.util.userFacingErrorMessage
 
-/** Opens an existing trip group chat, then switches to the Messages tab. */
+/** Opens an existing trip group chat and shows it in place (iOS parity). */
 @Composable
 fun TripGroupChatOpenRoute(
     graph: AppGraph,
@@ -38,33 +37,43 @@ fun TripGroupChatOpenRoute(
     conversationId: String,
 ) {
     val ctx = LocalContext.current
+    var conversation by remember { mutableStateOf<ChatConversationDto?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var finished by remember { mutableStateOf(false) }
 
     LaunchedEffect(conversationId) {
-        if (finished) return@LaunchedEffect
+        if (conversation != null) return@LaunchedEffect
+        val id = conversationId.trim()
+        if (id.isEmpty()) {
+            error = ctx.getString(R.string.chat_error_generic)
+            return@LaunchedEffect
+        }
         runCatching {
             val list = ChatRepository(graph).conversations()
-            list.find { it.id == conversationId }
-                ?: ChatConversationDto(id = conversationId, kind = "TRIP_GROUP")
-        }.onSuccess { conv ->
-            graph.setPendingChatConversationJson(graph.gson.toJson(conv))
-            finished = true
-            innerNav.popBackStack()
-            ctx.diveHubApp().emitDiverTab(DiverTabIndices.CHAT)
-        }.onFailure { e ->
-            error = e.message ?: ctx.getString(R.string.chat_error_generic)
-        }
+            // Do not fabricate a stub conversation — messages would silent-fail / 404.
+            list.find { it.id == id }
+                ?: error("trip_group_chat_not_found")
+        }.onSuccess { conversation = it }
+            .onFailure { e ->
+                error = when (e.message) {
+                    "trip_group_chat_not_found" -> ctx.getString(R.string.chat_error_generic)
+                    else -> ctx.userFacingErrorMessage(e)
+                }
+            }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    when {
+        conversation != null -> OpenedConversationScreen(
+            graph = graph,
+            conversation = conversation!!,
+            onBack = { innerNav.popBackStack() },
+        )
+        error != null -> Box(
+            Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     error!!,
                     color = MaterialTheme.colorScheme.error,
@@ -76,7 +85,14 @@ fun TripGroupChatOpenRoute(
                     Text(stringResource(R.string.common_close))
                 }
             }
-            else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        }
+        else -> Box(
+            Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator()
                 Spacer(Modifier.height(16.dp))
                 Text(

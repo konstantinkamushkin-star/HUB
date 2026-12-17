@@ -30,6 +30,11 @@ struct NewSupportTopicView: View {
             if let errorMessage {
                 Section {
                     Text(errorMessage).foregroundColor(.red)
+                    if errorMessage == localizationService.localizedString("pleaseSignIn", table: "errors") {
+                        Button(localizationService.localizedString("signIn", table: "auth")) {
+                            AuthenticationService.shared.signOut()
+                        }
+                    }
                 }
             }
 
@@ -45,7 +50,7 @@ struct NewSupportTopicView: View {
         }
         .navigationTitle(localizationService.localizedString("liveChat", table: "help"))
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(item: $conversation) { conv in
+        .diveHubNavigationDestination(item: $conversation) { conv in
             ChatDetailView(conversation: conv)
         }
     }
@@ -114,6 +119,11 @@ struct SupportTicketFormView: View {
             if let errorMessage {
                 Section {
                     Text(errorMessage).foregroundColor(.red)
+                    if errorMessage == localizationService.localizedString("pleaseSignIn", table: "errors") {
+                        Button(localizationService.localizedString("signIn", table: "auth")) {
+                            AuthenticationService.shared.signOut()
+                        }
+                    }
                 }
             }
 

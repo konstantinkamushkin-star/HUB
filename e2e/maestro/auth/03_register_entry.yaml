@@ -1,0 +1,11 @@
+# Maestro: Register reachable from Login.
+appId: Dive-Hub.ru
+---
+- runFlow: helpers/reach_login.yaml
+- tapOn:
+    text: ".*Регистрация.*|.*Sign Up.*"
+- extendedWaitUntil:
+    visible:
+      text: ".*Регистрация.*|.*Sign Up.*|.*email.*|.*Email.*"
+    timeout: 8000
+- takeScreenshot: auth_register_screen

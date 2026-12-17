@@ -9,11 +9,15 @@ import { CenterInventoryService } from './center-inventory.service';
 import { DiveCenterEntity } from './entities/dive-center.entity';
 import { User } from '../users/entities/user.entity';
 import { AuthModule } from '../auth/auth.module';
+import { MediaModule } from '../media/media.module';
+import { UsersModule } from '../users/users.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([DiveCenterEntity, User]),
     AuthModule,
+    MediaModule,
+    UsersModule,
   ],
   controllers: [
     DiveCentersController,

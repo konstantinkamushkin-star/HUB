@@ -4,7 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.divehub.app.AppGraph
+import com.divehub.app.R
+import com.divehub.app.auth.AuthValidation
 import com.divehub.app.data.AuthRepository
+import com.divehub.app.localization.AppLocale
+import com.divehub.app.ui.localization.stringForLanguageTag
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +31,7 @@ data class ForgotPasswordUiState(
 )
 
 class ForgotPasswordViewModel(
+    private val graph: AppGraph,
     private val repo: AuthRepository,
 ) : ViewModel() {
 
@@ -35,17 +40,26 @@ class ForgotPasswordViewModel(
 
     private var countdownJob: Job? = null
 
+    private fun str(id: Int): String {
+        val lang = AppLocale.languageTag.trim().ifBlank { "ru" }
+        return stringForLanguageTag(graph.application, lang, id)
+    }
+
     fun clearMessages() {
         _state.value = _state.value.copy(error = null, success = null)
     }
 
     fun setStep(step: PasswordResetStep) {
-        _state.value = _state.value.copy(step = step, error = null)
+        _state.value = _state.value.copy(step = step, error = null, success = null)
     }
 
     fun sendCode(email: String) {
         if (email.isBlank()) {
-            _state.value = _state.value.copy(error = "Введите email")
+            _state.value = _state.value.copy(error = str(R.string.auth_err_email_required))
+            return
+        }
+        if (!AuthValidation.isValidEmail(email)) {
+            _state.value = _state.value.copy(error = str(R.string.auth_err_valid_email))
             return
         }
         viewModelScope.launch {
@@ -55,7 +69,7 @@ class ForgotPasswordViewModel(
                     _state.value = _state.value.copy(
                         loading = false,
                         step = PasswordResetStep.VERIFICATION_CODE,
-                        success = "Код подтверждения отправлен",
+                        success = str(R.string.auth_code_sent),
                     )
                     startCountdown()
                 }
@@ -66,17 +80,19 @@ class ForgotPasswordViewModel(
     }
 
     fun verifyCode(email: String, code: String) {
-        if (code.length != 6 || code.any { !it.isDigit() }) {
-            _state.value = _state.value.copy(error = "Код должен состоять из 6 цифр")
+        val normalized = AuthValidation.normalizedVerificationCode(code)
+        if (!AuthValidation.isValidVerificationCode(normalized)) {
+            _state.value = _state.value.copy(error = str(R.string.auth_err_code_invalid))
             return
         }
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null, success = null)
-            runCatching { repo.verifyResetCode(email, code) }
+            runCatching { repo.verifyResetCode(email, normalized) }
                 .onSuccess {
                     _state.value = _state.value.copy(
                         loading = false,
                         step = PasswordResetStep.NEW_PASSWORD,
+                        success = null,
                     )
                 }
                 .onFailure { e ->
@@ -86,26 +102,27 @@ class ForgotPasswordViewModel(
     }
 
     fun resetPassword(email: String, code: String, newPassword: String, confirmPassword: String, onDone: () -> Unit) {
+        val normalizedCode = AuthValidation.normalizedVerificationCode(code)
         if (newPassword.length < 8) {
-            _state.value = _state.value.copy(error = "Пароль должен быть не менее 8 символов")
+            _state.value = _state.value.copy(error = str(R.string.auth_err_password_short))
             return
         }
-        if (newPassword.none { it.isLetter() } || newPassword.none { it.isDigit() }) {
-            _state.value = _state.value.copy(error = "Пароль должен содержать буквы и цифры")
+        if (!AuthValidation.passwordMeetsPolicy(newPassword)) {
+            _state.value = _state.value.copy(error = str(R.string.auth_err_password_letter_digit))
             return
         }
         if (newPassword != confirmPassword) {
-            _state.value = _state.value.copy(error = "Пароли не совпадают")
+            _state.value = _state.value.copy(error = str(R.string.auth_passwords_do_not_match))
             return
         }
 
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null, success = null)
-            runCatching { repo.resetPassword(email, code, newPassword) }
+            runCatching { repo.resetPassword(email, normalizedCode, newPassword) }
                 .onSuccess {
                     _state.value = _state.value.copy(
                         loading = false,
-                        success = "Пароль успешно изменен",
+                        success = str(R.string.auth_password_changed),
                     )
                     onDone()
                 }
@@ -129,7 +146,7 @@ class ForgotPasswordViewModel(
         fun factory(graph: AppGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return ForgotPasswordViewModel(AuthRepository(graph)) as T
+                return ForgotPasswordViewModel(graph, AuthRepository(graph)) as T
             }
         }
     }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -44,9 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
@@ -57,8 +57,11 @@ import com.divehub.app.data.remote.dto.CourseModuleWriteDto
 import com.divehub.app.data.remote.dto.CourseWriteRequestDto
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.data.repository.TripsRepository
+import com.divehub.app.ui.components.CurrencyCodeChips
+import com.divehub.app.ui.components.IosFormRouteHeader
 import com.divehub.app.ui.theme.IosDesign
-import com.divehub.app.ui.theme.diveHubTopAppBarColors
+import com.divehub.app.ui.theme.iosChromePageBackground
+import com.divehub.app.util.userFacingErrorMessage
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.UUID
@@ -91,6 +94,7 @@ fun PartnerCourseEditorRoute(
     courseId: String? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val remoteRepo = remember { TripsRepository(graph) }
     val localRepo = remember { PartnerCoursesRepository(graph) }
     val isEdit = !courseId.isNullOrBlank()
@@ -105,6 +109,9 @@ fun PartnerCourseEditorRoute(
     var levelKey by remember { mutableStateOf("basic") }
     var description by remember { mutableStateOf("") }
     var durationDays by remember { mutableStateOf(1) }
+    var maxParticipants by remember { mutableStateOf(8) }
+    var priceAmountText by remember { mutableStateOf("") }
+    var priceCurrency by remember { mutableStateOf("USD") }
     var trainingSystems by remember { mutableStateOf<List<String>>(emptyList()) }
     var systemMenuExpanded by remember { mutableStateOf(false) }
     var selectedSystemToAdd by remember { mutableStateOf("") }
@@ -113,10 +120,12 @@ fun PartnerCourseEditorRoute(
     var selectedInstructorIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var instructors by remember { mutableStateOf<List<UserDto>>(emptyList()) }
     var loadingInstructors by remember { mutableStateOf(false) }
+    var instructorsError by remember { mutableStateOf<String?>(null) }
 
     var showPrereqDialog by remember { mutableStateOf(false) }
     var prereqDraft by remember { mutableStateOf("") }
     var showModuleDialog by remember { mutableStateOf(false) }
+    var editingModuleIndex by remember { mutableStateOf<Int?>(null) }
     var moduleTitleDraft by remember { mutableStateOf("") }
     var moduleTypeKey by remember { mutableStateOf("theory") }
     var moduleHours by remember { mutableStateOf(1) }
@@ -127,6 +136,7 @@ fun PartnerCourseEditorRoute(
         name.trim().isNotEmpty() &&
             description.trim().isNotEmpty() &&
             durationDays in 1..30 &&
+            maxParticipants in 1..100 &&
             centerId != null
 
     LaunchedEffect(courseId) {
@@ -137,7 +147,7 @@ fun PartnerCourseEditorRoute(
                 centerId = list.firstOrNull()?.id
             }
             .onFailure { e ->
-                loadError = e.message
+                loadError = context.userFacingErrorMessage(e)
                 centerId = null
             }
         if (centerId == null) {
@@ -152,6 +162,9 @@ fun PartnerCourseEditorRoute(
                     levelKey = d.level?.lowercase() ?: "basic"
                     description = d.description.orEmpty()
                     durationDays = (d.duration ?: 1).coerceIn(1, 30)
+                    maxParticipants = (d.maxParticipants ?: 8).coerceIn(1, 100)
+                    priceAmountText = d.priceAmount?.takeIf { it > 0.0 }?.let { "%.2f".format(it) }.orEmpty()
+                    priceCurrency = d.currency?.trim()?.takeIf { it.isNotEmpty() } ?: "USD"
                     trainingSystems = d.trainingSystems.orEmpty()
                     prerequisites = d.prerequisites.orEmpty()
                     modules = d.modules.orEmpty().mapIndexed { i, m ->
@@ -166,12 +179,15 @@ fun PartnerCourseEditorRoute(
                     }
                     selectedInstructorIds = d.instructorIds.orEmpty().toSet()
                 }
-                .onFailure { e -> loadError = e.message }
+                .onFailure { e -> loadError = context.userFacingErrorMessage(e) }
         } else {
             name = ""
             levelKey = "basic"
             description = ""
             durationDays = 1
+            maxParticipants = 8
+            priceAmountText = ""
+            priceCurrency = "USD"
             trainingSystems = emptyList()
             prerequisites = emptyList()
             modules = emptyList()
@@ -180,9 +196,16 @@ fun PartnerCourseEditorRoute(
         val cId = centerId
         if (cId != null) {
             loadingInstructors = true
+            instructorsError = null
             runCatching { remoteRepo.listInstructorsForCenter(cId) }
-                .onSuccess { instructors = it }
-                .onFailure { instructors = emptyList() }
+                .onSuccess {
+                    instructors = it
+                    instructorsError = null
+                }
+                .onFailure { e ->
+                    instructors = emptyList()
+                    instructorsError = context.userFacingErrorMessage(e)
+                }
             loadingInstructors = false
         }
         pageLoading = false
@@ -207,16 +230,27 @@ fun PartnerCourseEditorRoute(
             val cleaned = modules
                 .filter { it.title.trim().isNotEmpty() }
                 .mapIndexed { i, m -> m.copy(order = i) }
+            val parsedPrice = priceAmountText.trim()
+                .replace(',', '.')
+                .toDoubleOrNull()
+                ?.takeIf { it > 0.0 }
             val body = CourseWriteRequestDto(
                 diveCenterId = cId,
                 name = name.trim(),
                 level = levelKey,
                 description = description.trim(),
                 duration = durationDays,
+                maxParticipants = maxParticipants,
                 trainingSystems = trainingSystems,
                 modules = cleaned,
                 prerequisites = prerequisites,
                 instructorIds = selectedInstructorIds.toList().sorted(),
+                priceAmount = parsedPrice,
+                currency = if (parsedPrice != null) {
+                    priceCurrency.trim().uppercase().ifBlank { "USD" }
+                } else {
+                    null
+                },
             )
             val result = if (isEdit) {
                 val id = courseId ?: return@launch
@@ -242,54 +276,46 @@ fun PartnerCourseEditorRoute(
                     innerNav.popBackStack()
                 }
                 .onFailure { e ->
-                    saveError = e.message
+                    saveError = context.userFacingErrorMessage(e)
                 }
             saving = false
         }
     }
 
     Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                colors = diveHubTopAppBarColors(),
-                navigationIcon = {
-                    TextButton(
-                        onClick = { innerNav.popBackStack() },
-                        enabled = !saving,
-                    ) { Text(stringResource(R.string.common_cancel)) }
-                },
-                title = {
-                    Text(
-                        stringResource(
-                            if (isEdit) R.string.partner_courses_edit else R.string.partner_courses_create,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                actions = {
-                    TextButton(
-                        onClick = { onSave() },
-                        enabled = !saving && canSave(),
-                    ) { Text(stringResource(R.string.common_save)) }
-                },
-            )
-        },
+        containerColor = iosChromePageBackground(),
     ) { padding ->
-        when {
-            pageLoading -> BoxCentered(Modifier.padding(padding)) { CircularProgressIndicator() }
-            loadError != null && centerId == null -> BoxCentered(Modifier.padding(padding)) {
-                Text(loadError ?: stringResource(R.string.common_error), color = MaterialTheme.colorScheme.error)
-            }
-            else -> Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .background(IosDesign.Profile.pageBackground)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(IosDesign.Profile.pageBackground),
+        ) {
+            IosFormRouteHeader(
+                title = stringResource(
+                    if (isEdit) R.string.partner_courses_edit else R.string.partner_courses_create,
+                ),
+                cancelLabel = stringResource(R.string.common_cancel),
+                onCancel = {
+                    if (!saving) innerNav.popBackStack()
+                },
+                doneLabel = stringResource(R.string.common_save),
+                onDone = { onSave() },
+                doneEnabled = !saving && canSave(),
+            )
+            when {
+                pageLoading -> BoxCentered { CircularProgressIndicator() }
+                loadError != null && centerId == null -> BoxCentered {
+                    Text(loadError ?: stringResource(R.string.common_error), color = MaterialTheme.colorScheme.error)
+                }
+                else -> Column(
+                    Modifier
+                        .fillMaxSize()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
                 saveError?.let { err ->
                     Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -377,6 +403,58 @@ fun PartnerCourseEditorRoute(
                             ) { Icon(Icons.Default.Add, null) }
                         }
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            stringResource(
+                                R.string.partner_courses_max_participants_label,
+                            ) + ": " + stringResource(
+                                R.string.partner_courses_max_participants_count,
+                                maxParticipants,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    RoundedCornerShape(20.dp),
+                                )
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            IconButton(
+                                onClick = { if (maxParticipants > 1) maxParticipants-- },
+                            ) { Icon(Icons.Default.Remove, null) }
+                            androidx.compose.material3.VerticalDivider(Modifier.height(24.dp))
+                            IconButton(
+                                onClick = { if (maxParticipants < 100) maxParticipants++ },
+                            ) { Icon(Icons.Default.Add, null) }
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    OutlinedTextField(
+                        value = priceAmountText,
+                        onValueChange = { priceAmountText = it },
+                        label = { Text(stringResource(R.string.partner_courses_field_price)) },
+                        supportingText = { Text(stringResource(R.string.partner_courses_price_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        stringResource(R.string.partner_courses_field_currency),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    CurrencyCodeChips(
+                        value = priceCurrency,
+                        onChange = { priceCurrency = it },
+                    )
                 }
 
                 IosFormSectionLabel(stringResource(R.string.partner_courses_training_systems))
@@ -448,6 +526,11 @@ fun PartnerCourseEditorRoute(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        instructorsError != null -> Text(
+                            instructorsError ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                         instructors.isEmpty() -> Text(
                             stringResource(R.string.partner_courses_instructors_empty),
                             style = MaterialTheme.typography.bodySmall,
@@ -518,7 +601,13 @@ fun PartnerCourseEditorRoute(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 6.dp)
-                                .clickable { /* optional edit */ },
+                                .clickable {
+                                    editingModuleIndex = index
+                                    moduleTitleDraft = m.title
+                                    moduleTypeKey = m.moduleType
+                                    moduleHours = m.duration.coerceIn(1, 24)
+                                    showModuleDialog = true
+                                },
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -558,6 +647,7 @@ fun PartnerCourseEditorRoute(
                     }
                     TextButton(
                         onClick = {
+                            editingModuleIndex = null
                             moduleTitleDraft = ""
                             moduleTypeKey = "theory"
                             moduleHours = 1
@@ -565,6 +655,7 @@ fun PartnerCourseEditorRoute(
                         },
                     ) { Text(stringResource(R.string.partner_courses_add_module)) }
                 }
+            }
             }
         }
     }
@@ -600,8 +691,18 @@ fun PartnerCourseEditorRoute(
 
     if (showModuleDialog) {
         AlertDialog(
-            onDismissRequest = { showModuleDialog = false },
-            title = { Text(stringResource(R.string.partner_courses_add_module)) },
+            onDismissRequest = {
+                editingModuleIndex = null
+                showModuleDialog = false
+            },
+            title = {
+                Text(
+                    stringResource(
+                        if (editingModuleIndex == null) R.string.partner_courses_add_module
+                        else R.string.common_edit,
+                    ),
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -669,22 +770,38 @@ fun PartnerCourseEditorRoute(
                 TextButton(
                     onClick = {
                         val t = moduleTitleDraft.trim()
+                        val editIndex = editingModuleIndex
                         if (t.isNotEmpty()) {
-                            modules = modules + CourseModuleWriteDto(
-                                id = UUID.randomUUID().toString(),
-                                title = t,
-                                description = "",
-                                duration = moduleHours,
-                                moduleType = moduleTypeKey,
-                                order = modules.size,
-                            )
+                            if (editIndex != null && editIndex in modules.indices) {
+                                val current = modules[editIndex]
+                                val updated = modules.toMutableList()
+                                updated[editIndex] = current.copy(
+                                    title = t,
+                                    duration = moduleHours,
+                                    moduleType = moduleTypeKey,
+                                )
+                                modules = updated
+                            } else {
+                                modules = modules + CourseModuleWriteDto(
+                                    id = UUID.randomUUID().toString(),
+                                    title = t,
+                                    description = "",
+                                    duration = moduleHours,
+                                    moduleType = moduleTypeKey,
+                                    order = modules.size,
+                                )
+                            }
                         }
+                        editingModuleIndex = null
                         showModuleDialog = false
                     },
                 ) { Text(stringResource(R.string.common_save)) }
             },
             dismissButton = {
-                TextButton(onClick = { showModuleDialog = false }) {
+                TextButton(onClick = {
+                    editingModuleIndex = null
+                    showModuleDialog = false
+                }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             },

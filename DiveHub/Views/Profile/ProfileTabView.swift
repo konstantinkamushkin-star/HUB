@@ -12,6 +12,11 @@ struct ProfileTabView: View {
     @StateObject private var localizationService = LocalizationService.shared
     @StateObject private var settingsService = SettingsService.shared
     @State private var showSettings = false
+    @State private var unlinkProvider: String?
+    @State private var unlinkPassword = ""
+    @State private var unlinkBusy = false
+    @State private var unlinkErrorMessage: String?
+    @State private var unlinkNeedsPasswordMessage: String?
 
     private var appearanceSummary: String {
         switch settingsService.themePreference {
@@ -65,7 +70,7 @@ struct ProfileTabView: View {
         }
 
         if let certCode = profile?.certificationLevel ?? user.certificationLevel, !certCode.isEmpty {
-            rows.append((localizationService.localizedString("profileOnboardingCertLevel", table: "onboarding"), onboardingCatalogLabel(prefix: "diverCert", code: certCode)))
+            rows.append((localizationService.localizedString("profileOnboardingCertLevel", table: "onboarding"), DiverProfileCatalogLabels.certificationLevelLabel(for: certCode)))
         }
 
         let agencies = (profile?.certifyingAgencies ?? [])
@@ -154,15 +159,18 @@ struct ProfileTabView: View {
                                 }
 
                                 NavigationLink(destination: GearProfilesView()) {
-                                    Label(localizationService.localizedString("gearProfiles"), systemImage: "bag")
-                                }
-
-                                NavigationLink(destination: StatisticsView()) {
-                                    Label(localizationService.localizedString("statistics"), systemImage: "chart.bar")
+                                    Label(localizationService.localizedString("gearProfiles"), systemImage: "figure.pool.swim")
                                 }
 
                                 NavigationLink(destination: MyBookingsView()) {
                                     Label(localizationService.localizedString("bookings", table: "admin"), systemImage: "calendar.badge.clock")
+                                }
+
+                                NavigationLink(destination: MyDiveSiteContributionsView()) {
+                                    Label(
+                                        localizationService.localizedString("myDiveSiteContributions", table: "diveSite"),
+                                        systemImage: "mappin.and.ellipse"
+                                    )
                                 }
 
                                 NavigationLink(destination: AchievementsView()) {
@@ -173,10 +181,6 @@ struct ProfileTabView: View {
                     }
                     
                     Section(localizationService.localizedString("settings")) {
-                        NavigationLink(destination: NotificationsView()) {
-                            Label(localizationService.localizedString("notifications"), systemImage: "bell")
-                        }
-                        
                         NavigationLink(destination: LanguageSettingsView()) {
                             HStack {
                                 Label(localizationService.localizedString("language"), systemImage: "globe")
@@ -213,6 +217,44 @@ struct ProfileTabView: View {
                     }
                     
                     Section {
+                        NavigationLink(destination: ChangePasswordView()) {
+                            Label(
+                                localizationService.localizedString("changePasswordTitle", table: "auth"),
+                                systemImage: "key"
+                            )
+                        }
+                        if user.appleLinked == true {
+                            Button(role: .destructive) {
+                                beginUnlink(provider: "apple", user: user)
+                            } label: {
+                                Label(
+                                    localizationService.localizedString("oauthUnlinkApple", table: "auth"),
+                                    systemImage: "apple.logo"
+                                )
+                            }
+                            .disabled(unlinkBusy)
+                        }
+                        if user.googleLinked == true {
+                            Button(role: .destructive) {
+                                beginUnlink(provider: "google", user: user)
+                            } label: {
+                                Label(
+                                    localizationService.localizedString("oauthUnlinkGoogle", table: "auth"),
+                                    systemImage: "g.circle"
+                                )
+                            }
+                            .disabled(unlinkBusy)
+                        }
+                        if let unlinkNeedsPasswordMessage {
+                            Text(unlinkNeedsPasswordMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                        if let unlinkErrorMessage, unlinkProvider == nil {
+                            Text(unlinkErrorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                         Button(role: .destructive, action: {
                             authService.signOut()
                         }) {
@@ -223,6 +265,85 @@ struct ProfileTabView: View {
             }
             .navigationTitle(localizationService.localizedString("profile"))
             .diveHubNavigationChrome()
+            .alert(
+                localizationService.localizedString("oauthUnlinkTitle", table: "auth"),
+                isPresented: Binding(
+                    get: { unlinkProvider != nil },
+                    set: { presented in
+                        if !presented {
+                            unlinkProvider = nil
+                            unlinkPassword = ""
+                        }
+                    }
+                )
+            ) {
+                SecureField(
+                    localizationService.localizedString("currentPassword", table: "auth"),
+                    text: $unlinkPassword
+                )
+                Button(localizationService.localizedString("cancel"), role: .cancel) {
+                    unlinkProvider = nil
+                    unlinkPassword = ""
+                }
+                Button(
+                    localizationService.localizedString("oauthUnlinkConfirm", table: "auth"),
+                    role: .destructive
+                ) {
+                    confirmUnlink()
+                }
+            } message: {
+                let providerLabel: String = {
+                    switch unlinkProvider {
+                    case "apple": return "Apple"
+                    case "google": return "Google"
+                    default: return unlinkProvider ?? ""
+                    }
+                }()
+                Text(
+                    String(
+                        format: localizationService.localizedString("oauthUnlinkMessage", table: "auth"),
+                        providerLabel
+                    )
+                )
+            }
+        }
+    }
+
+    private func beginUnlink(provider: String, user: User) {
+        unlinkErrorMessage = nil
+        unlinkNeedsPasswordMessage = nil
+        if user.hasPassword != true {
+            unlinkNeedsPasswordMessage = localizationService.localizedString(
+                "oauthUnlinkSetPasswordFirst",
+                table: "auth"
+            )
+            return
+        }
+        unlinkProvider = provider
+        unlinkPassword = ""
+    }
+
+    private func confirmUnlink() {
+        guard let provider = unlinkProvider else { return }
+        let password = unlinkPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        unlinkProvider = nil
+        unlinkPassword = ""
+        guard !password.isEmpty else {
+            unlinkErrorMessage = localizationService.localizedString("pleaseFillAllFields", table: "auth")
+            return
+        }
+        unlinkBusy = true
+        unlinkErrorMessage = nil
+        Task {
+            do {
+                try await authService.unlinkOAuthProvider(provider: provider, password: password)
+                await MainActor.run { unlinkBusy = false }
+            } catch {
+                await MainActor.run {
+                    unlinkErrorMessage = NetworkError.userFacingMessage(error)
+                    unlinkBusy = false
+                }
+            }
         }
     }
 }
@@ -234,28 +355,9 @@ struct ProfileHeaderView: View {
         user.role == .diverBasic || user.role == .diverPro
     }
     
-    private var avatarURL: URL? {
-        guard let avatarURLString = user.avatarURL else { return nil }
-        var urlString = avatarURLString
-        // Convert relative URL to absolute URL if needed
-        if urlString.hasPrefix("/") && !urlString.hasPrefix("http") {
-            urlString = NetworkService.shared.baseURL + urlString
-        }
-        return URL(string: urlString)
-    }
-    
     var body: some View {
         HStack {
-            AsyncImage(url: avatarURL) { image in
-                image
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } placeholder: {
-                Image(systemName: "person.circle.fill")
-                    .foregroundColor(.secondary)
-            }
-            .frame(width: 80, height: 80)
-            .clipShape(Circle())
+            DiveHubUserAvatarView(avatarURL: user.avatarURL, size: 80)
             
             VStack(alignment: .leading, spacing: 4) {
                 Text(user.displayName)
@@ -265,7 +367,7 @@ struct ProfileHeaderView: View {
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                 if isDiverRole, let level = user.certificationLevel {
-                    Text(level)
+                    Text(DiverProfileCatalogLabels.certificationLevelLabel(for: level))
                         .font(.caption)
                         .foregroundColor(.divePrimary)
                 }

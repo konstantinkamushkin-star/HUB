@@ -7,12 +7,14 @@
 | Область | iOS (`DiveHub/Services/NetworkService.swift`) | Backend | Android |
 |--------|-----------------------------------------------|---------|---------|
 | Auth / refresh | `/api/auth/*` | `auth/auth.controller.ts` | `AuthApi`, `AuthRepository` |
+| Gear kits concurrency | PATCH `/api/auth/me` + `diverProfile.savedGearProfiles` + `expectedSavedGearProfilesRev` (409 stale) | `auth.service.ts` (`savedGearProfilesRev` / `UpdatedAt`) | `GearProfilesRepository` (+ iOS `GearProfilesView`) |
 | Explore dive sites | `/api/v1/dive-sites/explore`, `/api/dive-sites/:id` | `dive-sites/*` | `ExploreApi`, `ExploreRepository` |
 | Dive site contributions | `/api/v1/dive-sites/contributions` | `dive-site-contributions.controller.ts` | `ExploreApi` |
 | Dive centers | `/api/dive-centers/:id`, search/map/popular v1 | `dive-centers/*` | `ExploreApi` / `TripsApi` |
 | Bookings create/list | `POST/GET /api/bookings` | `bookings/bookings.controller.ts` | `BookingApi`, `BookingRepository` |
 | Booking payment (JSON) | `payment` в теле create | `CreateBookingDto.payment` → JSONB | `BookingCreateDto.payment` |
 | PaymentIntent (online) | *при необходимости клиентского Stripe* | `POST /api/bookings/payment-intent` | `BookingApi.createPaymentIntent` |
+| Orphan PI reclaim | *после failed booking create* | `POST /api/bookings/reclaim-payment-intent`, `POST /api/admin/bookings/reclaim-payment-intent`; webhook auto-reclaim after 2m race window; create upgrades `[orphan-reclaim]` skeletons | iOS + Android wizard / course / trip call user reclaim after paid create failure |
 | Admin bookings | `GET/PATCH /api/admin/bookings` | `bookings-admin.controller.ts` | `BookingApi`, `AdminBookingsRepository` |
 | Instructor bookings | `GET/POST .../instructor/bookings` | `bookings-instructor.controller.ts` | `BookingApi` |
 | Center managed | `GET /api/admin/centers/managed` | `dive-center-admin.controller.ts` | `TripsApi` / repos |
@@ -35,7 +37,7 @@
 | Localization | `/api/localization/:lang` | `localization/*` | resources + backend language |
 | Translate | `/api/translate` | *если включено* | GAP / не в MVP Android |
 | **Center inventory** | *iOS модуль Inventory* | `dive-centers/admin-mobile.controller.ts` (`.../inventory/items`, `.../tickets`) | `PartnerAdminApi`, `InventoryRepository` |
-| Stripe webhook | *сервер* | `webhooks/stripe-webhook.controller.ts` | N/A |
+| Stripe webhook | *сервер* | `webhooks/stripe-webhook.controller.ts` — events: see `docs/STRIPE_WEBHOOK_EVENTS.md` | N/A |
 | Admin error stats | `/api/admin/error-stats` | `admin.controller.ts` / stats | `AdminDashboardApi` |
 
 ## Известные GAP (закрываются в рамках full-stack паритета)

@@ -19,13 +19,20 @@ struct ChatConversation: Identifiable, Codable, Hashable {
     var updatedAt: Date
     /// Server-provided title for list and navigation (friends use display name).
     var peerDisplayName: String?
+    /// Avatar / logo URL for the other party in a 1:1 or business chat.
+    var peerAvatarUrl: String? = nil
     /// Present for `APP_SUPPORT_TOPIC` threads (`POST /api/chat/support/topics`).
     var topicId: String?
-    /// Server: `FRIEND`, `APP_SUPPORT_TOPIC`, `CONTRIBUTION_SUPPORT`, …
+    /// Server: `FRIEND`, `APP_SUPPORT_TOPIC`, `CONTRIBUTION_SUPPORT`, `TRIP_GROUP`, …
     var kind: String?
-    
+    var tripId: String?
+    var title: String?
+    var participantCount: Int?
+    /// False for closed buddy USER_USER threads (friends still true). Defaults true for older payloads.
+    var canSendMessages: Bool? = true
+
     enum CodingKeys: String, CodingKey {
-        case id, participants, diveCenterId, shopId, bookingId, lastMessage, unreadCount, createdAt, updatedAt, peerDisplayName, topicId, kind
+        case id, participants, diveCenterId, shopId, bookingId, lastMessage, unreadCount, createdAt, updatedAt, peerDisplayName, peerAvatarUrl, topicId, kind, tripId, title, participantCount, canSendMessages
     }
     
     static func == (lhs: ChatConversation, rhs: ChatConversation) -> Bool {
@@ -37,8 +44,44 @@ struct ChatConversation: Identifiable, Codable, Hashable {
     }
     
     var displayTitle: String {
-        peerDisplayName ?? participants.first ?? "Chat"
+        if let t = title, !t.isEmpty { return t }
+        if let peerDisplayName, !peerDisplayName.isEmpty { return peerDisplayName }
+        if kind == "TRIP_GROUP", let count = participantCount, count > 0 {
+            return String(
+                format: LocalizationService.shared.localizedString("chatGroupFormat", table: "common"),
+                count
+            )
+        }
+        return participants.first ?? LocalizationService.shared.localizedString("chatFallback", table: "common")
     }
+
+    var isGroupTripChat: Bool {
+        kind == "TRIP_GROUP"
+    }
+
+    /// Minimal stub for `divehub://chat?conversationId=` deep links (detail loads messages by id).
+    static func deepLinkStub(id: String, kind: String? = "DIRECT") -> ChatConversation {
+        ChatConversation(
+            id: id,
+            participants: [],
+            diveCenterId: nil,
+            shopId: nil,
+            bookingId: nil,
+            lastMessage: nil,
+            unreadCount: 0,
+            createdAt: Date(),
+            updatedAt: Date(),
+            peerDisplayName: nil,
+            topicId: nil,
+            kind: kind,
+            tripId: nil,
+            title: nil,
+            participantCount: nil,
+            canSendMessages: true
+        )
+    }
+
+    var allowsSending: Bool { canSendMessages ?? true }
 }
 
 struct ChatMessage: Identifiable, Codable {
@@ -46,6 +89,7 @@ struct ChatMessage: Identifiable, Codable {
     var conversationId: String
     var senderId: String
     var senderName: String
+    var senderAvatarUrl: String?
     var content: String?
     var messageType: MessageType
     var attachments: [Attachment]?
@@ -54,7 +98,7 @@ struct ChatMessage: Identifiable, Codable {
     var createdAt: Date
     
     enum CodingKeys: String, CodingKey {
-        case id, conversationId, senderId, senderName, content, messageType, attachments, location, isRead, createdAt
+        case id, conversationId, senderId, senderName, senderAvatarUrl, content, messageType, attachments, location, isRead, createdAt
     }
     
     enum MessageType: String, Codable {
@@ -89,6 +133,7 @@ struct ChatMessage: Identifiable, Codable {
         conversationId: String,
         senderId: String,
         senderName: String,
+        senderAvatarUrl: String? = nil,
         content: String?,
         messageType: MessageType,
         attachments: [Attachment]?,
@@ -100,6 +145,7 @@ struct ChatMessage: Identifiable, Codable {
         self.conversationId = conversationId
         self.senderId = senderId
         self.senderName = senderName
+        self.senderAvatarUrl = senderAvatarUrl
         self.content = content
         self.messageType = messageType
         self.attachments = attachments
@@ -114,6 +160,7 @@ struct ChatMessage: Identifiable, Codable {
         conversationId = try c.decode(String.self, forKey: .conversationId)
         senderId = try c.decode(String.self, forKey: .senderId)
         senderName = try c.decodeIfPresent(String.self, forKey: .senderName) ?? ""
+        senderAvatarUrl = try c.decodeIfPresent(String.self, forKey: .senderAvatarUrl)
         content = try c.decodeIfPresent(String.self, forKey: .content)
         let typeRaw = try c.decodeIfPresent(String.self, forKey: .messageType) ?? "text"
         messageType = MessageType(rawValue: typeRaw.lowercased()) ?? .text
@@ -129,6 +176,7 @@ struct ChatMessage: Identifiable, Codable {
         try c.encode(conversationId, forKey: .conversationId)
         try c.encode(senderId, forKey: .senderId)
         try c.encode(senderName, forKey: .senderName)
+        try c.encodeIfPresent(senderAvatarUrl, forKey: .senderAvatarUrl)
         try c.encodeIfPresent(content, forKey: .content)
         try c.encode(messageType.rawValue, forKey: .messageType)
         try c.encodeIfPresent(attachments, forKey: .attachments)
@@ -143,7 +191,9 @@ struct GroupTrip: Identifiable, Codable {
     var name: String
     var description: String?
     var organizerId: String
-    var participants: [String] // User IDs
+    var participants: [String] // Accepted member user IDs
+    var pendingInvites: [String]
+    var myStatus: String
     var itinerary: [ItineraryItem]
     var chatId: String
     var startDate: Date
@@ -151,6 +201,10 @@ struct GroupTrip: Identifiable, Codable {
     var destination: String
     var createdAt: Date
     var updatedAt: Date
+
+    var isPendingInvite: Bool {
+        myStatus.lowercased() == "pending"
+    }
     
     struct ItineraryItem: Identifiable, Codable {
         let id: String

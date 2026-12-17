@@ -10,13 +10,16 @@ import UIKit
 
 struct LanguageSettingsView: View {
     @StateObject private var localizationService = LocalizationService.shared
+    @StateObject private var authService = AuthenticationService.shared
+    @State private var syncError: String?
+    @State private var isSyncing = false
     
     var body: some View {
         Form {
             Section(localizationService.localizedString("selectLanguage")) {
                 ForEach(AppLanguage.allCases, id: \.self) { language in
                     Button(action: {
-                        localizationService.currentLanguage = language
+                        applyLanguage(language)
                     }) {
                         HStack {
                             Text(language.displayName)
@@ -27,11 +30,41 @@ struct LanguageSettingsView: View {
                             }
                         }
                     }
+                    .disabled(isSyncing)
                 }
             }
         }
         .navigationTitle(localizationService.localizedString("language"))
         .navigationBarTitleDisplayMode(.inline)
+        .alert("ui_logbook_error".localized, isPresented: Binding(
+            get: { syncError != nil },
+            set: { if !$0 { syncError = nil } }
+        )) {
+            Button("ok".localized, role: .cancel) { syncError = nil }
+        } message: {
+            Text(syncError ?? "")
+        }
+    }
+
+    /// Apply UI language locally; when signed in, PATCH `/api/auth/me` so other platforms see the same preference.
+    private func applyLanguage(_ language: AppLanguage) {
+        let previous = localizationService.currentLanguage
+        localizationService.currentLanguage = language
+        guard authService.isAuthenticated else { return }
+        isSyncing = true
+        Task {
+            defer { isSyncing = false }
+            do {
+                _ = try await authService.patchAuthenticatedProfile(
+                    AuthMePatchBody(language: language.rawValue)
+                )
+            } catch {
+                await MainActor.run {
+                    localizationService.currentLanguage = previous
+                    syncError = NetworkError.userFacingMessage(error)
+                }
+            }
+        }
     }
 }
 
@@ -145,7 +178,7 @@ struct CertificationsView: View {
     
     var body: some View {
         List {
-            if let error = errorMessage, error.contains("sign out") || error.contains("session") {
+            if let error = errorMessage, error == sessionRefreshMessage {
                 Section {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle")
@@ -188,7 +221,7 @@ struct CertificationsView: View {
                 }) {
                     Image(systemName: "plus")
                 }
-                .disabled(errorMessage != nil && (errorMessage?.contains("sign out") ?? false || errorMessage?.contains("session") ?? false))
+                .disabled(errorMessage == sessionRefreshMessage)
             }
         }
         .sheet(isPresented: $showAddCertification) {
@@ -204,7 +237,7 @@ struct CertificationsView: View {
         .task {
             await loadCertifications()
         }
-        .alert("ui_logbook_error".localized, isPresented: .constant(errorMessage != nil && !(errorMessage?.contains("sign out") ?? false) && !(errorMessage?.contains("session") ?? false))) {
+        .alert("ui_logbook_error".localized, isPresented: .constant(errorMessage != nil && errorMessage != sessionRefreshMessage)) {
             Button("ok".localized) {
                 errorMessage = nil
             }
@@ -215,13 +248,17 @@ struct CertificationsView: View {
         }
     }
     
+    private var sessionRefreshMessage: String {
+        LocalizationService.shared.localizedString("sessionExpiredSignInAgain", table: "errors")
+    }
+
     private func loadCertifications() async {
         guard let userId = authService.currentUser?.id else { return }
         
         // Check if tokens are available
         let hasToken = KeychainService.shared.getAccessToken() != nil
         if !hasToken {
-            errorMessage = "Please sign out and sign in again to refresh your session."
+            errorMessage = LocalizationService.shared.localizedString("sessionExpiredSignInAgain", table: "errors")
             isLoading = false
             return
         }
@@ -240,14 +277,13 @@ struct CertificationsView: View {
     
     private func saveCertification(_ certification: Certification, imageData: Data?) async {
         guard let userId = authService.currentUser?.id else {
-            errorMessage = "User not logged in"
+            errorMessage = LocalizationService.shared.localizedString("userNotLoggedIn", table: "logbook")
             return
         }
         
         // Check if tokens are available
-        let hasToken = KeychainService.shared.getAccessToken() != nil
-        if !hasToken {
-            errorMessage = "Please sign out and sign in again to refresh your session."
+        guard let accessToken = KeychainService.shared.getAccessToken() else {
+            errorMessage = LocalizationService.shared.localizedString("sessionExpiredSignInAgain", table: "errors")
             return
         }
         
@@ -255,10 +291,19 @@ struct CertificationsView: View {
         errorMessage = nil
         
         do {
+            let draft = CreateCertificationDraft(
+                agency: certification.organization,
+                level: certification.level,
+                issueDate: certification.issueDate ?? Date(),
+                instructorNumber: certification.instructorNumber,
+                certificateNumber: certification.certificateNumber,
+                verificationStatus: certification.verificationStatus.rawValue
+            )
             let savedCert = try await NetworkService.shared.createCertification(
                 userId: userId,
-                certification: certification,
-                cardImageData: imageData
+                draft: draft,
+                cardImageData: imageData,
+                accessToken: accessToken
             )
             await MainActor.run {
                 certifications.append(savedCert)
@@ -270,7 +315,7 @@ struct CertificationsView: View {
                 // Check if it's a 401 error and provide a helpful message
                 if let networkError = error as? NetworkError,
                    case .serverError(401) = networkError {
-                    errorMessage = "Your session has expired. Please sign out and sign in again."
+                    errorMessage = LocalizationService.shared.localizedString("sessionExpiredSignInAgain", table: "errors")
                 } else {
                     errorMessage = error.localizedDescription
                 }
@@ -389,7 +434,7 @@ struct AddCertificationView: View {
             .sheet(isPresented: $showImagePicker) {
                 ImagePicker(selectedImage: $selectedImage)
             }
-            .onChange(of: selectedImage) { oldValue, newValue in
+            .onChange(of: selectedImage) { newValue in
                 if newValue != nil {
                     // Auto-process OCR when image is selected
                     Task {
@@ -545,7 +590,7 @@ struct CertificationDetailView: View {
     private func statusText(for status: Certification.VerificationStatus) -> String {
         switch status {
         case .pending:
-            return localizationService.localizedString("pending", table: "common")
+            return localizationService.localizedString("pending", table: "social")
         case .verified:
             return localizationService.localizedString("verified", table: "settings")
         case .rejected:
@@ -574,10 +619,36 @@ struct GearProfilesView: View {
     @StateObject private var authService = AuthenticationService.shared
     @State private var gearProfiles: [GearProfile] = []
     @State private var showAddProfile = false
-    @State private var isLoading = false
+    @State private var isSyncing = false
+    @State private var syncError: String?
+
+    /// Legacy unscoped key (pre account-scoping) — cleared on logout.
+    private static let legacyStorageKey = "gear_profiles"
+
+    private static func storageKey(forUserId userId: String?) -> String {
+        let id = userId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if id.isEmpty { return legacyStorageKey }
+        return "gear_profiles_\(id)"
+    }
+
+    /// Call from session teardown so the next account cannot read prior kits.
+    static func clearStoredProfiles(forUserId userId: String?) {
+        UserDefaults.standard.removeObject(forKey: legacyStorageKey)
+        if let userId, !userId.isEmpty {
+            UserDefaults.standard.removeObject(forKey: storageKey(forUserId: userId))
+        }
+    }
     
     var body: some View {
         List {
+            if let syncError, !syncError.isEmpty {
+                Section {
+                    Text(syncError)
+                        .foregroundColor(.red)
+                        .font(.caption)
+                }
+            }
+
             Section {
                 Button(action: {
                     showAddProfile = true
@@ -587,6 +658,7 @@ struct GearProfilesView: View {
                         Text("ui_profile_add_gear_profile".localized)
                     }
                 }
+                .disabled(isSyncing)
             }
             
             Section("ui_gear_profiles".localized) {
@@ -599,13 +671,15 @@ struct GearProfilesView: View {
                         NavigationLink(
                             destination: GearProfileDetailView(profile: profile) { updated in
                                 if let i = gearProfiles.firstIndex(where: { $0.id == updated.id }) {
-                                    gearProfiles[i] = updated
-                                    saveProfiles()
+                                    var next = gearProfiles
+                                    next[i] = updated
+                                    Task { await persistProfiles(next) }
                                 }
                             }
                         ) {
                             GearProfileRow(profile: profile)
                         }
+                        .disabled(isSyncing)
                     }
                     .onDelete(perform: deleteProfiles)
                 }
@@ -615,31 +689,111 @@ struct GearProfilesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showAddProfile) {
             AddGearProfileView { profile in
-                gearProfiles.append(profile)
-                saveProfiles()
+                Task { await persistProfiles(gearProfiles + [profile]) }
             }
         }
         .task {
-            loadProfiles()
+            await loadProfilesWithRemoteSync()
         }
     }
+
+    /// Local cache + `diverProfile.savedGearProfiles` via PATCH /auth/me (Android parity).
+    private func loadProfilesWithRemoteSync() async {
+        let local = loadLocalProfiles()
+        gearProfiles = local
+        guard authService.isAuthenticated else {
+            syncError = nil
+            return
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+        if let err = await authService.refreshSessionUserFromServer() {
+            syncError = NetworkError.userFacingMessage(err)
+            return
+        }
+        // Remote is source of truth. Never auto-PATCH local when remote is empty —
+        // that resurrected deleted kits and could migrate another account's leftover cache.
+        let remote = (authService.currentUser?.diverProfile?.savedGearProfiles ?? [])
+            .map(GearProfile.fromSavedPayload)
+        gearProfiles = remote
+        writeLocalProfiles(remote)
+        syncError = nil
+    }
     
-    private func loadProfiles() {
-        if let data = UserDefaults.standard.data(forKey: "gear_profiles"),
+    private func loadLocalProfiles() -> [GearProfile] {
+        let userId = authService.currentUser?.id
+        let scopedKey = Self.storageKey(forUserId: userId)
+        if let data = UserDefaults.standard.data(forKey: scopedKey),
            let profiles = try? JSONDecoder().decode([GearProfile].self, from: data) {
-            gearProfiles = profiles
+            return profiles
+        }
+        // One-time migrate legacy unscoped kits into the current account key only.
+        if let userId, !userId.isEmpty,
+           let data = UserDefaults.standard.data(forKey: Self.legacyStorageKey),
+           let profiles = try? JSONDecoder().decode([GearProfile].self, from: data) {
+            UserDefaults.standard.set(data, forKey: scopedKey)
+            UserDefaults.standard.removeObject(forKey: Self.legacyStorageKey)
+            return profiles
+        }
+        return []
+    }
+
+    private func writeLocalProfiles(_ profiles: [GearProfile]) {
+        let key = Self.storageKey(forUserId: authService.currentUser?.id)
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.removeObject(forKey: Self.legacyStorageKey)
         }
     }
-    
-    private func saveProfiles() {
-        if let data = try? JSONEncoder().encode(gearProfiles) {
-            UserDefaults.standard.set(data, forKey: "gear_profiles")
+
+    @discardableResult
+    private func persistProfiles(_ profiles: [GearProfile]) async -> Bool {
+        let previous = gearProfiles
+        gearProfiles = profiles
+        writeLocalProfiles(profiles)
+        guard authService.isAuthenticated else {
+            syncError = nil
+            return true
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            var patchProfile = authService.currentUser?.diverProfile ?? DiverProfilePayload()
+            let expectedRev = patchProfile.savedGearProfilesRev ?? 0
+            patchProfile.savedGearProfiles = profiles.map { $0.toSavedPayload() }
+            patchProfile.expectedSavedGearProfilesRev = expectedRev
+            // Server-owned — omit so we never forge concurrency fields.
+            patchProfile.savedGearProfilesRev = nil
+            patchProfile.savedGearProfilesUpdatedAt = nil
+            let updated = try await authService.patchAuthenticatedProfile(
+                AuthMePatchBody(diverProfile: patchProfile)
+            )
+            authService.updateUser(updated)
+            let remote = (updated.diverProfile?.savedGearProfiles ?? [])
+                .map(GearProfile.fromSavedPayload)
+            gearProfiles = remote
+            writeLocalProfiles(remote)
+            syncError = nil
+            return true
+        } catch {
+            if NetworkError.isConflict(error) {
+                // Stale rev: rebase from server instead of restoring the optimistic local write.
+                await loadProfilesWithRemoteSync()
+                syncError = NetworkError.userFacingMessage(error)
+                return false
+            }
+            // Do not leave a local-only write that looks like a successful cloud save.
+            gearProfiles = previous
+            writeLocalProfiles(previous)
+            syncError = NetworkError.userFacingMessage(error)
+            return false
         }
     }
     
     private func deleteProfiles(at offsets: IndexSet) {
-        gearProfiles.remove(atOffsets: offsets)
-        saveProfiles()
+        var next = gearProfiles
+        next.remove(atOffsets: offsets)
+        Task { await persistProfiles(next) }
     }
 }
 
@@ -904,6 +1058,8 @@ struct EditGearProfileItemView: View {
 struct NotificationSettingsView: View {
     @StateObject private var settingsService = SettingsService.shared
     @StateObject private var localizationService = LocalizationService.shared
+    @State private var pushRegisterError: String? = PushTokenStore.lastError
+    @State private var pushRetryBusy = false
     
     var body: some View {
         Form {
@@ -937,16 +1093,60 @@ struct NotificationSettingsView: View {
                     }
                 ))
             }
+            if let pushErrorText = pushRegisterError, !pushErrorText.isEmpty {
+                Section {
+                    Text(localizationService.localizedString("pushRegisterFailed", table: "settings"))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Text(pushErrorText)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                    Button {
+                        guard !pushRetryBusy else { return }
+                        pushRetryBusy = true
+                        Task {
+                            if let pending = PushTokenStore.pendingToken, !pending.isEmpty {
+                                await AppDelegate.uploadPushToken(pending)
+                            } else {
+                                await MainActor.run { PushNotificationBootstrap.requestAndRegister() }
+                            }
+                            await MainActor.run {
+                                pushRegisterError = PushTokenStore.lastError
+                                pushRetryBusy = false
+                            }
+                        }
+                    } label: {
+                        if pushRetryBusy {
+                            ProgressView()
+                        } else {
+                            Text(localizationService.localizedString("pushRegisterRetry", table: "settings"))
+                        }
+                    }
+                    .disabled(pushRetryBusy)
+                }
+            }
         }
         .navigationTitle(localizationService.localizedString("notifications"))
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { pushRegisterError = PushTokenStore.lastError }
+        // Parity with Android snackbar — toggles roll back on PATCH failure; surface why.
+        .alert("ui_logbook_error".localized, isPresented: Binding(
+            get: { settingsService.settingsSyncError != nil },
+            set: { if !$0 { settingsService.settingsSyncError = nil } }
+        )) {
+            Button("ok".localized, role: .cancel) { settingsService.settingsSyncError = nil }
+        } message: {
+            Text(settingsService.settingsSyncError ?? "")
+        }
     }
 }
 
 struct PrivacySettingsView: View {
     @StateObject private var settingsService = SettingsService.shared
     @StateObject private var localizationService = LocalizationService.shared
-    
+    @State private var isExporting = false
+    @State private var exportError: String?
+
     var body: some View {
         Form {
             Section(localizationService.localizedString("privacy")) {
@@ -979,9 +1179,59 @@ struct PrivacySettingsView: View {
                     }
                 ))
             }
+
+            Section {
+                Button {
+                    Task { await exportMyData() }
+                } label: {
+                    HStack {
+                        Text(localizationService.localizedString("exportMyData", table: "settings"))
+                        Spacer()
+                        if isExporting {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isExporting)
+            } footer: {
+                Text(localizationService.localizedString("exportMyDataFooter", table: "settings"))
+            }
         }
         .navigationTitle(localizationService.localizedString("privacy"))
         .navigationBarTitleDisplayMode(.inline)
+        .alert("ui_logbook_error".localized, isPresented: Binding(
+            get: { settingsService.settingsSyncError != nil },
+            set: { if !$0 { settingsService.settingsSyncError = nil } }
+        )) {
+            Button("ok".localized, role: .cancel) { settingsService.settingsSyncError = nil }
+        } message: {
+            Text(settingsService.settingsSyncError ?? "")
+        }
+        .alert(
+            localizationService.localizedString("exportMyData", table: "settings"),
+            isPresented: Binding(
+                get: { exportError != nil },
+                set: { if !$0 { exportError = nil } }
+            )
+        ) {
+            Button("ok".localized, role: .cancel) { exportError = nil }
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    private func exportMyData() async {
+        isExporting = true
+        defer { isExporting = false }
+        do {
+            let url = try await NetworkService.shared.downloadGDPRExportFile()
+            await MainActor.run {
+                SharePresenter.present(items: [url])
+            }
+        } catch {
+            if NetworkError.isCancellation(error) { return }
+            exportError = error.localizedDescription
+        }
     }
 }
 
@@ -999,7 +1249,7 @@ struct InstructorModeToggleView: View {
                     .foregroundColor(.secondary)
             }
         }
-        .onChange(of: instructorModeEnabled) { oldValue, newValue in
+        .onChange(of: instructorModeEnabled) { _ in
             // Post notification to refresh MainTabView
             NotificationCenter.default.post(name: .instructorModeChanged, object: nil)
         }

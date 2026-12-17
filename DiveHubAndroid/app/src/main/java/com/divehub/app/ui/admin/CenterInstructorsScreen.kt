@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
@@ -29,7 +28,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -46,6 +44,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.divehub.app.AppGraph
 import com.divehub.app.R
+import com.divehub.app.ui.components.IosPushRouteHeader
+import com.divehub.app.ui.theme.IosDesign
 import com.divehub.app.ui.theme.iosChromePageBackground
 import com.divehub.app.data.remote.dto.UserDto
 import com.divehub.app.ui.navigation.InnerRoutes
@@ -80,28 +80,13 @@ fun CenterInstructorsRoute(
         }
     }
 
-    Scaffold(
-        containerColor = iosChromePageBackground(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(stringResource(R.string.admin_center_instructors_title))
-                        state.centerName?.let { n ->
-                            Text(
-                                n,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { innerNav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
+    Scaffold(containerColor = iosChromePageBackground()) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            IosPushRouteHeader(
+                title = stringResource(R.string.admin_center_instructors_title),
+                onBack = { innerNav.popBackStack() },
+                backContentDescription = stringResource(R.string.common_back),
+                toolbarTrailing = {
                     IconButton(onClick = {
                         vm.clearAssignError()
                         assignSheetOpen = true
@@ -113,11 +98,17 @@ fun CenterInstructorsRoute(
                     }
                 },
             )
-        },
-    ) { padding ->
-        when {
+            state.centerName?.let { n ->
+                Text(
+                    n,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = IosDesign.ScreenPadding, vertical = 4.dp),
+                )
+            }
+            when {
             state.loading -> Box(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator()
@@ -125,7 +116,6 @@ fun CenterInstructorsRoute(
             state.error != null -> Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(padding)
                     .padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -136,7 +126,7 @@ fun CenterInstructorsRoute(
                 }
             }
             state.instructors.isEmpty() -> Box(
-                Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -148,7 +138,7 @@ fun CenterInstructorsRoute(
             else -> PullToRefreshBox(
                 isRefreshing = state.loading && state.instructors.isNotEmpty(),
                 onRefresh = { vm.refresh() },
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -192,6 +182,7 @@ fun CenterInstructorsRoute(
                     }
                 }
             }
+            }
         }
     }
 
@@ -214,7 +205,7 @@ private fun InstructorRowCard(
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = IosDesign.CardElevation),
     ) {
         Column(Modifier.padding(16.dp)) {
             Text(user.displayName(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

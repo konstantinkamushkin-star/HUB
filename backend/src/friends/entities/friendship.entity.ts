@@ -12,6 +12,7 @@ import { User } from '../../users/entities/user.entity';
 
 @Entity('friendships')
 @Index(['requesterId', 'addresseeId'], { unique: true })
+/** DB also enforces unordered unique via friendships_unordered_pair_unique (migration 062). */
 export class Friendship {
   @PrimaryGeneratedColumn('uuid')
   id: string;

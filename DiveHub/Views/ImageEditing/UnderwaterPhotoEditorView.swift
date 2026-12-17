@@ -51,7 +51,7 @@ struct UnderwaterPhotoEditorView: View {
                         viewModel.mode = mode
                         viewModel.updatePreview()
                     }) {
-                        Text(mode.rawValue)
+                        Text(mode.displayName)
                             .font(.caption)
                             .fontWeight(viewModel.mode == mode ? .semibold : .regular)
                             .foregroundColor(viewModel.mode == mode ? .white : .diveTextSecondary)
@@ -79,7 +79,7 @@ struct UnderwaterPhotoEditorView: View {
                 HStack(spacing: 10) {
                     ForEach(UnderwaterPreset.allCases, id: \.self) { preset in
                         Button(action: { viewModel.applyPreset(preset) }) {
-                            Text(preset.rawValue)
+                            Text(preset.displayName)
                                 .font(.caption2)
                                 .lineLimit(1)
                                 .foregroundColor(viewModel.selectedPreset == preset ? .white : .diveText)
@@ -98,12 +98,12 @@ struct UnderwaterPhotoEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if viewModel.mode == .manual || viewModel.mode == .auto {
-                        sliderRow("Depth (m)", value: Binding(get: { viewModel.depthSliderMeters }, set: { viewModel.setDepth($0) }), range: 0...40, step: 1) { viewModel.updatePreview() }
+                        sliderRow(ie("sliderDepth"), value: Binding(get: { viewModel.depthSliderMeters }, set: { viewModel.setDepth($0) }), range: 0...40, step: 1) { viewModel.updatePreview() }
                         HStack(spacing: 8) {
                             Text(LocalizationService.shared.localizedString("waterType", table: "imageEditing")).font(.caption).foregroundColor(.diveTextSecondary)
                             ForEach(UnderwaterWaterType.allCases, id: \.self) { type in
                                 Button(action: { viewModel.setWaterType(type) }) {
-                                    Text(type.rawValue).font(.caption2)
+                                    Text(type.displayName).font(.caption2)
                                         .foregroundColor(viewModel.waterType == type ? .white : .diveText)
                                         .padding(.horizontal, 10).padding(.vertical, 6)
                                         .background(viewModel.waterType == type ? Color.divePrimary : Color.diveCard)
@@ -113,14 +113,14 @@ struct UnderwaterPhotoEditorView: View {
                             }
                         }
                     }
-                    sliderRow("Temperature", value: $viewModel.params.temperature, range: -100...100) { viewModel.updatePreview() }
-                    sliderRow("Tint", value: $viewModel.params.tint, range: -100...100) { viewModel.updatePreview() }
-                    sliderRow("Contrast", value: $viewModel.params.contrast, range: -100...100) { viewModel.updatePreview() }
-                    sliderRow("Saturation", value: $viewModel.params.saturation, range: 0...200) { viewModel.updatePreview() }
-                    sliderRow("Clarity", value: $viewModel.params.clarity, range: 0...100) { viewModel.updatePreview() }
-                    sliderRow("Dehaze", value: $viewModel.params.dehaze, range: 0...100) { viewModel.updatePreview() }
-                    sliderRow("Backscatter", value: $viewModel.params.backscatter, range: 0...100) { viewModel.updatePreview() }
-                    sliderRow("Sharpen", value: $viewModel.params.sharpen, range: 0...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderTemperature"), value: $viewModel.params.temperature, range: -100...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderTint"), value: $viewModel.params.tint, range: -100...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderContrast"), value: $viewModel.params.contrast, range: -100...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderSaturation"), value: $viewModel.params.saturation, range: 0...200) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderClarity"), value: $viewModel.params.clarity, range: 0...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderDehaze"), value: $viewModel.params.dehaze, range: 0...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderBackscatter"), value: $viewModel.params.backscatter, range: 0...100) { viewModel.updatePreview() }
+                    sliderRow(ie("sliderSharpen"), value: $viewModel.params.sharpen, range: 0...100) { viewModel.updatePreview() }
                 }
                 .padding(16)
             }
@@ -166,6 +166,10 @@ struct UnderwaterPhotoEditorView: View {
         }
     }
 
+    private func ie(_ key: String) -> String {
+        LocalizationService.shared.localizedString(key, table: "imageEditing")
+    }
+
     private func sliderRow(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double = 1, onChange: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -173,7 +177,7 @@ struct UnderwaterPhotoEditorView: View {
                 Spacer()
                 Text("\(Int(value.wrappedValue))").font(.caption2).foregroundColor(.diveText)
             }
-            Slider(value: value, in: range, step: step).tint(.divePrimary).onChange(of: value.wrappedValue) { _, _ in onChange() }
+            Slider(value: value, in: range, step: step).tint(.divePrimary).onValueChange(of: value.wrappedValue) { _ in onChange() }
         }
     }
 
@@ -218,7 +222,9 @@ struct SavePhotoSheet: View {
                     Button(action: saveToPhotos) {
                         HStack {
                             Image(systemName: "photo.on.rectangle.angled")
-                            Text(saved ? "Saved" : "Save to Photos")
+                            Text(saved
+                                 ? LocalizationService.shared.localizedString("saved", table: "imageEditing")
+                                 : LocalizationService.shared.localizedString("saveToPhotos", table: "imageEditing"))
                         }
                     }
                     .disabled(saved)

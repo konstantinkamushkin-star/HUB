@@ -57,31 +57,38 @@ class AdminViewModel: ObservableObject {
     /// Оставлено для совместимости со старыми экранами (не в основной панели).
     func loadBookings() async {
         bookings = []
-        guard let centerId = AuthenticationService.shared.currentUser?.diveCenterId else { return }
+        error = nil
         do {
+            let centerId = try await resolveManagedCenterId()
             bookings = try await NetworkService.shared.getCenterBookings(centerId: centerId)
         } catch {
             bookings = []
+            self.error = error
         }
     }
     
     func loadGear() async {
         gearItems = []
-        guard let centerId = AuthenticationService.shared.currentUser?.diveCenterId else { return }
+        error = nil
         do {
+            let centerId = try await resolveManagedCenterId()
             gearItems = try await NetworkService.shared.getCenterGear(centerId: centerId)
         } catch {
+            // Do not leave an empty list that looks like “no gear” after a failed sync.
             gearItems = []
+            self.error = error
         }
     }
     
     func loadInstructors() async {
         instructors = []
-        guard let centerId = AuthenticationService.shared.currentUser?.diveCenterId else { return }
+        error = nil
         do {
+            let centerId = try await resolveManagedCenterId()
             instructors = try await NetworkService.shared.getCenterInstructors(centerId: centerId)
         } catch {
             instructors = []
+            self.error = error
         }
     }
     
@@ -109,6 +116,42 @@ class AdminViewModel: ObservableObject {
         if let index = gearItems.firstIndex(where: { $0.id == gearId }) {
             gearItems[index] = updatedGear
         }
+    }
+
+    func createGear(name: String, category: String, manufacturer: String?) async throws {
+        let centerId = try await resolveManagedCenterId()
+        let created = try await NetworkService.shared.createCenterGear(
+            centerId: centerId,
+            name: name,
+            category: category,
+            manufacturer: manufacturer
+        )
+        gearItems.insert(created, at: 0)
+    }
+
+    /// Profile `diveCenterId`, else first managed center (inventory / Android parity).
+    /// Mutations fail closed when missing — no silent empty-center writes.
+    private func resolveManagedCenterId() async throws -> String {
+        if let id = AuthenticationService.shared.currentUser?.diveCenterId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !id.isEmpty {
+            return id
+        }
+        let managed = try await NetworkService.shared.listManagedDiveCenters()
+        if let first = managed.first {
+            let id = first.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty {
+                if var current = AuthenticationService.shared.currentUser {
+                    current.diveCenterId = id
+                    AuthenticationService.shared.updateUser(current)
+                }
+                return id
+            }
+        }
+        throw NetworkError.serverErrorWithDetail(
+            400,
+            LocalizationService.shared.localizedString("noManagedCenters", table: "trips")
+        )
     }
     
     private func calculateStats() {

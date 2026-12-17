@@ -1,6 +1,5 @@
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
-import type { CertificationVerificationStatus } from '../entities/user-certification.entity';
 
 export class CreateCertificationDto {
   @IsString()
@@ -33,8 +32,4 @@ export class CreateCertificationDto {
   @IsOptional()
   @IsString()
   cardImageUrl?: string | null;
-
-  @IsOptional()
-  @IsIn(['PENDING', 'VERIFIED', 'REJECTED'])
-  verificationStatus?: CertificationVerificationStatus;
 }

@@ -34,6 +34,9 @@ export class GroupTripEntity {
   @Column({ type: 'date', nullable: true })
   endDate: string | null;
 
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+  itinerary: unknown[];
+
   @OneToMany(() => GroupTripMemberEntity, (m) => m.trip)
   members?: GroupTripMemberEntity[];
 

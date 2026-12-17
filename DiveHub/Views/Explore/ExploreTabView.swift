@@ -45,10 +45,10 @@ struct ExploreTabView: View {
                 .sheet(isPresented: $showSuggestNewDiveSite) {
                     DiveSiteContributionSheet(mode: .newSite)
                 }
-                .onChange(of: showOnMapSite) { oldValue, site in
+                .onValueChange(of: showOnMapSite) { oldValue, site in
                     handleShowOnMapSite(site)
                 }
-                .onChange(of: showOnMapCenter) { oldValue, center in
+                .onValueChange(of: showOnMapCenter) { oldValue, center in
                     handleShowOnMapCenter(center)
                 }
                 .task {
@@ -60,7 +60,7 @@ struct ExploreTabView: View {
                     mapViewModel.filters = viewModel.filters
                     mapViewModel.loadDiveSites()
                 }
-                .onChange(of: viewModel.filters) { oldValue, newValue in
+                .onValueChange(of: viewModel.filters) { oldValue, newValue in
                     mapViewModel.filters = newValue
                     mapViewModel.loadDiveSites()
                 }
@@ -115,7 +115,7 @@ struct ExploreTabView: View {
                 .foregroundColor(.orange)
             Text(localizationService.localizedString("errorLoadingData", table: "errors"))
                 .font(.headline)
-            Text(error.localizedDescription)
+            Text(NetworkError.userFacingMessage(error))
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -195,6 +195,7 @@ struct ExploreTabView: View {
             center: site.location.coordinate,
             span: span
         )
+        mapViewModel.cameraRevision += 1
     }
     
     private func handleShowOnMapCenter(_ center: DiveCenter?) {
@@ -204,6 +205,7 @@ struct ExploreTabView: View {
             center: center.location.coordinate,
             span: span
         )
+        mapViewModel.cameraRevision += 1
     }
     
     private var listView: some View {
@@ -251,6 +253,7 @@ struct ExploreTabView: View {
                 region: $mapViewModel.region,
                 annotations: $mapViewModel.annotations,
                 showsUserLocation: $mapViewModel.showsUserLocation,
+                cameraRevision: mapViewModel.cameraRevision,
                 onAnnotationTapped: { annotation in
                     if let site = annotation.site {
                         selectedSite = site
@@ -259,13 +262,13 @@ struct ExploreTabView: View {
                     }
                 }
             )
-            .onChange(of: mapViewModel.region.center.latitude) { _, _ in
+            .onValueChange(of: mapViewModel.region.center.latitude) { _, _ in
                 if viewMode == .map { mapViewModel.scheduleBoundsReload() }
             }
-            .onChange(of: mapViewModel.region.center.longitude) { _, _ in
+            .onValueChange(of: mapViewModel.region.center.longitude) { _, _ in
                 if viewMode == .map { mapViewModel.scheduleBoundsReload() }
             }
-            .onChange(of: mapViewModel.region.zoom) { _, _ in
+            .onValueChange(of: mapViewModel.region.zoom) { _, _ in
                 if viewMode == .map { mapViewModel.scheduleBoundsReload() }
             }
             .ignoresSafeArea()

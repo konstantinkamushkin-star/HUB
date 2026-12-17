@@ -166,7 +166,7 @@ fun ProfileAvatarCropEditor(
             .clip(RoundedCornerShape(16.dp))
             .pointerInput(imageUri, iw, ih, sidePx) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    acc.s = (acc.s * zoom).coerceIn(0.6f, 8f)
+                    acc.s = (acc.s * zoom).coerceIn(1f, 8f)
                     acc.o = ProfileAvatarCropMath.clampOffset(
                         Offset(acc.o.x + pan.x, acc.o.y + pan.y),
                         iw,

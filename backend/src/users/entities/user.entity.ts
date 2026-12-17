@@ -19,16 +19,20 @@ export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ unique: true })
+  /**
+   * Null when `dataRegion` is `ru`: the address lives only in the Russian account vault.
+   * PostgreSQL unique allows many nulls.
+   */
+  @Column({ unique: true, nullable: true })
   email: string;
 
-  @Column()
+  @Column({ nullable: true })
   password: string;
 
-  @Column()
+  @Column({ nullable: true })
   firstName: string;
 
-  @Column()
+  @Column({ nullable: true })
   lastName: string;
 
   @Column({ nullable: true })
@@ -88,6 +92,13 @@ export class User {
   @Column({ nullable: true })
   countryCode?: string;
 
+  /**
+   * `ru` — personal account fields are stored on the Russian server.
+   * This database keeps the id and operational columns only.
+   */
+  @Column({ name: 'data_region', type: 'varchar', length: 8, default: 'intl' })
+  dataRegion: string;
+
   /** Client-managed diver profile (onboarding, privacy, interests). */
   @Column({ name: 'diver_profile', type: 'jsonb', nullable: true })
   diverProfile?: Record<string, unknown> | null;
@@ -121,6 +132,36 @@ export class User {
   @Column({ type: 'timestamp', nullable: true })
   passwordResetExpires?: Date;
 
+  /** New login email awaiting OTP confirmation (not applied until verified). */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  pendingEmail?: string | null;
+
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  emailChangeCode?: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  emailChangeExpires?: Date | null;
+
+  /** Pending OAuth link step-up (password or email OTP) before binding provider sub. */
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  oauthLinkCode?: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  oauthLinkExpires?: Date | null;
+
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  oauthLinkProvider?: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  oauthLinkSub?: string | null;
+
+  /** Email OTP for account self-deletion when password re-auth is unavailable. */
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  accountDeleteCode?: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  accountDeleteExpires?: Date | null;
+
   @Column({ default: false })
   shareLogbook: boolean;
 
@@ -132,6 +173,10 @@ export class User {
 
   @Column({ name: 'public_profile', default: false })
   publicProfile: boolean;
+
+  /** Optimistic concurrency for privacy flag patches (column-level settings). */
+  @Column({ name: 'privacy_settings_rev', type: 'int', default: 0 })
+  privacySettingsRev: number;
 
   /** Текст «о себе» для карточки инструктора в каталоге (редактирует админ центра). */
   @Column({ type: 'text', nullable: true })

@@ -28,6 +28,7 @@ import { RegisterPushTokenDto } from './dto/register-push-token.dto';
 import { DeleteMyAccountDto } from './dto/delete-my-account.dto';
 import { LocationService } from '../location/location.service';
 import { UpdatePrivacySettingsDto } from '../location/dto/update-privacy-settings.dto';
+import { UpdateNotificationSettingsDto } from '../location/dto/update-notification-settings.dto';
 import { UpdateLocationSettingsDto } from '../location/dto/update-location-settings.dto';
 import { ReportLocationDto } from '../location/dto/report-location.dto';
 
@@ -53,9 +54,13 @@ export class UsersController {
 
   @Post('me/push-token')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @ApiOperation({
-    summary: 'Register device token for push (APNs/FCM wiring comes later)',
+    summary:
+      'Register device token for push. Cross-user reclaim of a recently-active token requires confirmReplace=true (fail-closed).',
   })
+  @ApiResponse({ status: 409, description: 'push_token_in_use — confirmReplace required' })
+  @ApiResponse({ status: 429, description: 'push_token_reclaim_rate_limited' })
   async registerPushToken(
     @Request() req: { user: { sub: string } },
     @Body() dto: RegisterPushTokenDto,
@@ -64,13 +69,17 @@ export class UsersController {
       req.user.sub,
       dto.token,
       dto.platform ?? 'ios',
+      { confirmReplace: dto.confirmReplace === true },
     );
     return { ok: true };
   }
 
   @Patch('me/settings/privacy')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Update privacy settings (location, search, logbook)' })
+  @ApiOperation({
+    summary:
+      'Update privacy columns + optional diverProfile.privacy field-visibility (optimistic rev)',
+  })
   updatePrivacy(
     @Request() req: { user: { sub: string } },
     @Body() dto: UpdatePrivacySettingsDto,
@@ -78,9 +87,25 @@ export class UsersController {
     return this.locationService.updatePrivacySettings(req.user.sub, dto);
   }
 
+  @Patch('me/settings/notifications')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Update notification prefs (persisted in diverProfile; optimistic rev)',
+  })
+  updateNotifications(
+    @Request() req: { user: { sub: string } },
+    @Body() dto: UpdateNotificationSettingsDto,
+  ) {
+    return this.locationService.updateNotificationSettings(req.user.sub, dto);
+  }
+
   @Patch('me/location-settings')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Update location sharing and discover opt-in' })
+  @ApiOperation({
+    summary:
+      'Update discover opt-in; shareLocation requires expectedPrivacySettingsRev (prefer /settings/privacy)',
+  })
   updateLocationSettings(
     @Request() req: { user: { sub: string } },
     @Body() dto: UpdateLocationSettingsDto,
@@ -105,12 +130,18 @@ export class UsersController {
     @Query('lat') lat?: string,
     @Query('lng') lng?: string,
     @Query('radiusKm') radiusKm?: string,
+    @Query('fromLat') fromLat?: string,
+    @Query('fromLng') fromLng?: string,
   ) {
+    const parsedFromLat = fromLat != null ? parseFloat(fromLat) : undefined;
+    const parsedFromLng = fromLng != null ? parseFloat(fromLng) : undefined;
     return this.locationService.discoverNearby(
       req.user.sub,
       parseFloat(lat ?? 'NaN'),
       parseFloat(lng ?? 'NaN'),
       radiusKm ? parseFloat(radiusKm) : 100,
+      parsedFromLat,
+      parsedFromLng,
     );
   }
 
@@ -141,13 +172,27 @@ export class UsersController {
     });
   }
 
+  @Post('me/delete/send-code')
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Send email OTP required to delete account when password re-auth is unavailable',
+  })
+  sendDeleteCode(@Request() req: { user: { sub: string } }) {
+    return this.usersService.sendAccountDeleteCode(req.user.sub);
+  }
+
   @Delete('me')
   @Throttle({ default: { limit: 2, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Delete (anonymize) my account data with re-auth checks' })
+  @ApiOperation({
+    summary:
+      'Delete (anonymize) my account — requires currentPassword or emailCode (not session age alone)',
+  })
   @ApiResponse({ status: 200, description: 'Account deletion scheduled/completed' })
   @ApiResponse({ status: 400, description: 'Missing explicit delete confirmation' })
-  @ApiResponse({ status: 401, description: 'Invalid current password for password account' })
+  @ApiResponse({ status: 401, description: 'Missing/invalid password or email OTP' })
   deleteMe(
     @Request() req: { user: { sub: string } },
     @Body() dto: DeleteMyAccountDto,
@@ -164,6 +209,27 @@ export class UsersController {
     });
   }
 
+  @Post('me/abort-incomplete-signup')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Abort incomplete profile onboarding: delete fresh empty account, else client should sign out only',
+  })
+  @ApiResponse({ status: 200, description: '{ ok, deleted }' })
+  abortIncompleteSignup(
+    @Request() req: { user: { sub: string } },
+    @Headers('user-agent') userAgent?: string,
+    @Headers('x-correlation-id') correlationId?: string,
+    @Headers('x-forwarded-for') forwardedFor?: string,
+  ) {
+    return this.usersService.abortIncompleteSignup(req.user.sub, {
+      userAgent: userAgent ?? null,
+      correlationId: correlationId ?? null,
+      ip: extractForwardedIp(forwardedFor),
+    });
+  }
+
   @Get(':id/summary')
   @ApiOperation({ summary: 'Friend-aware profile summary (dives, countries, cert)' })
   async getSummary(
@@ -174,9 +240,15 @@ export class UsersController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get public user profile by id' })
+  @ApiOperation({
+    summary:
+      'Get public user profile by id (privacy-aware: private non-friends get a minimal stub)',
+  })
   @ApiResponse({ status: 404, description: 'User not found' })
-  async getById(@Param('id') id: string) {
-    return this.usersService.findById(id);
+  async getById(
+    @Request() req: { user: { sub: string } },
+    @Param('id') id: string,
+  ) {
+    return this.usersService.findById(id, req.user.sub);
   }
 }
